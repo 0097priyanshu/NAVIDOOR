@@ -7,8 +7,9 @@ spatial sorting, and domain entity classification.
 
 import os
 import sys
-import io
-import time
+# import io
+# import time
+from core.ocr_engine import OCREngine
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 from PIL import Image
@@ -23,7 +24,6 @@ if sys.platform == "win32":
 
 # Add ocr directory to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from core.ocr_engine import OCREngine
 
 app = Flask(__name__)
 CORS(app)
@@ -32,6 +32,7 @@ PORT = int(os.environ.get("OCR_PORT", 5004))
 
 # Initialize OCR Engine with English and Hindi/Marathi (Devanagari)
 ocr_engine = OCREngine(languages=['en', 'hi'], gpu=False)
+
 
 @app.route("/health", methods=["GET"])
 def health_check():
@@ -54,6 +55,7 @@ def health_check():
             "product_labels"
         ]
     })
+
 
 @app.route("/ocr/read", methods=["POST"])
 def read_text():
@@ -80,7 +82,7 @@ def read_text():
             file_key = "image" if "image" in request.files else ("file" if "file" in request.files else None)
             if not file_key:
                 return jsonify({"success": False, "error": "No image file uploaded"}), 400
-            
+                       
             uploaded_file = request.files[file_key]
             mode = request.form.get("mode", "glance")
             category_hint = request.form.get("category_hint", None)
@@ -100,6 +102,7 @@ def read_text():
         traceback.print_exc()
         return jsonify({"success": False, "error": str(e)}), 500
 
+
 @app.route("/ocr/glance", methods=["POST"])
 def glance_read():
     """Fast low-latency endpoint for live viewfinder scanning."""
@@ -112,6 +115,7 @@ def glance_read():
         return jsonify(result)
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
+
 
 @app.route("/ocr/deep", methods=["POST"])
 def deep_read():
@@ -127,7 +131,7 @@ def deep_read():
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
 
+
 if __name__ == "__main__":
     print(f"[*] Starting NAVIDOOR OCR Reading Server on http://0.0.0.0:{PORT}")
     app.run(host="0.0.0.0", port=PORT, debug=False, threaded=True)
-
