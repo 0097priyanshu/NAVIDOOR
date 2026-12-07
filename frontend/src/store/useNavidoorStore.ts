@@ -10,10 +10,12 @@ import {
   ContextInsight,
   SupportedLanguageCode,
   OCRCategory,
-  OCRLine
+  OCRLine,
+  OCRResult
 } from '../types';
 import { ocrVisionService } from '../services/ocrVisionService';
-import { speakAnnouncement, stopSpeech, playObstacleBeep } from '../utils/speechUtils';
+import { splitIntoReadableChunks } from '../services/ocrReaderHelper';
+import { speakAnnouncement, stopSpeech, playObstacleBeep, playBase64Audio } from '../utils/speechUtils';
 import { getTranslation } from '../utils/translations';
 import { voiceCommandProcessor } from '../services/voiceCommandProcessor';
 import { voiceSearchService } from '../services/voiceSearchService';
@@ -109,10 +111,19 @@ interface NavidoorState {
 
   // Module 5 — OCR Reading Assistant State
   ocrLines: OCRLine[];
+  ocrSentences: string[];
+  ocrSentenceIndex: number;
+  isDocumentReaderOpen: boolean;
+  setDocumentReaderOpen: (open: boolean) => void;
   detectedOcrCategory: OCRCategory | null;
   ocrStructuredData: any;
+  ocrLanguageInfo: OCRResult['languageInfo'];
   isOcrScanning: boolean;
   runOcrScan: (mode?: 'glance' | 'deep', categoryHint?: string, preCapturedBase64?: string) => Promise<void>;
+  nextOcrSentence: () => void;
+  prevOcrSentence: () => void;
+  replayOcrSentence: () => void;
+  selectOcrSentence: (index: number) => void;
   clearOcrResults: () => void;
 
   medicines: MedicineInfo[];
@@ -210,7 +221,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
     }
   },
   stopVoice: () => {
-    set({ voiceState: 'idle' });
+    set({ voiceState: 'idle', isReadingAloud: false });
     stopSpeech();
   },
 
@@ -946,22 +957,81 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
   isReadingAloud: false,
   toggleReadAloud: () => {
     const next = !get().isReadingAloud;
-    set({ isReadingAloud: next });
-    if (next) speakAnnouncement(get().activeReadText || 'No text detected to read.');
-    else get().stopVoice();
+    if (!next) {
+      get().stopVoice();
+      return;
+    }
+    set({ isReadingAloud: true });
+    const sentences = get().ocrSentences;
+    const idx = Math.max(0, Math.min(get().ocrSentenceIndex, sentences.length - 1));
+    const currentText = sentences[idx] || get().activeReadText || get().lastAnnouncement || 'No text detected to read.';
+    get().speak(currentText, true);
   },
 
   // Module 5 — OCR Reading Assistant Implementation
   ocrLines: [] as OCRLine[],
+  ocrSentences: splitIntoReadableChunks('PHARMACY PRESCRIPTION - DR. SMITH. TAKE 1 TABLET DAILY WITH WATER AFTER MEAL.'),
+  ocrSentenceIndex: 0,
+  isDocumentReaderOpen: false,
+  setDocumentReaderOpen: (open: boolean) => set({ isDocumentReaderOpen: open }),
   detectedOcrCategory: null as OCRCategory | null,
   ocrStructuredData: null as any,
+  ocrLanguageInfo: null as OCRResult['languageInfo'],
   isOcrScanning: false,
+
+  nextOcrSentence: () => {
+    const sentences = get().ocrSentences;
+    if (!sentences.length) return;
+    const nextIdx = Math.min(get().ocrSentenceIndex + 1, sentences.length - 1);
+    set({ ocrSentenceIndex: nextIdx, isReadingAloud: true });
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    } catch (e) {}
+    get().speak(sentences[nextIdx], true);
+  },
+
+  prevOcrSentence: () => {
+    const sentences = get().ocrSentences;
+    if (!sentences.length) return;
+    const prevIdx = Math.max(get().ocrSentenceIndex - 1, 0);
+    set({ ocrSentenceIndex: prevIdx, isReadingAloud: true });
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    } catch (e) {}
+    get().speak(sentences[prevIdx], true);
+  },
+
+  replayOcrSentence: () => {
+    const sentences = get().ocrSentences;
+    const idx = Math.max(0, Math.min(get().ocrSentenceIndex, Math.max(0, sentences.length - 1)));
+    const target = sentences[idx] || get().activeReadText || get().lastAnnouncement;
+    if (!target) return;
+    set({ isReadingAloud: true });
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    } catch (e) {}
+    get().speak(target, true);
+  },
+
+  selectOcrSentence: (index: number) => {
+    const sentences = get().ocrSentences;
+    if (!sentences.length) return;
+    const clamped = Math.max(0, Math.min(index, sentences.length - 1));
+    set({ ocrSentenceIndex: clamped, isReadingAloud: true });
+    try {
+      Haptics.selectionAsync();
+    } catch (e) {}
+    get().speak(sentences[clamped], true);
+  },
 
   clearOcrResults: () => {
     set({
       ocrLines: [],
+      ocrSentences: [],
+      ocrSentenceIndex: 0,
       detectedOcrCategory: null,
       ocrStructuredData: null,
+      ocrLanguageInfo: null,
       activeReadText: ''
     });
   },
@@ -1034,7 +1104,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
         base64Data,
         get().activeLanguageCode,
         mode,
-        resolvedHint
+        resolvedHint,
+        mode === 'deep'
       );
 
       if (ocrResult?.busy) {
@@ -1043,10 +1114,14 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
 
       if (ocrResult && ocrResult.success) {
         const announcement = ocrResult.spokenSummary || 'No clear text detected.';
+        const sentences = splitIntoReadableChunks(ocrResult.text || '', ocrResult.lines || []);
         set({
           ocrLines: ocrResult.lines || [],
+          ocrSentences: sentences.length > 0 ? sentences : (announcement ? [announcement] : []),
+          ocrSentenceIndex: 0,
           detectedOcrCategory: ocrResult.category,
           ocrStructuredData: ocrResult.structuredData,
+          ocrLanguageInfo: ocrResult.languageInfo || null,
           activeReadText: ocrResult.text || '',
           lastAnnouncement: announcement,
           currentInsight: {
@@ -1055,7 +1130,20 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
             type: ocrResult.quality?.is_blurry ? 'warning' : 'info',
           },
         });
-        get().speak(announcement, true);
+        if (ocrResult.text) {
+          try {
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          } catch (e) {}
+        }
+        if (mode === 'deep' && ocrResult.audioBase64) {
+          await playBase64Audio(ocrResult.audioBase64, announcement, {
+            rate: get().speechRate,
+            interrupt: true,
+            languageCode: get().activeLanguageCode,
+          });
+        } else {
+          get().speak(announcement, true);
+        }
       } else if (ocrResult?.quality?.is_blurry) {
         const guidance = ocrResult.spokenSummary || 'Image blurry, please hold phone steady.';
         set({ lastAnnouncement: guidance });

@@ -16,8 +16,10 @@
 
 import { Platform, AppState, AppStateStatus } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
+import * as Haptics from 'expo-haptics';
 import { yoloVisionService, YoloAnalysisResult, YoloDetection, NavigationPathState } from './yoloVisionService';
 import { ocrVisionService } from './ocrVisionService';
+import { splitIntoReadableChunks } from './ocrReaderHelper';
 import {
   OcrAnnouncementTracker,
   computeFrameSignature,
@@ -1163,10 +1165,14 @@ class ContinuousVisionManager {
               Date.now()
             );
 
+            const sentences = splitIntoReadableChunks(ocrResult.text, ocrResult.lines || []);
             useNavidoorStore.setState({
               ocrLines: ocrResult.lines || [],
+              ocrSentences: sentences.length > 0 ? sentences : [announcement],
+              ocrSentenceIndex: 0,
               detectedOcrCategory: ocrResult.category,
               ocrStructuredData: ocrResult.structuredData,
+              ocrLanguageInfo: ocrResult.languageInfo || null,
               activeReadText: ocrResult.text,
               ...(shouldSpeak
                 ? {
@@ -1181,6 +1187,9 @@ class ContinuousVisionManager {
             });
 
             if (shouldSpeak && useNavidoorStore.getState().voiceState === 'idle') {
+              try {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              } catch (e) {}
               useNavidoorStore.getState().speak(announcement, false);
             }
           } else {
