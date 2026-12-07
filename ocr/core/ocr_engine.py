@@ -9,9 +9,29 @@ import os
 import sys
 import threading
 import time
+import warnings
 from collections import OrderedDict
 from pathlib import Path
+import numpy as np
+import torch
 import easyocr
+
+# Suppress noisy CPU-only PyTorch warnings cleanly in production logs
+warnings.filterwarnings(
+    "ignore",
+    message=r".*torch\.quantize_per_tensor.*",
+    category=UserWarning,
+)
+warnings.filterwarnings(
+    "ignore",
+    message=r".*'pin_memory' argument is set as true.*",
+    category=UserWarning,
+)
+warnings.filterwarnings(
+    "ignore",
+    message=r".*overflow encountered in scalar add.*",
+    category=RuntimeWarning,
+)
 
 # Ensure UTF-8 on Windows
 if sys.platform == "win32":
@@ -92,10 +112,32 @@ class OCREngine:
             self.allow_download = bool(allow_download)
 
         self.models_dir = str(MODELS_DIR)
+        self.torch_threads = int(os.environ.get("OCR_TORCH_THREADS", min(4, os.cpu_count() or 4)))
+        try:
+            torch.set_num_threads(max(1, self.torch_threads))
+        except Exception:
+            pass
+
         self._cache_lock = threading.Lock()
         self._reader_cache = OrderedDict()
         self._eviction_count = 0
+        self.is_ready = False
         self.reader = self._get_or_load_reader_locked(self.default_languages)
+        if os.environ.get("OCR_WARMUP_ON_START", "true").lower() != "false":
+            self.warmup()
+        self.is_ready = True
+
+    def warmup(self):
+        """Runs a tiny synthetic forward pass to warm up PyTorch kernels before serving traffic."""
+        try:
+            t0 = time.perf_counter()
+            dummy = np.full((96, 224, 3), 240, dtype=np.uint8)
+            with torch.inference_mode():
+                self.reader.readtext(dummy, paragraph=False, detail=0, batch_size=1, canvas_size=224, decoder="greedy")
+            elapsed = round((time.perf_counter() - t0) * 1000, 1)
+            print(f"[WARMUP] OCR runtime warmed up in {elapsed}ms (torch_threads={self.torch_threads}).")
+        except Exception as err:
+            print(f"[WARMUP] Skipped warmup warning: {err}")
 
     def _create_easyocr_reader(self, lang_tuple):
         lang_list = list(lang_tuple)
@@ -183,6 +225,8 @@ class OCREngine:
                 "active_reader_count": len(self._reader_cache),
                 "loaded_language_pairs": [list(k) for k in self._reader_cache.keys()],
                 "eviction_count": self._eviction_count,
+                "torch_threads": self.torch_threads,
+                "ready": self.is_ready,
             }
 
     def process_image(self, image_payload, mode="glance", category_hint=None, language="en"):
@@ -229,14 +273,19 @@ class OCREngine:
         reader, language_info = self.get_reader_for_language(language)
         h, w = processed_bgr.shape[:2]
 
-        # 2. Run text detection and recognition (BGR -> RGB)
+        # 2. Run text detection and recognition (BGR -> RGB) with mode-tuned inference profile
         rgb_img = processed_bgr[:, :, ::-1]
-        raw_results = reader.readtext(
-            rgb_img,
-            paragraph=False,
-            detail=1,
-            batch_size=4,
-        )
+        is_glance = mode != "deep"
+        with torch.inference_mode():
+            raw_results = reader.readtext(
+                rgb_img,
+                paragraph=False,
+                detail=1,
+                batch_size=8,
+                canvas_size=640 if is_glance else 1920,
+                mag_ratio=1.0,
+                decoder="greedy" if is_glance else "beamsearch",
+            )
 
         # 3. Spatial Sorting into natural reading order
         sorted_lines, full_text = sort_reading_order(raw_results, img_width=w, img_height=h)

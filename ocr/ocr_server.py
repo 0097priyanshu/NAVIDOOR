@@ -6,8 +6,10 @@ spatial sorting, and domain entity classification.
 """
 
 import os
+import signal
 import sys
 import threading
+import time
 import warnings
 from flask import Flask, request, jsonify
 from flask_cors import CORS
@@ -40,9 +42,34 @@ MAX_BASE64_LENGTH = 8 * 1024 * 1024  # ~6MB binary image ceiling
 
 # Single-flight lock prevents concurrent PyTorch CPU threads from exhausting memory
 _inference_lock = threading.Lock()
+_started_at = time.time()
+_shutting_down = False
+_metrics_lock = threading.Lock()
+_metrics = {
+    "total_requests": 0,
+    "completed_requests": 0,
+    "empty_frame_skips": 0,
+    "busy_429_rejects": 0,
+    "error_count": 0,
+    "total_inference_ms": 0.0,
+}
 
 # Initialize OCR Engine with memory-bounded LRU reader cache (max 2 active readers)
 ocr_engine = OCREngine(languages=["en", "hi"], gpu=False, max_readers=2)
+
+
+def _mark_shutting_down(*_args):
+    global _shutting_down
+    _shutting_down = True
+    ocr_engine.is_ready = False
+
+
+for _sig in (getattr(signal, "SIGINT", None), getattr(signal, "SIGTERM", None)):
+    if _sig is not None:
+        try:
+            signal.signal(_sig, _mark_shutting_down)
+        except Exception:
+            pass
 
 
 def _run_ocr_locked(image_payload, mode="glance", category_hint=None, language="en"):
@@ -50,10 +77,18 @@ def _run_ocr_locked(image_payload, mode="glance", category_hint=None, language="
     Executes OCR under a non-blocking single-flight lock so burst requests
     fail fast with HTTP 429 instead of saturating CPU/RAM.
     """
+    with _metrics_lock:
+        _metrics["total_requests"] += 1
+
+    if _shutting_down:
+        return jsonify({"success": False, "error": "OCR service shutting down."}), 503
+
     if isinstance(image_payload, str) and len(image_payload) > MAX_BASE64_LENGTH:
         return jsonify({"success": False, "error": "Image payload exceeds 8MB limit."}), 413
 
     if not _inference_lock.acquire(blocking=False):
+        with _metrics_lock:
+            _metrics["busy_429_rejects"] += 1
         return jsonify({
             "success": False,
             "busy": True,
@@ -67,7 +102,16 @@ def _run_ocr_locked(image_payload, mode="glance", category_hint=None, language="
             category_hint=category_hint,
             language=language,
         )
+        with _metrics_lock:
+            _metrics["completed_requests"] += 1
+            if result.get("skipped_empty_frame"):
+                _metrics["empty_frame_skips"] += 1
+            _metrics["total_inference_ms"] += float(result.get("inference_time_ms") or 0.0)
         return jsonify(result), 200
+    except Exception:
+        with _metrics_lock:
+            _metrics["error_count"] += 1
+        raise
     finally:
         _inference_lock.release()
 
@@ -75,12 +119,14 @@ def _run_ocr_locked(image_payload, mode="glance", category_hint=None, language="
 @app.route("/health", methods=["GET"])
 def health_check():
     return jsonify({
-        "status": "online",
+        "status": "online" if not _shutting_down else "draining",
+        "ready": bool(ocr_engine.is_ready and not _shutting_down),
         "service": "NAVIDOOR OCR Reading Assistant",
         "port": PORT,
         "engine": "EasyOCR (CRAFT + Multilingual Recognition)",
         "models_loaded": ocr_engine.reader is not None,
         "busy": _inference_lock.locked(),
+        "uptime_sec": round(time.time() - _started_at, 1),
         "supported_languages": ["en", "hi", "mr", "ta", "te", "kn", "bn", "gu", "pa", "ml"],
         "native_ocr_languages": ["en", "hi", "mr", "ta", "te", "kn", "bn"],
         "fallback_ocr_languages": ["gu", "pa", "ml"],
@@ -97,6 +143,24 @@ def health_check():
             "product_labels",
         ],
     })
+
+
+@app.route("/ready", methods=["GET"])
+def readiness_check():
+    if _shutting_down or not ocr_engine.is_ready or ocr_engine.reader is None:
+        return jsonify({"ready": False, "status": "not_ready"}), 503
+    return jsonify({"ready": True, "status": "ready"}), 200
+
+
+@app.route("/metrics", methods=["GET"])
+def metrics_endpoint():
+    with _metrics_lock:
+        snapshot = dict(_metrics)
+    completed = max(1, snapshot["completed_requests"])
+    snapshot["avg_inference_ms"] = round(snapshot["total_inference_ms"] / completed, 1) if snapshot["completed_requests"] else 0.0
+    snapshot["uptime_sec"] = round(time.time() - _started_at, 1)
+    snapshot["reader_cache"] = ocr_engine.get_cache_stats()
+    return jsonify(snapshot), 200
 
 
 @app.route("/ocr/read", methods=["POST"])
@@ -180,11 +244,18 @@ def deep_read():
 
 
 if __name__ == "__main__":
-    print(f"[*] Starting NAVIDOOR OCR Reading Server on http://0.0.0.0:{PORT}")
+    print(f"[*] Starting NAVIDOOR OCR Production Server on http://0.0.0.0:{PORT}")
     try:
         from waitress import serve
-        print(f"[*] Serving via Waitress production WSGI (threads=4) on http://0.0.0.0:{PORT}")
-        serve(app, host="0.0.0.0", port=PORT, threads=4)
+        print(f"[*] Serving via Waitress WSGI (threads=4, connection_limit=64) on http://0.0.0.0:{PORT}")
+        serve(
+            app,
+            host="0.0.0.0",
+            port=PORT,
+            threads=4,
+            connection_limit=64,
+            channel_timeout=60,
+        )
     except ImportError:
         print("[!] waitress not installed; falling back to Flask dev server.")
         app.run(host="0.0.0.0", port=PORT, debug=False, threaded=True)

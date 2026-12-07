@@ -108,9 +108,17 @@ def run_benchmark():
     url = f"http://127.0.0.1:{port}/ocr/read"
 
     try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/ready", timeout=5) as ready_resp:
+            assert ready_resp.status == 200 and json.loads(ready_resp.read().decode("utf-8"))["ready"] is True
+
         with ThreadPoolExecutor(max_workers=5) as pool:
             futures = [pool.submit(post_json, url, {"image": b64_sign, "mode": "glance", "language": "en"}) for _ in range(5)]
             responses = [f.result() for f in futures]
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=5) as metrics_resp:
+            metrics_body = json.loads(metrics_resp.read().decode("utf-8"))
+            print(f"[5/5] /metrics snapshot: {metrics_body}")
+            assert metrics_body["total_requests"] >= 5 and metrics_body["busy_429_rejects"] >= 1
     finally:
         server.close()
 

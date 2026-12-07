@@ -205,8 +205,8 @@ def preprocess_frame(image_payload, mode="glance"):
     if not has_text:
         return img_bgr, quality, 1.0, False
 
-    # 3. Resize to mobile-friendly dimensions
-    max_dim = 960 if mode == "glance" else 1440
+    # 3. Resize to production mobile/CPU dimensions (640px for fast glance, 1440px for deep)
+    max_dim = 640 if mode == "glance" else 1440
     processed, scale = resize_for_inference(img_bgr, max_dim=max_dim)
 
     # 4. Deep enhancements & lightweight deskew
