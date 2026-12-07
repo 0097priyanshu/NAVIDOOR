@@ -29,7 +29,8 @@ class OCRVisionService {
     categoryHint?: string,
     generateAudio: boolean = false,
     externalSignal?: AbortSignal,
-    fastGlance: boolean = false
+    fastGlance: boolean = false,
+    userPhone?: string
   ): Promise<OCRResult> {
     if (this.isProcessing) {
       return {
@@ -77,7 +78,8 @@ class OCRVisionService {
           mode,
           categoryHint: categoryHint || null,
           generateAudio,
-          fastGlance
+          fastGlance,
+          userPhone: userPhone || null
         }),
         signal: timeoutController.signal
       });
