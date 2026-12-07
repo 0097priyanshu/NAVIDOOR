@@ -135,13 +135,17 @@ export const CameraViewCanvas: React.FC = () => {
     };
   }, [isYoloNeeded]);
 
-  // Register on-demand single scan trigger on Navidoor store
+  // Register on-demand single scan & frame capture triggers on Navidoor store
   useEffect(() => {
-    useNavidoorStore.getState().setSingleScanHandler(() => {
+    const store = useNavidoorStore.getState();
+    store.setSingleScanHandler(() => {
       continuousVisionManager.forceScan();
     });
+    store.setFrameCaptureHandler((opts) => continuousVisionManager.captureFrameBase64(opts));
     return () => {
-      useNavidoorStore.getState().setSingleScanHandler(null);
+      const s = useNavidoorStore.getState();
+      s.setSingleScanHandler(null);
+      s.setFrameCaptureHandler(null);
     };
   }, []);
 

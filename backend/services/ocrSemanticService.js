@@ -33,8 +33,9 @@ class OCRSemanticService {
    * Enhances raw OCR result with structured semantic extraction
    * @param {Object} rawOcrResult - Output from ocrClientService
    * @param {string} targetLanguage - Active language code ('en', 'hi', 'mr', etc.)
+   * @param {Object} options - { skipLlm?: boolean }
    */
-  async processSemanticResult(rawOcrResult, targetLanguage = 'en') {
+  async processSemanticResult(rawOcrResult, targetLanguage = 'en', options = {}) {
     if (!rawOcrResult || !rawOcrResult.text) {
       return {
         ...rawOcrResult,
@@ -44,13 +45,16 @@ class OCRSemanticService {
     }
 
     const { text, category, entities = {} } = rawOcrResult;
+    const skipLlm = Boolean(options?.skipLlm);
 
-    // Try fast semantic parsing via local Ollama LLM (with timeout guard)
+    // Try fast semantic parsing via local Ollama LLM (skip during high-frequency background glance ticks)
     let semanticData = null;
-    try {
-      semanticData = await this.queryLLMForCategory(text, category, targetLanguage);
-    } catch (err) {
-      // Graceful fallback to deterministic parsing
+    if (!skipLlm) {
+      try {
+        semanticData = await this.queryLLMForCategory(text, category, targetLanguage);
+      } catch (err) {
+        // Graceful fallback to deterministic parsing
+      }
     }
 
     if (!semanticData) {
@@ -73,12 +77,13 @@ class OCRSemanticService {
       spokenSummary,
       lines: rawOcrResult.lines || [],
       quality: rawOcrResult.quality || { is_blurry: false },
+      languageInfo: rawOcrResult.language_info || null,
       inferenceTimeMs: rawOcrResult.inference_time_ms,
     };
   }
 
   containsIndicScript(str) {
-    return /[\u0900-\u097F\u0A80-\u0AFF\u0B80-\u0BFF]/.test(str || '');
+    return /[\u0900-\u0D7F]/.test(str || '');
   }
 
   async queryLLMForCategory(rawText, category, language) {

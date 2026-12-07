@@ -11,6 +11,7 @@ export const CapturedPhotoPreviewModal: React.FC = () => {
     activeMode,
     activeReadText,
     detectedOcrCategory,
+    lastAnnouncement,
     speak,
     stopVoice
   } = useNavidoorStore();
@@ -24,16 +25,16 @@ export const CapturedPhotoPreviewModal: React.FC = () => {
     switch (activeMode) {
       case 'read': {
         const cat = detectedOcrCategory ? detectedOcrCategory.toUpperCase().replace('_', ' ') : 'PRINTED TEXT';
-        return `SCANNED ${cat}:\n"${activeReadText || 'No text detected in photo. Please hold steady and try again.'}"`;
+        return `SCANNED ${cat}:\n"${activeReadText || lastAnnouncement || 'No text detected in photo. Please hold steady and try again.'}"`;
       }
       case 'medicine':
-        return 'MEDICINE BOTTLE SCANNED:\n"LISINOPRIL 10MG TABLETS.\nDOSAGE: 1 PILL AT 8:00 AM.\nWARNING: TAKE WITH FOOD."';
+        return `MEDICINE LABEL SCANNED:\n"${activeReadText || lastAnnouncement || 'Scanning medicine label... Hold bottle or strip steady.'}"`;
       case 'transport':
-        return 'BUS STOP SIGNBOARD SCANNED:\n"BUS ROUTE 102 - OAK RIDGE EXPRESS.\nARRIVING IN 4 MINUTES."';
+        return `BUS / TRANSIT BOARD SCANNED:\n"${activeReadText || lastAnnouncement || 'Scanning bus route signboard... Hold steady.'}"`;
       case 'navigate':
-        return 'NAVIGATION SCENE SCANNED:\n"Clear hallway ahead. Exit door located 3 meters straight. Crosswalk signal green."';
+        return `NAVIGATION SCENE SCANNED:\n"${lastAnnouncement || 'Surroundings scanned cleanly.'}"`;
       default:
-        return 'AI VISION SCENE SCAN:\n"Surroundings captured clearly. Clear path ahead with no immediate hazards."';
+        return `AI VISION SCENE SCAN:\n"${lastAnnouncement || 'Surroundings captured clearly.'}"`;
     }
   };
 

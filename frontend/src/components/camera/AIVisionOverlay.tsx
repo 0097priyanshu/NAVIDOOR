@@ -51,6 +51,7 @@ export const AIVisionOverlay: React.FC = () => {
   if (!isVisionMode || isProfileOrModalActive) return null;
 
   const isReadMode = activeMode === 'read';
+  const showOcrBoxes = ['read', 'medicine', 'transport'].includes(activeMode);
 
   const handleSpeechReplay = () => {
     try {
@@ -82,8 +83,8 @@ export const AIVisionOverlay: React.FC = () => {
   return (
     <>
       {/* 1. VISUAL BOUNDING BOXES */}
-      {/* A. If in READ mode, display real OCR text bounding boxes */}
-      {isReadMode && ocrLines && ocrLines.length > 0 && (
+      {/* A. In READ, MEDICINE, and TRANSPORT modes, display real OCR text bounding boxes */}
+      {showOcrBoxes && ocrLines && ocrLines.length > 0 && (
         <View style={StyleSheet.absoluteFill} pointerEvents="none">
           {ocrLines.slice(0, 6).map((line, idx) => {
             const bbox = line.normalized_bbox || [0.1, 0.2 + idx * 0.1, 0.9, 0.28 + idx * 0.1];

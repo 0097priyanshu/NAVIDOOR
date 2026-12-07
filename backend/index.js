@@ -151,16 +151,26 @@ app.get('/api/ocr/health', async (req, res) => {
 
 app.post('/api/ocr/analyze', async (req, res) => {
   try {
-    const { image, language = 'en', mode = 'glance', categoryHint = null, generateAudio = false } = req.body;
+    const { image, language = 'en', mode = 'glance', categoryHint = null, generateAudio = false, fastGlance = false } = req.body;
     if (!image) {
       return res.status(400).json({ success: false, error: 'Image base64 payload is required.' });
     }
 
     // Step 1: Run OCR through Python microservice (Port 5004)
-    const rawOcr = await ocrClientService.readFrame(image, mode, categoryHint);
+    const rawOcr = await ocrClientService.readFrame(image, mode, categoryHint, language);
+
+    if (rawOcr?.busy) {
+      return res.status(429).json({
+        success: false,
+        busy: true,
+        error: rawOcr.error || 'OCR engine busy processing previous frame.',
+      });
+    }
 
     // Step 2: Semantic LLM entity extraction & accessible announcement formulation
-    const semanticResult = await ocrSemanticService.processSemanticResult(rawOcr, language);
+    const semanticResult = await ocrSemanticService.processSemanticResult(rawOcr, language, {
+      skipLlm: Boolean(fastGlance),
+    });
 
     // Step 3: Optional Neural Speech Synthesis via IndicF5
     let audioUrl = null;
@@ -193,6 +203,7 @@ app.post('/api/ocr/analyze', async (req, res) => {
       structuredData: semanticResult.structuredData,
       spokenSummary: semanticResult.spokenSummary,
       quality: semanticResult.quality,
+      languageInfo: rawOcr?.language_info || null,
       inferenceTimeMs: semanticResult.inferenceTimeMs,
       audioBase64,
       audioUrl
@@ -205,12 +216,19 @@ app.post('/api/ocr/analyze', async (req, res) => {
 
 app.post('/api/ocr/glance', async (req, res) => {
   try {
-    const { image, language = 'en' } = req.body;
+    const { image, language = 'en', categoryHint = null } = req.body;
     if (!image) {
       return res.status(400).json({ success: false, error: 'Image base64 payload is required.' });
     }
-    const rawOcr = await ocrClientService.glanceScan(image);
-    const result = await ocrSemanticService.processSemanticResult(rawOcr, language);
+    const rawOcr = await ocrClientService.glanceScan(image, categoryHint, language);
+    if (rawOcr?.busy) {
+      return res.status(429).json({
+        success: false,
+        busy: true,
+        error: rawOcr.error || 'OCR engine busy processing previous frame.',
+      });
+    }
+    const result = await ocrSemanticService.processSemanticResult(rawOcr, language, { skipLlm: true });
     res.json(result);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });

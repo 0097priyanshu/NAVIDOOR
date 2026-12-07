@@ -64,6 +64,8 @@ interface NavidoorState {
   setCameraRef: (ref: any) => void;
   singleScanHandler: (() => void) | null;
   setSingleScanHandler: (fn: (() => void) | null) => void;
+  frameCaptureHandler: ((opts?: { quality?: number; maxWidth?: number }) => Promise<{ base64: string | null; uri: string | null; cleanup?: () => Promise<void> }>) | null;
+  setFrameCaptureHandler: (fn: ((opts?: { quality?: number; maxWidth?: number }) => Promise<{ base64: string | null; uri: string | null; cleanup?: () => Promise<void> }>) | null) => void;
   triggerYoloScan: () => void;
   capturedPhotoUri: string | null;
   isCapturedPhotoModalOpen: boolean;
@@ -110,7 +112,7 @@ interface NavidoorState {
   detectedOcrCategory: OCRCategory | null;
   ocrStructuredData: any;
   isOcrScanning: boolean;
-  runOcrScan: (mode?: 'glance' | 'deep', categoryHint?: string) => Promise<void>;
+  runOcrScan: (mode?: 'glance' | 'deep', categoryHint?: string, preCapturedBase64?: string) => Promise<void>;
   clearOcrResults: () => void;
 
   medicines: MedicineInfo[];
@@ -747,6 +749,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
   setCameraRef: (ref: any) => set({ cameraRef: ref }),
   singleScanHandler: null as ((() => void) | null),
   setSingleScanHandler: (fn: (() => void) | null) => set({ singleScanHandler: fn }),
+  frameCaptureHandler: null as ((opts?: { quality?: number; maxWidth?: number }) => Promise<{ base64: string | null; uri: string | null; cleanup?: () => Promise<void> }>) | null,
+  setFrameCaptureHandler: (fn: ((opts?: { quality?: number; maxWidth?: number }) => Promise<{ base64: string | null; uri: string | null; cleanup?: () => Promise<void> }>) | null) => set({ frameCaptureHandler: fn }),
   triggerYoloScan: () => {
     const s = get();
     const isVisionMode = ['assist', 'navigate', 'read', 'medicine', 'transport'].includes(s.activeMode);
@@ -767,6 +771,14 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
       get().runOcrScan('glance');
       return;
     }
+    if (s.activeMode === 'medicine') {
+      get().runOcrScan('deep', 'medicine_label');
+      return;
+    }
+    if (s.activeMode === 'transport') {
+      get().runOcrScan('glance', 'bus_board');
+      return;
+    }
     const fn = get().singleScanHandler;
     if (fn) {
       fn();
@@ -779,11 +791,21 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
     } catch (e) {}
 
+    const activeMode = get().activeMode;
+    const captureFn = get().frameCaptureHandler;
     const camera = get().cameraRef;
     let photoUri = 'https://images.unsplash.com/photo-1544717305-2782549b5136?w=800&auto=format&fit=crop&q=80';
     let base64Data: string | undefined = undefined;
 
-    if (camera && typeof camera.takePictureAsync === 'function') {
+    if (captureFn) {
+      try {
+        const cap = await captureFn({ quality: 0.7, maxWidth: 1280 });
+        if (cap?.uri) photoUri = cap.uri;
+        if (cap?.base64) base64Data = cap.base64;
+      } catch (err) {
+        console.warn('Unified frame capture fallback:', err);
+      }
+    } else if (camera && typeof camera.takePictureAsync === 'function') {
       try {
         const photo = await camera.takePictureAsync({ base64: true, quality: 0.6, shutterSound: false });
         if (photo?.uri) photoUri = photo.uri;
@@ -795,8 +817,9 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
 
     set({ capturedPhotoUri: photoUri, isCapturedPhotoModalOpen: true });
 
-    if (get().activeMode === 'read') {
-      await get().runOcrScan('deep');
+    if (activeMode === 'read' || activeMode === 'medicine' || activeMode === 'transport') {
+      const hint = activeMode === 'medicine' ? 'medicine_label' : (activeMode === 'transport' ? 'bus_board' : undefined);
+      await get().runOcrScan('deep', hint, base64Data);
       return;
     }
 
@@ -943,68 +966,111 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
     });
   },
 
-  runOcrScan: async (mode = 'glance', categoryHint?: string) => {
+  runOcrScan: async (mode = 'glance', categoryHint?: string, preCapturedBase64?: string) => {
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     } catch (e) {}
 
-    const camera = get().cameraRef;
-    if (!camera || typeof camera.takePictureAsync !== 'function') {
-      const demoSummary = 'OCR Demo: Mahatma Gandhi Road sign detected. Central Junction ahead.';
+    const activeMode = get().activeMode;
+    const resolvedHint =
+      categoryHint ||
+      (activeMode === 'medicine' ? 'medicine_label' : activeMode === 'transport' ? 'bus_board' : undefined);
+
+    let base64Data: string | null = preCapturedBase64 || null;
+    let cleanupFn: (() => Promise<void>) | undefined;
+
+    if (!base64Data) {
+      const captureFn = get().frameCaptureHandler;
+      const camera = get().cameraRef;
+      const quality = mode === 'deep' ? 0.7 : 0.45;
+      const maxWidth = mode === 'deep' ? 1280 : 960;
+
+      if (captureFn) {
+        const cap = await captureFn({ quality, maxWidth });
+        base64Data = cap?.base64 || null;
+        cleanupFn = cap?.cleanup;
+      } else if (camera && typeof camera.takePictureAsync === 'function') {
+        const photo = await camera.takePictureAsync({ base64: true, quality, shutterSound: false });
+        base64Data = photo?.base64 || null;
+      }
+    }
+
+    if (!base64Data) {
+      const demoByMode: Record<string, { summary: string; text: string; category: OCRCategory }> = {
+        medicine: {
+          summary: 'OCR Demo: Paracetamol 500mg Tablets. Expiry 12/28.',
+          text: 'PARACETAMOL TABLETS 500mg\nEXPIRY 12/28',
+          category: 'medicine_label',
+        },
+        transport: {
+          summary: 'OCR Demo: Bus route 204. Destination: Dadar via Sion.',
+          text: 'BUS 204\nDADAR VIA SION',
+          category: 'bus_board',
+        },
+        read: {
+          summary: 'OCR Demo: Mahatma Gandhi Road sign detected. Central Junction ahead.',
+          text: 'MAHATMA GANDHI ROAD\nCENTRAL JUNCTION',
+          category: 'signboard',
+        },
+      };
+      const demo = demoByMode[activeMode] || demoByMode.read;
       set({
-        lastAnnouncement: demoSummary,
-        activeReadText: 'MAHATMA GANDHI ROAD\nCENTRAL JUNCTION',
-        detectedOcrCategory: 'signboard',
+        lastAnnouncement: demo.summary,
+        activeReadText: demo.text,
+        detectedOcrCategory: demo.category,
         ocrLines: [
-          { text: 'MAHATMA GANDHI ROAD', confidence: 0.95, normalized_bbox: [0.1, 0.3, 0.9, 0.42] },
-          { text: 'CENTRAL JUNCTION', confidence: 0.91, normalized_bbox: [0.15, 0.48, 0.85, 0.6] }
-        ]
+          { text: demo.text.split('\n')[0], confidence: 0.95, normalized_bbox: [0.1, 0.3, 0.9, 0.42] },
+        ],
       });
-      get().speak(demoSummary, true);
+      get().speak(demo.summary, true);
       return;
     }
 
     try {
       set({ isOcrScanning: true });
       get().speak(mode === 'deep' ? 'Capturing high definition text...' : 'Scanning text...', false);
-      const quality = mode === 'deep' ? 0.65 : 0.4;
-      const photo = await camera.takePictureAsync({ base64: true, quality, shutterSound: false });
-      if (photo?.base64) {
-        const ocrResult = await ocrVisionService.analyzeFrame(
-          photo.base64,
-          get().activeLanguageCode,
-          mode,
-          categoryHint
-        );
 
-        if (ocrResult && ocrResult.success) {
-          const announcement = ocrResult.spokenSummary || 'No clear text detected.';
-          set({
-            ocrLines: ocrResult.lines || [],
-            detectedOcrCategory: ocrResult.category,
-            ocrStructuredData: ocrResult.structuredData,
-            activeReadText: ocrResult.text || '',
-            lastAnnouncement: announcement,
-            currentInsight: {
-              id: `ocr-${Date.now()}`,
-              text: announcement,
-              type: ocrResult.quality?.is_blurry ? 'warning' : 'info'
-            }
-          });
-          get().speak(announcement, true);
-        } else if (ocrResult?.quality?.is_blurry) {
-          const guidance = ocrResult.spokenSummary || 'Image blurry, please hold phone steady.';
-          set({ lastAnnouncement: guidance });
-          get().speak(guidance, true);
-        } else {
-          get().speak('No readable text found in frame.', true);
-        }
+      const ocrResult = await ocrVisionService.analyzeFrame(
+        base64Data,
+        get().activeLanguageCode,
+        mode,
+        resolvedHint
+      );
+
+      if (ocrResult?.busy) {
+        return;
+      }
+
+      if (ocrResult && ocrResult.success) {
+        const announcement = ocrResult.spokenSummary || 'No clear text detected.';
+        set({
+          ocrLines: ocrResult.lines || [],
+          detectedOcrCategory: ocrResult.category,
+          ocrStructuredData: ocrResult.structuredData,
+          activeReadText: ocrResult.text || '',
+          lastAnnouncement: announcement,
+          currentInsight: {
+            id: `ocr-${Date.now()}`,
+            text: announcement,
+            type: ocrResult.quality?.is_blurry ? 'warning' : 'info',
+          },
+        });
+        get().speak(announcement, true);
+      } else if (ocrResult?.quality?.is_blurry) {
+        const guidance = ocrResult.spokenSummary || 'Image blurry, please hold phone steady.';
+        set({ lastAnnouncement: guidance });
+        get().speak(guidance, true);
+      } else {
+        get().speak('No readable text found in frame.', true);
       }
     } catch (err: any) {
       console.warn('[runOcrScan error]:', err);
       get().speak('Could not complete text scan.', true);
     } finally {
       set({ isOcrScanning: false });
+      if (cleanupFn) {
+        await cleanupFn().catch(() => {});
+      }
     }
   },
 
