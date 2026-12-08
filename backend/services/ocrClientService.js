@@ -16,8 +16,9 @@ const OCR_SERVICE_URL = process.env.OCR_SERVICE_URL || 'http://127.0.0.1:5004';
 const AUTO_SPAWN_OCR = process.env.AUTO_SPAWN_OCR === 'true';
 
 function resolvePythonBinary() {
-  if (process.env.OCR_PYTHON_BIN && fs.existsSync(process.env.OCR_PYTHON_BIN)) {
-    return process.env.OCR_PYTHON_BIN;
+  const override = process.env.OCR_PYTHON_BIN || process.env.PYTHON_BIN;
+  if (override && fs.existsSync(override)) {
+    return override;
   }
 
   const isWin = process.platform === 'win32';
@@ -46,12 +47,12 @@ class OCRClientService {
   constructor() {
     this.baseUrl = OCR_SERVICE_URL;
     this.isOnline = false;
-    this.isSpawning = false;
     this.spawnedProcess = null;
+    this.startingPromise = null;
     this.cleanupRegistered = false;
 
     if (AUTO_SPAWN_OCR) {
-      this.ensureServerRunning();
+      this.ensureServerRunning(500).catch(() => {});
     }
   }
 
@@ -59,63 +60,91 @@ class OCRClientService {
     if (this.cleanupRegistered) return;
     this.cleanupRegistered = true;
 
-    const cleanup = () => {
-      if (this.spawnedProcess && !this.spawnedProcess.killed) {
-        try {
-          this.spawnedProcess.kill();
-        } catch (e) {}
-      }
-    };
-
+    const cleanup = () => this.stopServer();
     process.once('exit', cleanup);
     process.once('SIGINT', cleanup);
     process.once('SIGTERM', cleanup);
   }
 
-  ensureServerRunning() {
-    if (this.isSpawning || this.spawnedProcess) return;
-    this.isSpawning = true;
+  async ensureServerRunning(waitReadyMs = 20000) {
+    const status = await this.checkHealth();
+    if (status.online) return true;
+    if (this.startingPromise) return this.startingPromise;
 
-    this.checkHealth()
-      .then((status) => {
-        if (!status.online) {
-          const pythonBin = resolvePythonBinary();
-          const ocrDir = path.join(__dirname, '../../ocr');
-          const pyScript = path.join(ocrDir, 'ocr_server.py');
+    this.startingPromise = (async () => {
+      if (!this.spawnedProcess || this.spawnedProcess.killed) {
+        const ocrDir = path.join(__dirname, '../../ocr');
+        const pyScript = path.join(ocrDir, 'ocr_server.py');
+        if (!fs.existsSync(pyScript)) return false;
 
-          if (fs.existsSync(pyScript)) {
-            console.log(`[OCRClientService]: Spawning Python OCR microservice on port 5004 using ${pythonBin}...`);
-            try {
-              this.spawnedProcess = spawn(pythonBin, [pyScript], {
-                cwd: ocrDir,
-                stdio: ['ignore', 'pipe', 'pipe'],
-                detached: false,
-              });
-              this.registerCleanupHooks();
+        const pythonBin = resolvePythonBinary();
+        console.log(`[OCRClientService]: Starting Python OCR microservice on port 5004 using ${pythonBin}...`);
+        try {
+          this.spawnedProcess = spawn(pythonBin, [pyScript], {
+            cwd: ocrDir,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            detached: false,
+            env: {
+              ...process.env,
+              OMP_NUM_THREADS: process.env.OMP_NUM_THREADS || '2',
+              MKL_NUM_THREADS: process.env.MKL_NUM_THREADS || '2',
+            },
+          });
+          this.registerCleanupHooks();
 
-              this.spawnedProcess.stdout?.on('data', (chunk) => {
-                const msg = chunk.toString().trim();
-                if (msg) console.log(`[OCR] ${msg}`);
-              });
-              this.spawnedProcess.stderr?.on('data', (chunk) => {
-                const msg = chunk.toString().trim();
-                if (msg) console.warn(`[OCR] ${msg}`);
-              });
-              this.spawnedProcess.on('exit', () => {
-                this.spawnedProcess = null;
-              });
-              this.spawnedProcess.on('error', (err) => {
-                console.warn('[OCRClientService] Python spawn notice:', err.message);
-              });
-            } catch (e) {
-              console.warn('[OCRClientService] Auto-spawn error:', e.message);
-            }
-          }
+          this.spawnedProcess.stdout?.on('data', (chunk) => {
+            const msg = chunk.toString().trim();
+            if (msg) console.log(`[OCR] ${msg}`);
+          });
+          this.spawnedProcess.stderr?.on('data', (chunk) => {
+            const msg = chunk.toString().trim();
+            if (msg) console.warn(`[OCR] ${msg}`);
+          });
+          this.spawnedProcess.on('exit', () => {
+            this.spawnedProcess = null;
+            this.isOnline = false;
+          });
+          this.spawnedProcess.on('error', (err) => {
+            console.warn('[OCRClientService] Python spawn notice:', err.message);
+            this.spawnedProcess = null;
+          });
+        } catch (e) {
+          console.warn('[OCRClientService] Auto-spawn error:', e.message);
+          return false;
         }
-      })
-      .finally(() => {
-        this.isSpawning = false;
-      });
+      }
+
+      const deadline = Date.now() + waitReadyMs;
+      while (Date.now() < deadline) {
+        const s = await this.checkHealth();
+        if (s.online) return true;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      return false;
+    })();
+
+    try {
+      return await this.startingPromise;
+    } finally {
+      this.startingPromise = null;
+    }
+  }
+
+  stopServer() {
+    const child = this.spawnedProcess;
+    if (!child) return;
+    this.spawnedProcess = null;
+    this.isOnline = false;
+    console.log(`[OCRClientService] Stopping idle OCR service (pid=${child.pid}) to free RAM/CPU.`);
+    try {
+      if (process.platform === 'win32' && child.pid) {
+        spawn('taskkill', ['/pid', String(child.pid), '/f', '/t'], { stdio: 'ignore' });
+      } else {
+        child.kill('SIGTERM');
+      }
+    } catch (e) {
+      console.warn('[OCRClientService] Stop notice:', e.message);
+    }
   }
 
   async checkHealth() {

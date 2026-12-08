@@ -8,6 +8,7 @@ import { CapturedPhotoPreviewModal } from './CapturedPhotoPreviewModal';
 import { Camera as CameraIcon, ShieldAlert, VideoOff } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import { continuousVisionManager } from '../../services/continuousVisionManager';
+import { getBackendUrl } from '../../services/voiceAssistantBackend';
 
 export const CameraViewCanvas: React.FC = () => {
   const { 
@@ -35,7 +36,9 @@ export const CameraViewCanvas: React.FC = () => {
   // Hook for Native Camera permissions from expo-camera
   const [permission, requestPermission] = useCameraPermissions();
 
-  const isVisionMode = ['assist', 'navigate', 'read', 'medicine', 'transport'].includes(activeMode);
+  const isYoloMode = ['assist', 'navigate'].includes(activeMode);
+  const isOcrMode = ['read', 'medicine', 'transport'].includes(activeMode);
+  const isVisionMode = isYoloMode || isOcrMode;
 
   // Camera & YOLO perception should NOT run during profile setup, modals, role selection, or non-vision modes
   const isProfileOrModalActive = 
@@ -48,7 +51,9 @@ export const CameraViewCanvas: React.FC = () => {
     userRole !== 'navidoor_user';
 
   const isCameraNeeded = isVisionMode && !isProfileOrModalActive;
-  const isYoloNeeded = isCameraNeeded && isDetectionActive;
+  const isYoloNeeded = isYoloMode && !isProfileOrModalActive && isDetectionActive;
+  const isOcrNeeded = isOcrMode && !isProfileOrModalActive;
+  const isLiveReadNeeded = activeMode === 'read' && !isProfileOrModalActive && isDetectionActive;
 
   // Web Camera Stream setup - only open hardware stream when camera is actively needed
   useEffect(() => {
@@ -122,9 +127,9 @@ export const CameraViewCanvas: React.FC = () => {
     }
   }, [isCameraNeeded]);
 
-  // Continuous Detection Lifecycle: Start/Stop automatic detection based on mode, toggle, & modal/setup state
+  // Continuous Detection Lifecycle: Start/Stop automatic YOLO or live-READ loop based on mode & toggle
   useEffect(() => {
-    if (isYoloNeeded) {
+    if (isYoloNeeded || isLiveReadNeeded) {
       continuousVisionManager.start({ targetIntervalMs: 280, minIntervalMs: 220 });
     } else {
       continuousVisionManager.stop();
@@ -133,7 +138,16 @@ export const CameraViewCanvas: React.FC = () => {
     return () => {
       continuousVisionManager.stop();
     };
-  }, [isYoloNeeded]);
+  }, [isYoloNeeded, isLiveReadNeeded]);
+
+  // Keep heavy Python services (YOLO / OCR) off when not needed by the active mode
+  useEffect(() => {
+    fetch(`${getBackendUrl()}/api/services/mode`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ yolo: isYoloNeeded, ocr: isOcrNeeded, mode: activeMode }),
+    }).catch(() => {});
+  }, [isYoloNeeded, isOcrNeeded, activeMode]);
 
   // Register on-demand single scan & frame capture triggers on Navidoor store
   useEffect(() => {
