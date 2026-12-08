@@ -36,8 +36,8 @@ export const CameraViewCanvas: React.FC = () => {
   // Hook for Native Camera permissions from expo-camera
   const [permission, requestPermission] = useCameraPermissions();
 
-  const isYoloMode = ['assist', 'navigate', 'transport'].includes(activeMode);
-  const isOcrMode = ['read', 'medicine'].includes(activeMode);
+  const isYoloMode = ['assist', 'navigate'].includes(activeMode);
+  const isOcrMode = ['read', 'medicine', 'transport'].includes(activeMode);
   const isVisionMode = isYoloMode || isOcrMode;
 
   // Camera & YOLO perception should NOT run during profile setup, modals, role selection, or non-vision modes
@@ -53,6 +53,7 @@ export const CameraViewCanvas: React.FC = () => {
   const isCameraNeeded = isVisionMode && !isProfileOrModalActive;
   const isYoloNeeded = isYoloMode && !isProfileOrModalActive && isDetectionActive;
   const isOcrNeeded = isOcrMode && !isProfileOrModalActive;
+  const isLiveReadNeeded = activeMode === 'read' && !isProfileOrModalActive && isDetectionActive;
 
   // Web Camera Stream setup - only open hardware stream when camera is actively needed
   useEffect(() => {
@@ -126,9 +127,9 @@ export const CameraViewCanvas: React.FC = () => {
     }
   }, [isCameraNeeded]);
 
-  // Continuous Detection Lifecycle: Start/Stop automatic detection based on mode, toggle, & modal/setup state
+  // Continuous Detection Lifecycle: Start/Stop automatic YOLO or live-READ loop based on mode & toggle
   useEffect(() => {
-    if (isYoloNeeded) {
+    if (isYoloNeeded || isLiveReadNeeded) {
       continuousVisionManager.start({ targetIntervalMs: 280, minIntervalMs: 220 });
     } else {
       continuousVisionManager.stop();
@@ -137,7 +138,7 @@ export const CameraViewCanvas: React.FC = () => {
     return () => {
       continuousVisionManager.stop();
     };
-  }, [isYoloNeeded]);
+  }, [isYoloNeeded, isLiveReadNeeded]);
 
   // Keep heavy Python services (YOLO / OCR) off when not needed by the active mode
   useEffect(() => {
@@ -148,13 +149,17 @@ export const CameraViewCanvas: React.FC = () => {
     }).catch(() => {});
   }, [isYoloNeeded, isOcrNeeded, activeMode]);
 
-  // Register on-demand single scan trigger on Navidoor store
+  // Register on-demand single scan & frame capture triggers on Navidoor store
   useEffect(() => {
-    useNavidoorStore.getState().setSingleScanHandler(() => {
+    const store = useNavidoorStore.getState();
+    store.setSingleScanHandler(() => {
       continuousVisionManager.forceScan();
     });
+    store.setFrameCaptureHandler((opts) => continuousVisionManager.captureFrameBase64(opts));
     return () => {
-      useNavidoorStore.getState().setSingleScanHandler(null);
+      const s = useNavidoorStore.getState();
+      s.setSingleScanHandler(null);
+      s.setFrameCaptureHandler(null);
     };
   }, []);
 

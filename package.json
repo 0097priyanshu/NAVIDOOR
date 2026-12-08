@@ -10,7 +10,7 @@
     "tunnel": "npm --prefix frontend run tunnel",
     "frontend": "npm --prefix frontend start",
     "frontend:tunnel": "npm --prefix frontend run tunnel",
-    "yolo": "py -3.10 yolo/run_yolo_server.py",
+    "yolo": "python yolo/run_yolo_server.py",
     "android": "npm --prefix frontend run android",
     "ios": "npm --prefix frontend run ios",
     "web": "npm --prefix frontend run web",
@@ -18,7 +18,9 @@
     "lint": "npm --prefix frontend run lint",
     "ocr": "python ocr/ocr_server.py",
     "test:ocr": "python ocr/tests/test_ocr.py",
-    "test:ocr-backend": "node backend/test_ocr_backend_verification.js"
+    "benchmark:ocr": "python ocr/tests/benchmark_ocr.py",
+    "test:ocr-backend": "node backend/test_ocr_backend_verification.js",
+    "test:db": "node backend/test_neon_e2e.js"
   },
   "dependencies": {
     "@expo/html-elements": "~58.0.3",

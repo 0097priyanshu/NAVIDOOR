@@ -4,22 +4,38 @@
  * category detection, and speech synthesis.
  */
 
-import { getBackendUrl } from './voiceAssistantBackend';
+import { discoverBackendUrl, getBackendUrl } from './voiceAssistantBackend';
 import { SupportedLanguageCode, OCRResult } from '../types';
 
 class OCRVisionService {
   private isProcessing: boolean = false;
+
+  public get isBusy(): boolean {
+    return this.isProcessing;
+  }
+
+  private async resolveBaseUrl(): Promise<string> {
+    try {
+      return await discoverBackendUrl();
+    } catch {
+      return getBackendUrl();
+    }
+  }
 
   async analyzeFrame(
     imageBase64: string,
     language: SupportedLanguageCode = 'en',
     mode: 'glance' | 'deep' = 'glance',
     categoryHint?: string,
-    generateAudio: boolean = false
+    generateAudio: boolean = false,
+    externalSignal?: AbortSignal,
+    fastGlance: boolean = false,
+    userPhone?: string
   ): Promise<OCRResult> {
     if (this.isProcessing) {
       return {
         success: false,
+        busy: true,
         text: '',
         lines: [],
         category: 'unknown',
@@ -29,8 +45,30 @@ class OCRVisionService {
     }
 
     this.isProcessing = true;
+    const timeoutController = new AbortController();
+    const timeoutMs = fastGlance ? 12000 : 30000;
+    const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
+
+    const onExternalAbort = () => timeoutController.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        clearTimeout(timer);
+        this.isProcessing = false;
+        return {
+          success: false,
+          busy: true,
+          text: '',
+          lines: [],
+          category: 'unknown',
+          spokenSummary: '',
+          error: 'Aborted'
+        };
+      }
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
     try {
-      const backendUrl = getBackendUrl();
+      const backendUrl = await this.resolveBaseUrl();
       const response = await fetch(`${backendUrl}/api/ocr/analyze`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -39,10 +77,25 @@ class OCRVisionService {
           language,
           mode,
           categoryHint: categoryHint || null,
-          generateAudio
+          generateAudio,
+          fastGlance,
+          userPhone: userPhone || null
         }),
-        signal: AbortSignal.timeout(30000)
+        signal: timeoutController.signal
       });
+
+      if (response.status === 429) {
+        const busyData = await response.json().catch(() => ({}));
+        return {
+          success: false,
+          busy: true,
+          text: '',
+          lines: [],
+          category: 'unknown',
+          spokenSummary: '',
+          error: busyData.error || 'OCR engine busy'
+        };
+      }
 
       if (!response.ok) {
         throw new Error(`OCR backend error: ${response.status}`);
@@ -51,6 +104,17 @@ class OCRVisionService {
       const result: OCRResult = await response.json();
       return result;
     } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return {
+          success: false,
+          busy: true,
+          text: '',
+          lines: [],
+          category: 'unknown',
+          spokenSummary: '',
+          error: 'OCR scan cancelled'
+        };
+      }
       console.warn('[OCRVisionService] Frame analysis failed:', err.message);
       return {
         success: false,
@@ -61,6 +125,10 @@ class OCRVisionService {
         error: err.message
       };
     } finally {
+      clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
       this.isProcessing = false;
     }
   }
@@ -85,7 +153,7 @@ class OCRVisionService {
     language: SupportedLanguageCode = 'en'
   ): Promise<{ success: boolean; audioBase64?: string; audioUrl?: string }> {
     try {
-      const backendUrl = getBackendUrl();
+      const backendUrl = await this.resolveBaseUrl();
       const response = await fetch(`${backendUrl}/api/ocr/read-aloud`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -103,4 +171,3 @@ class OCRVisionService {
 }
 
 export const ocrVisionService = new OCRVisionService();
-

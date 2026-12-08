@@ -10,10 +10,15 @@ import {
   ContextInsight,
   SupportedLanguageCode,
   OCRCategory,
-  OCRLine
+  OCRLine,
+  OCRResult,
+  MedicalProfileInfo,
+  OcrHistoryEntry
 } from '../types';
 import { ocrVisionService } from '../services/ocrVisionService';
-import { speakAnnouncement, stopSpeech, playObstacleBeep } from '../utils/speechUtils';
+import { splitIntoReadableChunks } from '../services/ocrReaderHelper';
+import { offlineSyncService } from '../services/offlineSyncService';
+import { speakAnnouncement, stopSpeech, playObstacleBeep, playBase64Audio } from '../utils/speechUtils';
 import { getTranslation } from '../utils/translations';
 import { voiceCommandProcessor } from '../services/voiceCommandProcessor';
 import { voiceSearchService } from '../services/voiceSearchService';
@@ -64,6 +69,8 @@ interface NavidoorState {
   setCameraRef: (ref: any) => void;
   singleScanHandler: (() => void) | null;
   setSingleScanHandler: (fn: (() => void) | null) => void;
+  frameCaptureHandler: ((opts?: { quality?: number; maxWidth?: number }) => Promise<{ base64: string | null; uri: string | null; cleanup?: () => Promise<void> }>) | null;
+  setFrameCaptureHandler: (fn: ((opts?: { quality?: number; maxWidth?: number }) => Promise<{ base64: string | null; uri: string | null; cleanup?: () => Promise<void> }>) | null) => void;
   triggerYoloScan: () => void;
   capturedPhotoUri: string | null;
   isCapturedPhotoModalOpen: boolean;
@@ -107,16 +114,35 @@ interface NavidoorState {
 
   // Module 5 — OCR Reading Assistant State
   ocrLines: OCRLine[];
+  ocrSentences: string[];
+  ocrSentenceIndex: number;
+  isDocumentReaderOpen: boolean;
+  setDocumentReaderOpen: (open: boolean) => void;
   detectedOcrCategory: OCRCategory | null;
   ocrStructuredData: any;
+  ocrLanguageInfo: OCRResult['languageInfo'];
   isOcrScanning: boolean;
-  runOcrScan: (mode?: 'glance' | 'deep', categoryHint?: string) => Promise<void>;
+  runOcrScan: (mode?: 'glance' | 'deep', categoryHint?: string, preCapturedBase64?: string) => Promise<void>;
+  nextOcrSentence: () => void;
+  prevOcrSentence: () => void;
+  replayOcrSentence: () => void;
+  selectOcrSentence: (index: number) => void;
   clearOcrResults: () => void;
 
   medicines: MedicineInfo[];
   detectedMedicine: MedicineInfo | null;
+  addMedicine: (name: string, details?: Partial<MedicineInfo>) => void;
   confirmMedicineTaken: (medicineId: string) => void;
   deleteMedicine: (medicineId: string) => void;
+
+  // Hybrid Offline Cache & Neon Sync State (Phase 4)
+  medicalProfile: MedicalProfileInfo;
+  updateMedicalProfile: (profile: Partial<MedicalProfileInfo>) => void;
+  ocrHistory: OcrHistoryEntry[];
+  isSyncingData: boolean;
+  lastSyncedAt: number | null;
+  hydrateFromStorageAndBackend: () => Promise<void>;
+  refreshOcrHistory: () => Promise<void>;
 
   isProfileModalOpen: boolean;
   setIsProfileModalOpen: (open: boolean) => void;
@@ -124,6 +150,8 @@ interface NavidoorState {
   isSosModalOpen: boolean;
   setSosModalOpen: (open: boolean) => void;
   emergencyContacts: EmergencyContact[];
+  addEmergencyContact: (contact: Omit<EmergencyContact, 'id'>) => void;
+  deleteEmergencyContact: (id: string) => void;
   triggerSosAlert: () => void;
 
   isFamilyCompanionOpen: boolean;
@@ -174,6 +202,26 @@ const INITIAL_EMERGENCY_CONTACTS: EmergencyContact[] = [
   { id: 'ec-1', name: 'Sunita Sharma', relation: 'Daughter', phone: '+91 98765 43210', isPrimary: true },
 ];
 
+const INITIAL_MEDICAL_PROFILE: MedicalProfileInfo = {
+  bloodGroup: 'O Positive (O+)',
+  allergies: ['Penicillin', 'Peanuts'],
+  chronicConditions: [],
+  primaryPhysician: 'Dr. Smith',
+};
+
+const snapshotFromState = (s: any) => ({
+  userName: s.userName,
+  userPhone: s.userPhone,
+  activeLanguageCode: s.activeLanguageCode,
+  themeMode: s.themeMode,
+  fontScale: s.fontScale,
+  speechRate: s.speechRate,
+  medicalProfile: s.medicalProfile,
+  emergencyContacts: s.emergencyContacts,
+  medicines: s.medicines,
+  ocrHistory: s.ocrHistory,
+});
+
 export const useNavidoorStore = create<NavidoorState>((set, get) => ({
   // Voice System
   voiceState: 'idle',
@@ -208,7 +256,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
     }
   },
   stopVoice: () => {
-    set({ voiceState: 'idle' });
+    set({ voiceState: 'idle', isReadingAloud: false });
     stopSpeech();
   },
 
@@ -385,17 +433,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
       } else if (parsed.action === 'cycleNextMode') {
         get().cycleNextMode();
       } else if (parsed.action === 'addMedicine' && parsed.valueString) {
-        const newMed = {
-          id: `med-${Date.now()}`,
-          name: parsed.valueString,
-          dosage: '1 Pill',
-          instructions: 'Take daily as prescribed',
-          remainingPills: 20,
-          nextScheduledTime: '8:00 AM Today',
-          prescribedFor: 'General Health'
-        };
-        const currentMeds = get().medicines || [];
-        set({ medicines: [newMed, ...currentMeds] });
+        get().addMedicine(parsed.valueString);
         get().setActiveMode('medical');
         const msg = activeLang === 'mr' ? `नवीन औषध ${parsed.valueString} जोडले.` : (activeLang === 'hi' ? `नई दवा ${parsed.valueString} जोड़ी गई।` : `Added new medicine: ${parsed.valueString}.`);
         get().speak(msg);
@@ -531,16 +569,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
           if ((intent.updateField === 'userPhone' || intent.field === 'userPhone') && intent.updateValue) get().setUserPhone(intent.updateValue);
         } else if (intent.action === 'manageMedication') {
           if (intent.subAction === 'add' && intent.medicationName) {
-            const newMed = {
-              id: `med-${Date.now()}`,
-              name: intent.medicationName,
-              dosage: '1 Pill',
-              instructions: 'Take daily as prescribed',
-              remainingPills: 20,
-              nextScheduledTime: '8:00 AM Today',
-              prescribedFor: 'General Health'
-            };
-            set({ medicines: [newMed, ...(get().medicines || [])] });
+            get().addMedicine(intent.medicationName);
             get().setActiveMode('medical');
           } else if (intent.subAction === 'delete') {
             const meds = get().medicines || [];
@@ -611,9 +640,23 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
 
   // User Profile
   userName: 'Aadya',
-  setUserName: (name) => set({ userName: name }),
+  setUserName: (name) => {
+    set({ userName: name });
+    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+    offlineSyncService.sendOrQueue('PUT', '/api/user/profile', {
+      phone: get().userPhone,
+      name,
+    }).catch(() => {});
+  },
   userPhone: '+91 98123 45678',
-  setUserPhone: (phone) => set({ userPhone: phone }),
+  setUserPhone: (phone) => {
+    set({ userPhone: phone });
+    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+    offlineSyncService.sendOrQueue('PUT', '/api/user/profile', {
+      phone,
+      name: get().userName,
+    }).catch(() => {});
+  },
   userLanguage: 'English (US)',
   activeLanguageCode: 'en',
   setUserLanguage: (lang) => set({ userLanguage: lang }),
@@ -632,6 +675,11 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
     };
     const displayName = langNames[code] || 'English (US)';
     set({ activeLanguageCode: code, userLanguage: displayName });
+    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+    offlineSyncService.sendOrQueue('PUT', '/api/user/profile', {
+      phone: get().userPhone,
+      languageCode: code,
+    }).catch(() => {});
     const t = getTranslation(code);
     get().speak(t.languageChanged);
   },
@@ -747,6 +795,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
   setCameraRef: (ref: any) => set({ cameraRef: ref }),
   singleScanHandler: null as ((() => void) | null),
   setSingleScanHandler: (fn: (() => void) | null) => set({ singleScanHandler: fn }),
+  frameCaptureHandler: null as ((opts?: { quality?: number; maxWidth?: number }) => Promise<{ base64: string | null; uri: string | null; cleanup?: () => Promise<void> }>) | null,
+  setFrameCaptureHandler: (fn: ((opts?: { quality?: number; maxWidth?: number }) => Promise<{ base64: string | null; uri: string | null; cleanup?: () => Promise<void> }>) | null) => set({ frameCaptureHandler: fn }),
   triggerYoloScan: () => {
     const s = get();
     const isVisionMode = ['assist', 'navigate', 'read', 'medicine', 'transport'].includes(s.activeMode);
@@ -767,6 +817,14 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
       get().runOcrScan('glance');
       return;
     }
+    if (s.activeMode === 'medicine') {
+      get().runOcrScan('deep', 'medicine_label');
+      return;
+    }
+    if (s.activeMode === 'transport') {
+      get().runOcrScan('glance', 'bus_board');
+      return;
+    }
     const fn = get().singleScanHandler;
     if (fn) {
       fn();
@@ -779,11 +837,21 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
     } catch (e) {}
 
+    const activeMode = get().activeMode;
+    const captureFn = get().frameCaptureHandler;
     const camera = get().cameraRef;
     let photoUri = 'https://images.unsplash.com/photo-1544717305-2782549b5136?w=800&auto=format&fit=crop&q=80';
     let base64Data: string | undefined = undefined;
 
-    if (camera && typeof camera.takePictureAsync === 'function') {
+    if (captureFn) {
+      try {
+        const cap = await captureFn({ quality: 0.7, maxWidth: 1280 });
+        if (cap?.uri) photoUri = cap.uri;
+        if (cap?.base64) base64Data = cap.base64;
+      } catch (err) {
+        console.warn('Unified frame capture fallback:', err);
+      }
+    } else if (camera && typeof camera.takePictureAsync === 'function') {
       try {
         const photo = await camera.takePictureAsync({ base64: true, quality: 0.6, shutterSound: false });
         if (photo?.uri) photoUri = photo.uri;
@@ -795,8 +863,9 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
 
     set({ capturedPhotoUri: photoUri, isCapturedPhotoModalOpen: true });
 
-    if (get().activeMode === 'read') {
-      await get().runOcrScan('deep');
+    if (activeMode === 'read' || activeMode === 'medicine' || activeMode === 'transport') {
+      const hint = activeMode === 'medicine' ? 'medicine_label' : (activeMode === 'transport' ? 'bus_board' : undefined);
+      await get().runOcrScan('deep', hint, base64Data);
       return;
     }
 
@@ -899,11 +968,21 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
   themeMode: 'standard',
   setThemeMode: (theme) => {
     set({ themeMode: theme });
+    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+    offlineSyncService.sendOrQueue('PUT', '/api/user/profile', {
+      phone: get().userPhone,
+      themeMode: theme,
+    }).catch(() => {});
     speakAnnouncement(`${theme} theme enabled.`);
   },
   fontScale: 'normal',
   setFontScale: (scale) => {
     set({ fontScale: scale });
+    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+    offlineSyncService.sendOrQueue('PUT', '/api/user/profile', {
+      phone: get().userPhone,
+      fontScale: scale,
+    }).catch(() => {});
     speakAnnouncement(`Font scale set to ${scale}.`);
   },
 
@@ -923,99 +1002,264 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
   isReadingAloud: false,
   toggleReadAloud: () => {
     const next = !get().isReadingAloud;
-    set({ isReadingAloud: next });
-    if (next) speakAnnouncement(get().activeReadText || 'No text detected to read.');
-    else get().stopVoice();
+    if (!next) {
+      get().stopVoice();
+      return;
+    }
+    set({ isReadingAloud: true });
+    const sentences = get().ocrSentences;
+    const idx = Math.max(0, Math.min(get().ocrSentenceIndex, sentences.length - 1));
+    const currentText = sentences[idx] || get().activeReadText || get().lastAnnouncement || 'No text detected to read.';
+    get().speak(currentText, true);
   },
 
   // Module 5 — OCR Reading Assistant Implementation
   ocrLines: [] as OCRLine[],
+  ocrSentences: splitIntoReadableChunks('PHARMACY PRESCRIPTION - DR. SMITH. TAKE 1 TABLET DAILY WITH WATER AFTER MEAL.'),
+  ocrSentenceIndex: 0,
+  isDocumentReaderOpen: false,
+  setDocumentReaderOpen: (open: boolean) => set({ isDocumentReaderOpen: open }),
   detectedOcrCategory: null as OCRCategory | null,
   ocrStructuredData: null as any,
+  ocrLanguageInfo: null as OCRResult['languageInfo'],
   isOcrScanning: false,
+
+  nextOcrSentence: () => {
+    const sentences = get().ocrSentences;
+    if (!sentences.length) return;
+    const nextIdx = Math.min(get().ocrSentenceIndex + 1, sentences.length - 1);
+    set({ ocrSentenceIndex: nextIdx, isReadingAloud: true });
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    } catch (e) {}
+    get().speak(sentences[nextIdx], true);
+  },
+
+  prevOcrSentence: () => {
+    const sentences = get().ocrSentences;
+    if (!sentences.length) return;
+    const prevIdx = Math.max(get().ocrSentenceIndex - 1, 0);
+    set({ ocrSentenceIndex: prevIdx, isReadingAloud: true });
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    } catch (e) {}
+    get().speak(sentences[prevIdx], true);
+  },
+
+  replayOcrSentence: () => {
+    const sentences = get().ocrSentences;
+    const idx = Math.max(0, Math.min(get().ocrSentenceIndex, Math.max(0, sentences.length - 1)));
+    const target = sentences[idx] || get().activeReadText || get().lastAnnouncement;
+    if (!target) return;
+    set({ isReadingAloud: true });
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    } catch (e) {}
+    get().speak(target, true);
+  },
+
+  selectOcrSentence: (index: number) => {
+    const sentences = get().ocrSentences;
+    if (!sentences.length) return;
+    const clamped = Math.max(0, Math.min(index, sentences.length - 1));
+    set({ ocrSentenceIndex: clamped, isReadingAloud: true });
+    try {
+      Haptics.selectionAsync();
+    } catch (e) {}
+    get().speak(sentences[clamped], true);
+  },
 
   clearOcrResults: () => {
     set({
       ocrLines: [],
+      ocrSentences: [],
+      ocrSentenceIndex: 0,
       detectedOcrCategory: null,
       ocrStructuredData: null,
+      ocrLanguageInfo: null,
       activeReadText: ''
     });
   },
 
-  runOcrScan: async (mode = 'glance', categoryHint?: string) => {
+  runOcrScan: async (mode = 'glance', categoryHint?: string, preCapturedBase64?: string) => {
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     } catch (e) {}
 
-    const camera = get().cameraRef;
-    if (!camera || typeof camera.takePictureAsync !== 'function') {
-      const demoSummary = 'OCR Demo: Mahatma Gandhi Road sign detected. Central Junction ahead.';
+    const activeMode = get().activeMode;
+    const resolvedHint =
+      categoryHint ||
+      (activeMode === 'medicine' ? 'medicine_label' : activeMode === 'transport' ? 'bus_board' : undefined);
+
+    let base64Data: string | null = preCapturedBase64 || null;
+    let cleanupFn: (() => Promise<void>) | undefined;
+
+    if (!base64Data) {
+      const captureFn = get().frameCaptureHandler;
+      const camera = get().cameraRef;
+      const quality = mode === 'deep' ? 0.7 : 0.45;
+      const maxWidth = mode === 'deep' ? 1280 : 960;
+
+      if (captureFn) {
+        const cap = await captureFn({ quality, maxWidth });
+        base64Data = cap?.base64 || null;
+        cleanupFn = cap?.cleanup;
+      } else if (camera && typeof camera.takePictureAsync === 'function') {
+        const photo = await camera.takePictureAsync({ base64: true, quality, shutterSound: false });
+        base64Data = photo?.base64 || null;
+      }
+    }
+
+    if (!base64Data) {
+      const demoByMode: Record<string, { summary: string; text: string; category: OCRCategory }> = {
+        medicine: {
+          summary: 'OCR Demo: Paracetamol 500mg Tablets. Expiry 12/28.',
+          text: 'PARACETAMOL TABLETS 500mg\nEXPIRY 12/28',
+          category: 'medicine_label',
+        },
+        transport: {
+          summary: 'OCR Demo: Bus route 204. Destination: Dadar via Sion.',
+          text: 'BUS 204\nDADAR VIA SION',
+          category: 'bus_board',
+        },
+        read: {
+          summary: 'OCR Demo: Mahatma Gandhi Road sign detected. Central Junction ahead.',
+          text: 'MAHATMA GANDHI ROAD\nCENTRAL JUNCTION',
+          category: 'signboard',
+        },
+      };
+      const demo = demoByMode[activeMode] || demoByMode.read;
       set({
-        lastAnnouncement: demoSummary,
-        activeReadText: 'MAHATMA GANDHI ROAD\nCENTRAL JUNCTION',
-        detectedOcrCategory: 'signboard',
+        lastAnnouncement: demo.summary,
+        activeReadText: demo.text,
+        detectedOcrCategory: demo.category,
         ocrLines: [
-          { text: 'MAHATMA GANDHI ROAD', confidence: 0.95, normalized_bbox: [0.1, 0.3, 0.9, 0.42] },
-          { text: 'CENTRAL JUNCTION', confidence: 0.91, normalized_bbox: [0.15, 0.48, 0.85, 0.6] }
-        ]
+          { text: demo.text.split('\n')[0], confidence: 0.95, normalized_bbox: [0.1, 0.3, 0.9, 0.42] },
+        ],
       });
-      get().speak(demoSummary, true);
+      get().speak(demo.summary, true);
       return;
     }
 
     try {
       set({ isOcrScanning: true });
       get().speak(mode === 'deep' ? 'Capturing high definition text...' : 'Scanning text...', false);
-      const quality = mode === 'deep' ? 0.65 : 0.4;
-      const photo = await camera.takePictureAsync({ base64: true, quality, shutterSound: false });
-      if (photo?.base64) {
-        const ocrResult = await ocrVisionService.analyzeFrame(
-          photo.base64,
-          get().activeLanguageCode,
-          mode,
-          categoryHint
-        );
+      const ocrResult = await ocrVisionService.analyzeFrame(
+        base64Data,
+        get().activeLanguageCode,
+        mode,
+        resolvedHint,
+        mode === 'deep',
+        undefined,
+        false,
+        get().userPhone
+      );
 
-        if (ocrResult && ocrResult.success) {
-          const announcement = ocrResult.spokenSummary || 'No clear text detected.';
-          set({
-            ocrLines: ocrResult.lines || [],
-            detectedOcrCategory: ocrResult.category,
-            ocrStructuredData: ocrResult.structuredData,
-            activeReadText: ocrResult.text || '',
-            lastAnnouncement: announcement,
-            currentInsight: {
-              id: `ocr-${Date.now()}`,
-              text: announcement,
-              type: ocrResult.quality?.is_blurry ? 'warning' : 'info'
-            }
-          });
-          get().speak(announcement, true);
-        } else if (ocrResult?.quality?.is_blurry) {
-          const guidance = ocrResult.spokenSummary || 'Image blurry, please hold phone steady.';
-          set({ lastAnnouncement: guidance });
-          get().speak(guidance, true);
-        } else {
-          get().speak('No readable text found in frame.', true);
+      if (ocrResult?.busy) {
+        return;
+      }
+
+      if (ocrResult && ocrResult.success) {
+        const announcement = ocrResult.spokenSummary || 'No clear text detected.';
+        const sentences = splitIntoReadableChunks(ocrResult.text || '', ocrResult.lines || []);
+        const newHistoryItem: OcrHistoryEntry = {
+          id: `ocr-${Date.now()}`,
+          category: ocrResult.category || 'unknown',
+          rawText: ocrResult.text || '',
+          spokenSummary: announcement,
+          structuredData: ocrResult.structuredData,
+          language: get().activeLanguageCode,
+          createdAt: new Date().toISOString(),
+        };
+        set((state) => ({
+          ocrLines: ocrResult.lines || [],
+          ocrSentences: sentences.length > 0 ? sentences : (announcement ? [announcement] : []),
+          ocrSentenceIndex: 0,
+          detectedOcrCategory: ocrResult.category,
+          ocrStructuredData: ocrResult.structuredData,
+          ocrLanguageInfo: ocrResult.languageInfo || null,
+          activeReadText: ocrResult.text || '',
+          lastAnnouncement: announcement,
+          ocrHistory: ocrResult.text ? [newHistoryItem, ...state.ocrHistory].slice(0, 25) : state.ocrHistory,
+          currentInsight: {
+            id: `ocr-${Date.now()}`,
+            text: announcement,
+            type: ocrResult.quality?.is_blurry ? 'warning' : 'info',
+          },
+        }));
+        offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+        if (ocrResult.text) {
+          try {
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          } catch (e) {}
         }
+        if (mode === 'deep' && ocrResult.audioBase64) {
+          await playBase64Audio(ocrResult.audioBase64, announcement, {
+            rate: get().speechRate,
+            interrupt: true,
+            languageCode: get().activeLanguageCode,
+          });
+        } else {
+          get().speak(announcement, true);
+        }
+      } else if (ocrResult?.quality?.is_blurry) {
+        const guidance = ocrResult.spokenSummary || 'Image blurry, please hold phone steady.';
+        set({ lastAnnouncement: guidance });
+        get().speak(guidance, true);
+      } else {
+        get().speak('No readable text found in frame.', true);
       }
     } catch (err: any) {
       console.warn('[runOcrScan error]:', err);
       get().speak('Could not complete text scan.', true);
     } finally {
       set({ isOcrScanning: false });
+      if (cleanupFn) {
+        await cleanupFn().catch(() => {});
+      }
     }
   },
 
   medicines: INITIAL_MEDICINES,
   detectedMedicine: INITIAL_MEDICINES[0],
+  addMedicine: (name, details = {}) => {
+    const newMed: MedicineInfo = {
+      id: `med-${Date.now()}`,
+      name,
+      dosage: details.dosage || '1 Pill',
+      instructions: details.instructions || 'Take daily as prescribed',
+      remainingPills: typeof details.remainingPills === 'number' ? details.remainingPills : 20,
+      nextScheduledTime: details.nextScheduledTime || '8:00 AM Today',
+      prescribedFor: details.prescribedFor || 'General Health',
+    };
+    set((state) => ({
+      medicines: [newMed, ...(state.medicines || [])],
+    }));
+    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+    offlineSyncService.sendOrQueue('POST', '/api/medicines', {
+      phone: get().userPhone,
+      ...newMed,
+    }).then((res) => {
+      if (res.synced && res.data?.medicine?.id) {
+        set((state) => ({
+          medicines: state.medicines.map((m) =>
+            m.id === newMed.id ? { ...m, id: res.data.medicine.id } : m
+          ),
+        }));
+        offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+      }
+    }).catch(() => {});
+  },
   confirmMedicineTaken: (medicineId) => {
     set((state) => ({
       medicines: state.medicines.map((m) =>
-        m.id === medicineId ? { ...m, remainingPills: m.remainingPills - 1 } : m
+        m.id === medicineId ? { ...m, remainingPills: Math.max(0, m.remainingPills - 1) } : m
       ),
     }));
+    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+    offlineSyncService.sendOrQueue('POST', `/api/medicines/${encodeURIComponent(medicineId)}/confirm`, {
+      status: 'TAKEN',
+    }).catch(() => {});
     speakAnnouncement('Dose confirmed and logged into your schedule.');
   },
   deleteMedicine: (medicineId) => {
@@ -1023,8 +1267,92 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
     set((state) => ({
       medicines: state.medicines.filter((m) => m.id !== medicineId),
     }));
+    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+    offlineSyncService.sendOrQueue('DELETE', `/api/medicines/${encodeURIComponent(medicineId)}`).catch(() => {});
     if (medToDelete) {
       speakAnnouncement(`Deleted ${medToDelete.name} from your medications list.`);
+    }
+  },
+
+  // Hybrid Offline Cache & Neon Sync Implementation (Phase 4)
+  medicalProfile: INITIAL_MEDICAL_PROFILE,
+  updateMedicalProfile: (profile) => {
+    const updated = { ...get().medicalProfile, ...profile };
+    set({ medicalProfile: updated });
+    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+    offlineSyncService.sendOrQueue('PUT', '/api/medical-profile', {
+      phone: get().userPhone,
+      ...updated,
+    }).catch(() => {});
+  },
+  ocrHistory: [] as OcrHistoryEntry[],
+  isSyncingData: false,
+  lastSyncedAt: null as number | null,
+
+  hydrateFromStorageAndBackend: async () => {
+    // 1. Instant local cache load (0ms offline startup)
+    const cached = await offlineSyncService.loadLocalSnapshot();
+    if (cached) {
+      set((state) => ({
+        userName: cached.userName || state.userName,
+        userPhone: cached.userPhone || state.userPhone,
+        activeLanguageCode: cached.activeLanguageCode || state.activeLanguageCode,
+        themeMode: cached.themeMode || state.themeMode,
+        fontScale: cached.fontScale || state.fontScale,
+        speechRate: typeof cached.speechRate === 'number' ? cached.speechRate : state.speechRate,
+        medicalProfile: cached.medicalProfile || state.medicalProfile,
+        emergencyContacts: cached.emergencyContacts?.length ? cached.emergencyContacts : state.emergencyContacts,
+        medicines: cached.medicines?.length ? cached.medicines : state.medicines,
+        ocrHistory: Array.isArray(cached.ocrHistory) ? cached.ocrHistory : state.ocrHistory,
+      }));
+    }
+
+    // 2. Background sync queue flush + Neon bootstrap pull
+    set({ isSyncingData: true });
+    try {
+      await offlineSyncService.flushSyncQueue();
+      const phone = get().userPhone;
+      const bootstrap = await offlineSyncService.fetchBootstrap(phone);
+      if (bootstrap && bootstrap.success && bootstrap.user) {
+        set((state) => ({
+          userName: bootstrap.user.name || state.userName,
+          activeLanguageCode: bootstrap.user.languageCode || state.activeLanguageCode,
+          themeMode: bootstrap.user.themeMode || state.themeMode,
+          fontScale: bootstrap.user.fontScale || state.fontScale,
+          speechRate: typeof bootstrap.user.speechRate === 'number' ? bootstrap.user.speechRate : state.speechRate,
+          medicalProfile: bootstrap.medicalProfile
+            ? {
+                bloodGroup: bootstrap.medicalProfile.bloodGroup || state.medicalProfile.bloodGroup,
+                allergies: Array.isArray(bootstrap.medicalProfile.allergies) ? bootstrap.medicalProfile.allergies : state.medicalProfile.allergies,
+                chronicConditions: Array.isArray(bootstrap.medicalProfile.chronicConditions) ? bootstrap.medicalProfile.chronicConditions : state.medicalProfile.chronicConditions,
+                primaryPhysician: bootstrap.medicalProfile.primaryPhysician || state.medicalProfile.primaryPhysician,
+                notes: bootstrap.medicalProfile.notes || undefined,
+              }
+            : state.medicalProfile,
+          emergencyContacts: bootstrap.emergencyContacts?.length ? bootstrap.emergencyContacts : state.emergencyContacts,
+          medicines: bootstrap.medications?.length ? bootstrap.medications : state.medicines,
+          ocrHistory: Array.isArray(bootstrap.ocrScans) && bootstrap.ocrScans.length ? bootstrap.ocrScans : state.ocrHistory,
+          lastSyncedAt: Date.now(),
+        }));
+        await offlineSyncService.saveLocalSnapshot(snapshotFromState(get()));
+      }
+    } catch (err) {
+      console.warn('[Store] Background Neon hydration skipped (offline):', err);
+    } finally {
+      set({ isSyncingData: false });
+    }
+  },
+
+  refreshOcrHistory: async () => {
+    set({ isSyncingData: true });
+    try {
+      const scans = await offlineSyncService.fetchOcrHistory(get().userPhone, 25);
+      if (scans) {
+        set({ ocrHistory: scans, lastSyncedAt: Date.now() });
+        await offlineSyncService.saveLocalSnapshot(snapshotFromState(get()));
+      }
+    } finally {
+      set({ isSyncingData: false });
     }
   },
 
@@ -1034,6 +1362,30 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
   isSosModalOpen: false,
   setSosModalOpen: (open) => set({ isSosModalOpen: open }),
   emergencyContacts: INITIAL_EMERGENCY_CONTACTS,
+  addEmergencyContact: (contact) => {
+    const newContact: EmergencyContact = {
+      id: `ec-${Date.now()}`,
+      ...contact,
+    };
+    set((state) => ({
+      emergencyContacts: [...state.emergencyContacts, newContact],
+    }));
+    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+    offlineSyncService.sendOrQueue('POST', '/api/emergency-contacts', {
+      phone: get().userPhone,
+      name: contact.name,
+      relation: contact.relation,
+      contactPhone: contact.phone,
+      isPrimary: contact.isPrimary,
+    }).catch(() => {});
+  },
+  deleteEmergencyContact: (id) => {
+    set((state) => ({
+      emergencyContacts: state.emergencyContacts.filter((c) => c.id !== id),
+    }));
+    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+    offlineSyncService.sendOrQueue('DELETE', `/api/emergency-contacts/${encodeURIComponent(id)}`).catch(() => {});
+  },
   triggerSosAlert: () => {
     if (get().userRole === 'undecided') {
       set({ userRole: 'navidoor_user' });
@@ -1044,6 +1396,10 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
     try {
       socketClient.emitEmergencySOS('Live GPS Location broadcasted via Emergency SOS');
     } catch (e) {}
+    offlineSyncService.sendOrQueue('POST', '/api/sos', {
+      phone: get().userPhone,
+      address: 'Live GPS Location broadcasted via Emergency SOS',
+    }).catch(() => {});
   },
 
   isFamilyCompanionOpen: false,

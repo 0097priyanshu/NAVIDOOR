@@ -16,7 +16,15 @@
 
 import { Platform, AppState, AppStateStatus } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
+import * as Haptics from 'expo-haptics';
 import { yoloVisionService, YoloAnalysisResult, YoloDetection, NavigationPathState } from './yoloVisionService';
+import { ocrVisionService } from './ocrVisionService';
+import { splitIntoReadableChunks } from './ocrReaderHelper';
+import {
+  OcrAnnouncementTracker,
+  computeFrameSignature,
+  isFrameSignificantlyDifferent,
+} from './ocrDeduplication';
 import { useNavidoorStore } from '../store/useNavidoorStore';
 import { addSpeechCompletionListener, getActiveSpeechId, playObstacleBeep, speakAnnouncement, stopSpeech } from '../utils/speechUtils';
 
@@ -760,6 +768,13 @@ class ContinuousVisionManager {
   private minIntervalMs: number = 220;
   private lastFrameStartTime: number = 0;
 
+  // Bounded Continuous OCR state (Phase 2)
+  private ocrTargetIntervalMs: number = 1400; // ~0.7 FPS prevents overheating & PyTorch thrashing
+  private lastOcrFrameAt: number = 0;
+  private lastOcrSignature: string | null = null;
+  private lastOcrSkippedAt: number = 0;
+  private ocrDedup = new OcrAnnouncementTracker(9000);
+
   // Camera references
   private cameraRef: any = null;
   private videoRef: HTMLVideoElement | null = null;
@@ -797,6 +812,75 @@ class ContinuousVisionManager {
 
   setVideoRef(ref: HTMLVideoElement | null) {
     this.videoRef = ref;
+  }
+
+  /**
+   * Captures a single JPEG base64 frame from either Web <video> or Native Expo CameraView.
+   * Used by on-demand OCR scans across Web, Android, and iOS.
+   */
+  public async captureFrameBase64(options?: {
+    quality?: number;
+    maxWidth?: number;
+  }): Promise<{ base64: string | null; uri: string | null; cleanup?: () => Promise<void> }> {
+    const quality = options?.quality ?? 0.65;
+    const maxWidth = options?.maxWidth ?? 960;
+    const store = useNavidoorStore.getState();
+
+    if (store.isSimulatedCamera) {
+      return { base64: null, uri: null };
+    }
+
+    if (Platform.OS === 'web') {
+      const video =
+        this.videoRef ||
+        (typeof document !== 'undefined' ? (document.querySelector('video') as HTMLVideoElement | null) : null);
+
+      if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) {
+        return { base64: null, uri: null };
+      }
+
+      const scale = video.videoWidth > maxWidth ? maxWidth / video.videoWidth : 1;
+      const targetW = Math.max(1, Math.round(video.videoWidth * scale));
+      const targetH = Math.max(1, Math.round(video.videoHeight * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return { base64: null, uri: null };
+
+      ctx.drawImage(video, 0, 0, targetW, targetH);
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : null;
+      return { base64, uri: dataUrl };
+    }
+
+    const cam = this.cameraRef || store.cameraRef;
+    if (!cam || typeof cam.takePictureAsync !== 'function') {
+      return { base64: null, uri: null };
+    }
+
+    try {
+      const photo = await cam.takePictureAsync({
+        base64: true,
+        quality,
+        shutterSound: false,
+        skipProcessing: false,
+      });
+      const uri = photo?.uri || null;
+      return {
+        base64: photo?.base64 || null,
+        uri,
+        cleanup: async () => {
+          if (uri && typeof FileSystem.deleteAsync === 'function') {
+            await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
+          }
+        },
+      };
+    } catch (err) {
+      console.warn('[ContinuousVisionManager] captureFrameBase64 error:', err);
+      return { base64: null, uri: null };
+    }
   }
 
   public isPerceptionNeeded(): boolean {
@@ -866,6 +950,9 @@ class ContinuousVisionManager {
     this.tracker.reset();
     this.announcementManager.reset();
     this.speechQueue.reset(false);
+    this.ocrDedup.reset();
+    this.lastOcrSignature = null;
+    this.lastOcrSkippedAt = 0;
   }
 
   pause() {
@@ -894,6 +981,34 @@ class ContinuousVisionManager {
 
     const currentSession = this.sessionId;
     const now = Date.now();
+    const store = useNavidoorStore.getState();
+
+    // Branch to bounded low-FPS OCR loop when user is in READ mode
+    if (store.activeMode === 'read') {
+      const elapsedOcr = now - this.lastOcrFrameAt;
+      if (elapsedOcr < this.ocrTargetIntervalMs) {
+        this.scheduleNextFrame(this.ocrTargetIntervalMs - elapsedOcr);
+        return;
+      }
+
+      if (
+        this.isRequestInFlight ||
+        ocrVisionService.isBusy ||
+        store.isOcrScanning ||
+        store.voiceState !== 'idle'
+      ) {
+        this.scheduleNextFrame(600);
+        return;
+      }
+
+      if (!this.isPerceptionNeeded()) {
+        this.stop();
+        return;
+      }
+
+      await this.runContinuousOcrTick(currentSession);
+      return;
+    }
 
     const elapsedSinceLast = now - this.lastFrameStartTime;
     if (elapsedSinceLast < this.minIntervalMs) {
@@ -912,8 +1027,6 @@ class ContinuousVisionManager {
       this.stop();
       return;
     }
-
-    const store = useNavidoorStore.getState();
 
     this.isRequestInFlight = true;
     this.lastFrameStartTime = Date.now();
@@ -1004,6 +1117,123 @@ class ContinuousVisionManager {
 
       if (this.consecutiveErrors > 2) {
         nextDelay = Math.min(nextDelay * (this.consecutiveErrors - 1), 2000);
+      }
+
+      if (this.isRunning) {
+        this.scheduleNextFrame(nextDelay);
+      }
+    }
+  }
+
+  /**
+   * Bounded continuous OCR tick for READ mode:
+   * - Single-flight protected
+   * - Skips stationary unchanged camera frames (up to 5s window)
+   * - Deduplicates spoken announcements across a 9s cooldown
+   */
+  private async runContinuousOcrTick(currentSession: number) {
+    const store = useNavidoorStore.getState();
+    this.isRequestInFlight = true;
+    this.lastOcrFrameAt = Date.now();
+    let cleanupFn: (() => Promise<void>) | undefined;
+
+    try {
+      const captured = await this.captureFrameBase64({ quality: 0.45, maxWidth: 960 });
+      cleanupFn = captured?.cleanup;
+      const base64 = captured?.base64;
+
+      if (!this.isRunning || this.sessionId !== currentSession) {
+        return;
+      }
+
+      if (base64) {
+        const nextSig = computeFrameSignature(base64);
+        const changed = isFrameSignificantlyDifferent(this.lastOcrSignature, nextSig);
+        const sinceSkip = Date.now() - this.lastOcrSkippedAt;
+
+        if (!changed && sinceSkip < 5000) {
+          return;
+        }
+
+        this.lastOcrSignature = nextSig;
+        this.lastOcrSkippedAt = Date.now();
+        this.abortController = new AbortController();
+
+        const ocrResult = await ocrVisionService.analyzeFrame(
+          base64,
+          store.activeLanguageCode || 'en',
+          'glance',
+          undefined,
+          false,
+          this.abortController.signal,
+          true // fastGlance: skip slow LLM call on background loop
+        );
+
+        if (!this.isRunning || this.sessionId !== currentSession) {
+          return;
+        }
+
+        if (ocrResult?.busy) {
+          return;
+        }
+
+        if (ocrResult && ocrResult.success) {
+          this.consecutiveErrors = 0;
+          if (ocrResult.text) {
+            const announcement = ocrResult.spokenSummary || ocrResult.text;
+            const shouldSpeak = this.ocrDedup.shouldAnnounce(
+              ocrResult.text,
+              announcement,
+              Date.now()
+            );
+
+            const sentences = splitIntoReadableChunks(ocrResult.text, ocrResult.lines || []);
+            useNavidoorStore.setState({
+              ocrLines: ocrResult.lines || [],
+              ocrSentences: sentences.length > 0 ? sentences : [announcement],
+              ocrSentenceIndex: 0,
+              detectedOcrCategory: ocrResult.category,
+              ocrStructuredData: ocrResult.structuredData,
+              ocrLanguageInfo: ocrResult.languageInfo || null,
+              activeReadText: ocrResult.text,
+              ...(shouldSpeak
+                ? {
+                    lastAnnouncement: announcement,
+                    currentInsight: {
+                      id: `ocr-live-${Date.now()}`,
+                      text: announcement,
+                      type: 'info',
+                    },
+                  }
+                : {}),
+            });
+
+            if (shouldSpeak && useNavidoorStore.getState().voiceState === 'idle') {
+              try {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              } catch (e) {}
+              useNavidoorStore.getState().speak(announcement, false);
+            }
+          } else {
+            useNavidoorStore.setState({ ocrLines: [] });
+          }
+        } else {
+          this.consecutiveErrors = Math.min(this.consecutiveErrors + 1, 10);
+        }
+      }
+    } catch {
+      this.consecutiveErrors = Math.min(this.consecutiveErrors + 1, 10);
+    } finally {
+      if (cleanupFn) {
+        await cleanupFn().catch(() => {});
+      }
+      this.isRequestInFlight = false;
+      this.abortController = null;
+
+      const elapsed = Date.now() - this.lastOcrFrameAt;
+      let nextDelay = Math.max(this.ocrTargetIntervalMs - elapsed, 250);
+      if (this.consecutiveErrors > 2) {
+        nextDelay = Math.min(nextDelay * 2, 4000);
       }
 
       if (this.isRunning) {
@@ -1154,6 +1384,11 @@ class ContinuousVisionManager {
     }
     if (!this.isRunning) {
       this.start();
+    }
+    if (store.activeMode === 'read') {
+      this.lastOcrSignature = null;
+      this.ocrDedup.reset();
+      this.lastOcrFrameAt = 0;
     }
     this.processSingleTick();
   }

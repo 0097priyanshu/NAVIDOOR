@@ -142,6 +142,13 @@ export const speakAnnouncement = async (
 
 export const stopSpeech = () => {
 	activeSpeechId = 0;
+  if (currentAudioElement) {
+    try {
+      currentAudioElement.pause();
+      currentAudioElement.currentTime = 0;
+    } catch (e) {}
+    currentAudioElement = null;
+  }
   if (Platform.OS === 'web') {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -149,6 +156,50 @@ export const stopSpeech = () => {
   } else {
     Speech.stop();
   }
+};
+
+/**
+ * Plays synthesized IndicF5 base64 WAV audio when running on Web, falling back cleanly
+ * to device TTS if audio playback is unavailable or blocked.
+ */
+export const playBase64Audio = async (
+  audioBase64: string,
+  fallbackText?: string,
+  options: { rate?: number; interrupt?: boolean; languageCode?: SupportedLanguageCode } = {}
+): Promise<boolean> => {
+  if (!audioBase64) {
+    if (fallbackText) {
+      await speakAnnouncement(fallbackText, options);
+    }
+    return false;
+  }
+
+  if (options.interrupt !== false) {
+    stopSpeech();
+  }
+
+  if (Platform.OS === 'web' && typeof Audio !== 'undefined') {
+    try {
+      const dataUri = audioBase64.startsWith('data:')
+        ? audioBase64
+        : `data:audio/wav;base64,${audioBase64}`;
+      const audio = new Audio(dataUri);
+      currentAudioElement = audio;
+      await audio.play();
+      audio.onended = () => {
+        if (currentAudioElement === audio) currentAudioElement = null;
+      };
+      return true;
+    } catch (err) {
+      console.warn('[VOICE] Neural audio playback failed, falling back to Web Speech:', err);
+      currentAudioElement = null;
+    }
+  }
+
+  if (fallbackText) {
+    await speakAnnouncement(fallbackText, options);
+  }
+  return false;
 };
 
 // Plays synthetic web audio spatial chimes for distance & hazard alerts
