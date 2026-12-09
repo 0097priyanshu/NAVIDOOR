@@ -262,7 +262,7 @@ class TemporalTracker {
       lastSeenTime: now,
       framesSeen: 1,
       framesMissed: 0,
-      isConfirmed: false,
+      isConfirmed: (det.confidence || 0) >= 0.45,
       approachSpeedMps: 0,
     };
   }
@@ -327,12 +327,29 @@ class AnnouncementManager {
   private hadActiveHazards: boolean = false;
   private primaryTrackId: string | null = null;
 
+  public sortByFocusAndRisk(tracks: TrackedObject[]): TrackedObject[] {
+    const focusScore = (t: TrackedObject) => {
+      const cx = (t.normalizedBbox[0] + t.normalizedBbox[2]) / 2;
+      const cy = (t.normalizedBbox[1] + t.normalizedBbox[3]) / 2;
+      const centerDist = Math.hypot(cx - 0.5, cy - 0.5);
+      const isCentered = t.zone === 'CENTER' && centerDist <= 0.30;
+      const boxArea =
+        Math.max(0, t.normalizedBbox[2] - t.normalizedBbox[0]) *
+        Math.max(0, t.normalizedBbox[3] - t.normalizedBbox[1]);
+      // Prioritize centered, well-framed objects over peripheral corner fragments
+      return (isCentered ? 2.0 : 0.0) - centerDist * 3.0 + Math.min(boxArea, 0.4) * 1.5 + t.confidence * 0.5;
+    };
+
+    return [...tracks].sort((a, b) => focusScore(b) - focusScore(a));
+  }
+
   evaluate(
     confirmedTracks: TrackedObject[],
     languageCode: string,
     now: number,
     pathState: NavigationPathState = 'UNKNOWN',
-    isFlatSurface: boolean = false
+    isFlatSurface: boolean = false,
+    visibilityIssue: string | null = null
   ): { shouldAnnounce: boolean; text: string; priority: HazardPriority; trackId?: string; interrupt: boolean } {
     // 1. Prune ancient records (> 15 seconds), never prune on single missing frames
     for (const [id, rec] of this.trackRecords.entries()) {
@@ -363,7 +380,7 @@ class AnnouncementManager {
         };
       }
 
-      // VISIBILITY_REDUCED: Inform user of dark or obscured view
+      // VISIBILITY_REDUCED: Inform user of fog, dark, or obscured view
       if (
         pathState === 'VISIBILITY_REDUCED' &&
         now - this.lastVisibilitySpokenTime >= 15000 &&
@@ -373,7 +390,7 @@ class AnnouncementManager {
         this.lastGlobalSpokenTime = now;
         return {
           shouldAnnounce: true,
-          text: this.getVisibilityMessage(languageCode),
+          text: this.getVisibilityMessage(languageCode, visibilityIssue),
           priority: 'WARNING',
           interrupt: false,
         };
@@ -403,20 +420,13 @@ class AnnouncementManager {
 
     this.hadActiveHazards = true;
 
-    // 3. Strict Global Speech Cooldown: Never speak more frequently than every 4.0 seconds!
-    if (now - this.lastGlobalSpokenTime < 4000) {
+    // 3. Strict Global Speech Cooldown: Never speak more frequently than every 2.0 seconds!
+    if (now - this.lastGlobalSpokenTime < 2000) {
       return { shouldAnnounce: false, text: '', priority: 'INFO', interrupt: false };
     }
 
-    // 4. Sort confirmed tracks: closest first, prefer CENTER
-    const sorted = [...confirmedTracks].sort((a, b) => {
-      const pScore = (r: RiskLevel) => (r === 'CRITICAL' ? 3 : (r === 'WARNING' ? 2 : 1));
-      const pDiff = pScore(b.riskLevel) - pScore(a.riskLevel);
-      if (pDiff !== 0) return pDiff;
-      const dDiff = a.distanceMeters - b.distanceMeters;
-      if (Math.abs(dDiff) > 0.3) return dDiff;
-      return (b.zone === 'CENTER' ? 1 : 0) - (a.zone === 'CENTER' ? 1 : 0);
-    });
+    // 4. Sort confirmed tracks: prioritize centered, in-focus objects over peripheral fragments
+    const sorted = this.sortByFocusAndRisk(confirmedTracks);
 
     // 5. Primary track hysteresis: don't rapidly swap between two tracks of similar distance
     let primary = sorted[0];
@@ -486,7 +496,8 @@ class AnnouncementManager {
     const useCaution = priority === 'CRITICAL' && isWallOrDoor;
     const normalizedLabel = (labelLower === 'object' || labelLower === 'unknown') ? 'obstacle' : labelLower;
     const nameMap = LOCALIZED_OBJECT_NAMES[normalizedLabel.replace(/\s+/g, '_')];
-    const name = (nameMap && nameMap[lang]) || (normalizedLabel.charAt(0).toUpperCase() + normalizedLabel.slice(1));
+    const readableFallback = normalizedLabel.replace(/_/g, ' ');
+    const name = (nameMap && nameMap[lang]) || (readableFallback.charAt(0).toUpperCase() + readableFallback.slice(1));
     const dist = track.distanceMeters.toFixed(1);
 
     if (lang === 'hi') {
@@ -549,8 +560,23 @@ class AnnouncementManager {
     return map[lang] || map.en;
   }
 
-  getVisibilityMessage(languageCode: string): string {
+  getVisibilityMessage(languageCode: string, visibilityIssue: string | null = null): string {
     const lang = languageCode.split('-')[0].toLowerCase();
+    if (visibilityIssue === 'FOG') {
+      const fogMap: Record<string, string> = {
+        en: 'Fog detected ahead. Visibility is reduced.',
+        hi: 'आगे कोहरा है। दृश्यता कम है।',
+        mr: 'समोर धुके आहे. दृश्यमानता कमी आहे.',
+        gu: 'આગળ ધુમ્મસ છે. દૃશ્યતા ઓછી છે.',
+        pa: 'ਅੱਗੇ ਧੁੰਦ ਹੈ। ਦਿਖਾਈ ਘੱਟ ਦੇ ਰਿਹਾ ਹੈ।',
+        bn: 'সামনে কুয়াশা রয়েছে। দৃশ্যমানতা কম।',
+        ta: 'முன்னால் பனிமூட்டம் உள்ளது. பார்வை குறைந்துள்ளது.',
+        te: 'ముందు పొగమంచు ఉంది. దృశ్యమానత తక్కువగా ఉంది.',
+        kn: 'ಮುಂದೆ ಮಂಜು ಇದೆ. ಗೋಚರತೆ ಕಡಿಮೆಯಾಗಿದೆ.',
+        ml: 'മുന്നിൽ മൂടൽമഞ്ഞുണ്ട്. കാഴ്ച കുറവാണ്.',
+      };
+      return fogMap[lang] || fogMap.en;
+    }
     const map: Record<string, string> = {
       en: 'Low visibility. Lighting is too low or camera view is obscured.',
       hi: 'कम रोशनी। दृश्य स्पष्ट नहीं दिख रहा है।',
@@ -633,6 +659,7 @@ class SpeechQueueManager {
   private activeItem: QueuedSpeechItem | null = null;
   private pendingQueue: Map<HazardPriority, QueuedSpeechItem> = new Map();
   private isProcessing: boolean = false;
+  private safetyTimer: any = null;
   private nextItemId: number = 1;
 
   isSpeaking() {
@@ -646,6 +673,10 @@ class SpeechQueueManager {
   constructor() {
     addSpeechCompletionListener((_event, speechId) => {
       if (this.activeItem && this.activeItem.speechId !== undefined && this.activeItem.speechId !== speechId) return;
+      if (this.safetyTimer) {
+        clearTimeout(this.safetyTimer);
+        this.safetyTimer = null;
+      }
       if (this.activeItem) {
         this.activeItem = null;
         this.isProcessing = false;
@@ -663,6 +694,16 @@ class SpeechQueueManager {
 
     const store = useNavidoorStore.getState();
     const userIsSpeaking = store.voiceState === 'listening' || store.voiceState === 'thinking';
+
+    // Recover if voiceState was externally reset to idle (e.g. voice assistant stopVoice())
+    if (this.activeItem && store.voiceState === 'idle') {
+      if (this.safetyTimer) {
+        clearTimeout(this.safetyTimer);
+        this.safetyTimer = null;
+      }
+      this.activeItem = null;
+      this.isProcessing = false;
+    }
 
     if (this.activeItem && this.activeItem.text === clean) return;
     // Do NOT cut off currently playing speech! Let the sentence finish speaking naturally.
@@ -732,9 +773,29 @@ class SpeechQueueManager {
     void speechRequest.then((speechId) => {
       if (this.activeItem === item && speechId !== undefined) item.speechId = speechId;
     });
+
+    if (this.safetyTimer) {
+      clearTimeout(this.safetyTimer);
+    }
+    const maxWaitMs = Math.max(5000, item.text.length * 85 + 1500);
+    this.safetyTimer = setTimeout(() => {
+      this.safetyTimer = null;
+      if (this.activeItem === item) {
+        this.activeItem = null;
+        this.isProcessing = false;
+        if (useNavidoorStore.getState().voiceState === 'speaking') {
+          useNavidoorStore.setState({ voiceState: 'idle' });
+        }
+        this.processNext();
+      }
+    }, maxWaitMs);
   }
 
   reset(stopActiveAudio: boolean = false) {
+    if (this.safetyTimer) {
+      clearTimeout(this.safetyTimer);
+      this.safetyTimer = null;
+    }
     if (stopActiveAudio) {
       stopSpeech();
     }
@@ -943,10 +1004,10 @@ class ContinuousVisionManager {
         if (cam && typeof cam.takePictureAsync === 'function') {
           try {
             const photo = await cam.takePictureAsync({
-              quality: 0.65,
+              quality: 0.25,
               shutterSound: false,
-              exif: true,
-              skipProcessing: false,
+              exif: false,
+              skipProcessing: true,
               base64: true,
             });
 
@@ -1023,15 +1084,8 @@ class ContinuousVisionManager {
     const activeTracks = this.tracker.update(rawDetections, now);
     const confirmedTracks = this.tracker.getConfirmedTracks();
 
-    // 2. Map only the single highest-priority/closest track to UI objects
-    const prioritizedTracks = [...activeTracks].sort((a, b) => {
-      const pScore = (r: RiskLevel) => (r === 'CRITICAL' ? 3 : (r === 'WARNING' ? 2 : 1));
-      const pDiff = pScore(b.riskLevel) - pScore(a.riskLevel);
-      if (pDiff !== 0) return pDiff;
-      const dDiff = a.distanceMeters - b.distanceMeters;
-      if (Math.abs(dDiff) > 0.3) return dDiff;
-      return (b.zone === 'CENTER' ? 1 : 0) - (a.zone === 'CENTER' ? 1 : 0);
-    });
+    // 2. Map only the single highest-focus confirmed track to UI objects
+    const prioritizedTracks = this.announcementManager.sortByFocusAndRisk(confirmedTracks);
 
     const mappedObjects = prioritizedTracks.slice(0, 1).map((t: TrackedObject) => ({
       id: t.trackId,
@@ -1087,6 +1141,7 @@ class ContinuousVisionManager {
 
     const pathState = rawResult.safe_path?.path_state || 'UNKNOWN';
     const isFlatSurface = Boolean(rawResult.safe_path?.scene_metrics?.is_flat_surface);
+    const visibilityIssue = rawResult.safe_path?.scene_metrics?.visibility_issue || null;
 
     // Forced scan on demand
     if (isForcedScan) {
@@ -1099,7 +1154,7 @@ class ContinuousVisionManager {
           ? this.announcementManager.getSurfaceMessage(store.activeLanguageCode || 'en')
           : this.announcementManager.getObstacleMessage(store.activeLanguageCode || 'en');
       } else if (pathState === 'VISIBILITY_REDUCED') {
-        scanText = this.announcementManager.getVisibilityMessage(store.activeLanguageCode || 'en');
+        scanText = this.announcementManager.getVisibilityMessage(store.activeLanguageCode || 'en', visibilityIssue);
       } else if (pathState === 'PATH_CLEAR') {
         scanText = this.announcementManager.getClearPathMessage(store.activeLanguageCode || 'en');
       } else {
@@ -1115,7 +1170,8 @@ class ContinuousVisionManager {
       store.activeLanguageCode || 'en',
       now,
       pathState,
-      isFlatSurface
+      isFlatSurface,
+      visibilityIssue
     );
 
     if (!decision.shouldAnnounce || !decision.text) {
