@@ -115,7 +115,7 @@ class YoloVisionService {
 
   private async fetchVisionEndpoint(
     endpoint: string,
-    payload: string,
+    payload: string | FormData,
     timeoutMs: number,
     externalSignal?: AbortSignal
   ): Promise<Response> {
@@ -125,9 +125,10 @@ class YoloVisionService {
     if (externalSignal?.aborted) controller.abort();
     else externalSignal?.addEventListener('abort', abortFromSession, { once: true });
     try {
+      const headers = typeof payload === 'string' ? { 'Content-Type': 'application/json' } : undefined;
       return await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: payload,
         signal: controller.signal,
       });
