@@ -30,6 +30,9 @@ import gc
 
 app = Flask(__name__)
 CORS(app)
+MAX_REQUEST_BYTES = 8 * 1024 * 1024
+MAX_IMAGE_PIXELS = 20_000_000
+app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
 
 PORT = int(os.environ.get("YOLO_PORT", 5003))
 
@@ -38,6 +41,10 @@ detector = YOLODetector(model_name="yolo11n.pt", confidence_threshold=0.28)
 
 # Single-flight concurrency lock to prevent overlapping inference on the same model
 inference_lock = threading.Lock()
+
+@app.errorhandler(413)
+def request_too_large(_error):
+    return jsonify({"success": False, "error": "Image request exceeds the 8 MB limit"}), 413
 
 @app.route("/health", methods=["GET"])
 def health_check():
@@ -90,16 +97,14 @@ def _process_frame_request(filter_type=None):
                 print(f"[YOLO 400] Invalid image payload: type={type(raw_b64)}, len={len(raw_b64) if isinstance(raw_b64, str) else 0}")
                 return jsonify({"success": False, "error": "Invalid image payload"}), 400
 
-            # Guard against abnormally large payloads (> 30MB base64)
-            if len(raw_b64) > 30 * 1024 * 1024:
-                print(f"[YOLO 400] Payload exceeds 30MB: len={len(raw_b64)}")
-                return jsonify({"success": False, "error": "Payload exceeds maximum allowed size (30MB)"}), 400
+            if len(raw_b64) > MAX_REQUEST_BYTES:
+                return jsonify({"success": False, "error": "Image payload exceeds the 8 MB limit"}), 413
 
             if "," in raw_b64:
                 raw_b64 = raw_b64.split(",")[1]
 
             image_bytes = base64.b64decode(raw_b64)
-            pil_img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+            pil_img = Image.open(io.BytesIO(image_bytes))
         elif request.files:
             file_key = "image" if "image" in request.files else ("file" if "file" in request.files else None)
             if not file_key:
@@ -108,10 +113,16 @@ def _process_frame_request(filter_type=None):
 
             file = request.files[file_key]
             language = request.form.get("language", "en")
-            pil_img = Image.open(file.stream).convert("RGB")
+            pil_img = Image.open(file.stream)
         else:
             print(f"[YOLO 400] Unsupported format: is_json={request.is_json}, Content-Type={request.headers.get('Content-Type')}")
             return jsonify({"success": False, "error": "Unsupported request format. Send JSON or multipart."}), 400
+
+        if pil_img.width * pil_img.height > MAX_IMAGE_PIXELS:
+            return jsonify({"success": False, "error": "Image dimensions exceed the 20 megapixel limit"}), 413
+
+        # Ask JPEG decoders to downsample before allocating the full-resolution image.
+        pil_img.draft("RGB", (1280, 1280))
 
         # Correct camera sensor orientation via EXIF metadata (crucial for portrait mobile captures)
         try:
@@ -133,9 +144,13 @@ def _process_frame_request(filter_type=None):
             print(f"[YOLO 400] Invalid frame dimensions: {width}x{height}")
             return jsonify({"success": False, "error": f"Invalid frame dimensions: {width}x{height}"}), 400
 
-        # Downscale large mobile images to max 1280px in memory to save RAM and accelerate inference
+        # Downscale before converting to RGB to avoid a full-size three-channel copy.
         if width > 1280 or height > 1280:
             pil_img.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
+        if pil_img.mode != "RGB":
+            rgb_image = pil_img.convert("RGB")
+            pil_img.close()
+            pil_img = rgb_image
 
         # Execute single inference pass on model with native PIL RGB Image
         result = detector.detect_frame(pil_img, language=language)

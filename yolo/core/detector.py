@@ -154,6 +154,7 @@ class YOLODetector:
                     verbose=False
                 )
                 self._extract_boxes(primary_results, detections, width, height, source_tag="primary")
+                del primary_results
 
                 # 2. Fine-tuned Staircase detector (upstair / downstair)
                 if self.staircase_model is not None:
@@ -166,6 +167,7 @@ class YOLODetector:
                     )
                     stair_dets = []
                     self._extract_boxes(stair_results, stair_dets, width, height, source_tag="staircase")
+                    del stair_results
                     
                     if stair_dets:
                         # If directional stairs detected, suppress any generic lower-confidence stairs
@@ -183,6 +185,7 @@ class YOLODetector:
                     )
                     pothole_dets = []
                     self._extract_boxes(pothole_results, pothole_dets, width, height, source_tag="pothole")
+                    del pothole_results
                     if pothole_dets:
                         detections.extend(pothole_dets)
 
@@ -197,6 +200,7 @@ class YOLODetector:
                     )
                     crosswalk_dets = []
                     self._extract_boxes(crosswalk_results, crosswalk_dets, width, height, source_tag="crosswalk")
+                    del crosswalk_results
                     if crosswalk_dets:
                         detections.extend(crosswalk_dets)
 
@@ -211,6 +215,7 @@ class YOLODetector:
                     )
                     elevator_dets = []
                     self._extract_boxes(elevator_results, elevator_dets, width, height, source_tag="elevator")
+                    del elevator_results
                     if elevator_dets:
                         detections.extend(elevator_dets)
 

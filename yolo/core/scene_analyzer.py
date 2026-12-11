@@ -10,6 +10,7 @@ Implements an explicit 5-state navigation-state model:
 
 from typing import List, Dict, Any, Tuple, Optional
 import numpy as np
+from PIL import Image, ImageStat
 
 # Navigation Perception States
 STATE_UNKNOWN = "UNKNOWN"
@@ -67,29 +68,31 @@ class SceneAnalyzer:
         visibility_issue: Optional[str] = None
 
         if image_input is not None:
+            gray = None
             try:
-                # Handle PIL Image or numpy array
                 if hasattr(image_input, "convert"):
-                    gray = np.array(image_input.convert("L"))
+                    gray = image_input.convert("L")
                 elif isinstance(image_input, np.ndarray):
                     if len(image_input.shape) == 3:
-                        gray = np.mean(image_input[:, :, :3], axis=2).astype(np.uint8)
+                        rgb = Image.fromarray(np.asarray(image_input[:, :, :3], dtype=np.uint8))
+                        gray = rgb.convert("L")
+                        rgb.close()
                     else:
-                        gray = image_input
-                else:
-                    gray = None
+                        gray = Image.fromarray(np.asarray(image_input, dtype=np.uint8))
 
-                if gray is not None and gray.size > 0:
-                    mean_brightness = float(np.mean(gray))
-                    contrast_std = float(np.std(gray))
+                if gray is not None and gray.width > 0 and gray.height > 0:
+                    image_stats = ImageStat.Stat(gray)
+                    mean_brightness = float(image_stats.mean[0])
+                    contrast_std = float(image_stats.stddev[0])
 
                     # Analyze central walking corridor texture (middle 50% vertical, middle 40% horizontal)
-                    h, w = gray.shape[:2]
+                    h, w = gray.height, gray.width
                     h1, h2 = int(h * 0.25), int(h * 0.75)
                     w1, w2 = int(w * self.left_boundary), int(w * self.right_boundary)
                     if h2 > h1 and w2 > w1:
-                        central_slice = gray[h1:h2, w1:w2]
-                        central_contrast_std = float(np.std(central_slice))
+                        central_slice = gray.crop((w1, h1, w2, h2))
+                        central_contrast_std = float(ImageStat.Stat(central_slice).stddev[0])
+                        central_slice.close()
 
                     # Check for darkness or extreme glare
                     if mean_brightness < self.min_brightness:
@@ -103,6 +106,9 @@ class SceneAnalyzer:
                         visibility_issue = "FOG_BLUR"
             except Exception as e:
                 print(f"[SceneAnalyzer DIAG] Image quality check warning: {e}")
+            finally:
+                if gray is not None:
+                    gray.close()
 
         # 2. Evaluate obstacle presence across walking corridors
         left_blocked = False
