@@ -24,7 +24,8 @@
         "CAMERA",
         "RECORD_AUDIO",
         "ACCESS_FINE_LOCATION",
-        "ACCESS_COARSE_LOCATION"
+        "ACCESS_COARSE_LOCATION",
+        "VIBRATE"
       ],
       "package": "com.anonymous.navidoor"
     },
@@ -36,6 +37,15 @@
         "expo-camera",
         {
           "cameraPermission": "Allow NAVIDOOR to access your camera for real-time spatial navigation and vision AI."
+        }
+      ],
+      "@maplibre/maplibre-react-native",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
         }
       ]
     ]

@@ -75,71 +75,200 @@ NAVIDOOR supports full Speech-to-Text (STT), bilingual code-switching, LLM reaso
 
 ```text
 NAVIDOOR/
-├── frontend/    # React Native 0.86 / Expo SDK 57 mobile client (Android, iOS, Web)
+├── frontend/    # React Native 0.88 / Expo SDK 58 mobile client (Android, iOS, Web)
 ├── backend/     # Node.js Express, Socket.IO, STT, and TTS orchestrator
 └── yolo/        # Python YOLOv11 AI Vision, Distance Estimation & Hazard Engine
 ```
 
 | Component | Technology | Default Port | Description |
 | :--- | :--- | :--- | :--- |
-| **Mobile Frontend** | React Native 0.86.3 / Expo SDK 57 (TypeScript, React 19) | `8081` (Metro) | Continuous camera canvas & Caregiver Portal |
+| **Mobile Frontend** | React Native 0.88 / Expo SDK 58 (TypeScript, React 19) | `8081` (Metro) | Continuous camera canvas, native Android map & Caregiver Portal |
 | **Backend Server** | Node.js v22+ Express + Socket.IO | `5001` | REST APIs, Socket.IO gateway, Whisper STT wrapper |
-| **YOLOv11 Vision Server** | Python 3.10+ Flask + Ultralytics YOLOv11 | `5003` | Concurrent 5-model object detection & 3D distance estimation |
-| **Neural TTS Server** | AI4Bharat IndicF5 PyTorch microservice | `5002` | Neural speech synthesis across 10 Indian languages |
+| **YOLOv11 Vision Server** | Python 3.10+ Flask + Ultralytics YOLOv11 | `5003` | Object detection & 3D distance estimation; specialized weights are optional |
+| **IndicF5 service** | Python Flask microservice | `5002` | Optional; current server returns a tone and does not run neural synthesis |
 | **Local LLM Engine** | Ollama (`llama3.2` / `qwen2.5-coder:7b`) | `11434` | Local conversational Q&A & scene interpretation |
+| **OCR service** | Python Flask + EasyOCR | `5004` | Optional sign, document and label reading |
+| **Database** | Neon PostgreSQL + Prisma | `5432` outbound | Optional persistent user/family data; in-memory fallback otherwise |
 
 ---
 
-## 📦 Dependency Installation Guide
+## 📦 Windows Setup (PowerShell)
 
-Run these steps to set up the complete environment:
+### Prerequisites
 
-```bash
-# 1. Install Node.js dependencies
-npm install
+- Node.js 22 LTS and npm.
+- Python 3.10 for the `npm run yolo` shortcut. YOLO and OCR can use separate virtual environments.
+- For a local Android build: Android Studio, Android SDK Platform 36, Platform-Tools, Build-Tools, and JDK 17. Configure `ANDROID_HOME` to the SDK location (usually `$env:LOCALAPPDATA\Android\Sdk`) and add its `platform-tools` folder to `Path`.
+- For a physical Android phone: USB cable, Developer options, and USB debugging.
 
-# 2. Install Python microservice packages (YOLOv11, PyTorch, Transformers, F5-TTS)
-python -m pip install -r yolo/requirements.txt
-python -m pip install -r backend/indicf5/requirements.txt
+Check prerequisites in PowerShell:
 
-# 3. Download Whisper.cpp Windows CLI binaries and multilingual speech models
-node backend/scripts/setup_speech_pipeline.js
+```powershell
+node --version
+npm --version
+py -0p
+java -version
+adb version
+adb devices -l
 ```
 
----
+`java` and `adb` are needed only to build/install the Android app. Install SDK Platform 36 and Platform-Tools using Android Studio's SDK Manager if missing. See [Expo's Windows Android setup guide](https://docs.expo.dev/get-started/set-up-your-environment/?platform=android&device=physical&os=windows).
 
-## 🚀 How to Run the Ecosystem
+### Install dependencies and models
 
-### Step 1: Start the Local LLM (Ollama)
-Ensure [Ollama](https://ollama.com) is running locally:
-```bash
+Run from the repository root:
+
+```powershell
+Set-Location D:\navi\NAVIDOOR
+npm ci
+npm ci --prefix backend
+npm ci --prefix frontend
+
+# Optional: YOLO Python environment (npm run yolo uses py -3.10).
+py -3.10 -m venv yolo\.venv
+& .\yolo\.venv\Scripts\python.exe -m pip install --upgrade pip
+& .\yolo\.venv\Scripts\python.exe -m pip install -r .\yolo\requirements.txt
+
+# Optional: separate OCR Python environment.
+py -3.10 -m venv ocr\.venv
+& .\ocr\.venv\Scripts\python.exe -m pip install --upgrade pip
+& .\ocr\.venv\Scripts\python.exe -m pip install -r .\ocr\requirements.txt
+
+# Download Whisper model and CLI only if missing.
+node .\backend\scripts\setup_speech_pipeline.js
+```
+
+The YOLO and OCR environments are separate to avoid conflicting Python dependencies. The root npm shortcut specifically requires Python 3.10; if using another Python version, run the server with that environment's `python.exe` directly. Base YOLO weights are in the repository root and specialized weights are in `yolo\models`.
+
+### Environment and database
+
+Expo loads `EXPO_PUBLIC_MAP_STYLE_URL` from `frontend\.env` when started from the `frontend` folder. Expo public variables are bundled into the app; do not put secrets in them. The map uses a development fallback style if the variable is missing.
+
+Database persistence is optional. To use PostgreSQL, configure `DATABASE_URL` and `DIRECT_URL` in `backend\.env` (see `backend\.env.example`) and run these against the intended development database:
+
+```powershell
+Set-Location D:\navi\NAVIDOOR
+npm --prefix backend run db:generate
+npm --prefix backend run db:push
+```
+
+Without a database, the backend uses temporary in-memory data. Place search and route guidance use Photon and Valhalla over the internet; development URLs are built in. Configure provider URLs for production and use HTTPS.
+
+### Walking navigation
+
+The NAVIGATE mode supports voice-led destination search, confirmation, pedestrian routing and live route tracking. Spoken route guidance is available in English and Hindi.
+
+1. Say a destination request such as **"go to a pharmacy"**, **"walk to the bus station"**, or **"मुझे अस्पताल ले चलो"**. The app requests a fresh foreground location fix; location permission and device location services must be enabled.
+2. The backend asks Photon for up to 15 candidates biased to the current location. It removes results more than 10 km away, keeps at most three nearby matches, and returns their names, areas and approximate straight-line distances. The app reads these aloud. Select a result with its number/ordinal (for example **"2"** or **"second one please"**) and confirm the spoken place and area before routing.
+3. After confirmation, the app requests a fresh origin and sends it with the destination to Valhalla. Valhalla is requested to produce a blind-pedestrian route. The backend returns route geometry and maneuvers; routes longer than 10 km are rejected. There is no mock place or route fallback.
+4. During navigation, the existing location watcher updates route progress and the map. Turn prompts are issued once at approximately 30 m and 10 m from a maneuver. GPS fixes with accuracy worse than 20 m or older than 10 seconds are treated as weak and do not produce turn prompts. Three consecutive fixes more than 35 m off route trigger a reroute, subject to a 30-second cooldown. The app announces arrival when within 15 m of the route endpoint.
+5. A compass heading is used for the initial relative direction when reliable; otherwise the app says the direction is unavailable. Say **"repeat"** for the current instruction or **"how far"** for remaining route distance. Say **"cancel navigation"** to cancel. Search, route and location failures are reported rather than replaced with invented directions.
+
+The native Android map appears for an active route in NAVIGATE mode and for the current fix in the Location panel. The navigation map displays the route, current position and named destination, follows location updates, and refreshes after rerouting. It reuses the navigation location watcher; it does not start another one. The Location panel map follows its current location watcher. Maps are panels over the camera/content, and map errors do not stop voice guidance. On web the map components are placeholders, not native MapLibre maps.
+
+The backend endpoints are `GET /api/places/search?q=<place>&lat=<latitude>&lon=<longitude>` and `POST /api/navigation/route` with `{ "origin": { "lat": 18.52, "lon": 73.85 }, "destination": { "lat": 18.53, "lon": 73.86 }, "language": "en" }`. Place search is limited to 10 km from the user; walking routes are limited to 10 km. Both services require internet access to their configured providers.
+
+### Start services
+
+Use one PowerShell window per service and leave each open. The backend is required; YOLO is needed for camera detection. Ollama and OCR are optional. The current IndicF5 server returns a tone rather than neural speech and is not required.
+
+**1. Optional — Ollama:** install [Ollama](https://ollama.com), then in a PowerShell window:
+
+```powershell
 ollama run llama3.2
 ```
 
-### Step 2: Start the YOLO AI Vision Server (Port 5003)
-```bash
+**2. Optional — YOLO, port 5003:** from the repository root:
+
+```powershell
+Set-Location D:\navi\NAVIDOOR
 npm run yolo
-# Or directly:
-py -3.10 yolo/yolo_server.py
 ```
-*(Loads all 5 models concurrently on CPU: `yolo11n.pt`, `yolo11n_staircase.pt`, `yolo11n_pothole.pt`, `yolo11n_crosswalk.pt`, and `yolo11n_elevator.pt`).*
 
-### Step 3: Start the Backend Server (Port 5001)
-```bash
+If you created `yolo\.venv`, you can instead run:
+
+```powershell
+Set-Location D:\navi\NAVIDOOR
+& .\yolo\.venv\Scripts\python.exe .\yolo\yolo_server.py
+```
+
+**3. Optional — OCR, port 5004:** start this before the backend:
+
+```powershell
+Set-Location D:\navi\NAVIDOOR
+& .\ocr\.venv\Scripts\python.exe .\ocr\ocr_server.py
+```
+
+**4. Required — backend, port 5001:** from the repository root:
+
+```powershell
+Set-Location D:\navi\NAVIDOOR
 npm run server
-# Or directly:
-node backend/index.js
 ```
-*(Runs on `http://0.0.0.0:5001` - LAN accessible).*
 
-### Step 4: Start the Mobile Application (Frontend)
-```bash
-npm run tunnel
-# Or for local web preview:
+Check the backend in another PowerShell window:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:5001/api/health |
+  Select-Object status,yoloOnline,ocrOnline,indicf5Online,databaseOnline
+```
+
+`status` should be `online`. Optional service flags can be false. The backend binds to `0.0.0.0` so a phone on the same network can reach it.
+
+### Run the web app
+
+In another window:
+
+```powershell
+Set-Location D:\navi\NAVIDOOR\frontend
 npm run web
 ```
-1. Scan the displayed QR code with your phone (**Expo Go** on Android or default **Camera** app on iPhone).
-2. The app will bundle and run live with real-time YOLO vision overlays and voice assistance.
+
+Open the URL printed by Expo (usually `http://localhost:8081`). The web version uses a map placeholder; the native MapLibre route map is available in the Android build.
+
+### Build and run on a physical Android phone
+
+The native map requires a development build; it does not run in Expo Go. After installing Android Studio, JDK 17 and SDK Platform 36, configure SDK access in the current PowerShell window (adjust the SDK path if yours differs):
+
+```powershell
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+$env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
+$env:Path += ";$env:ANDROID_HOME\platform-tools"
+adb version
+java -version
+```
+
+On the phone, enable Developer options and USB debugging, connect by USB, and approve the computer prompt. Confirm ADB sees the phone with status `device`:
+
+```powershell
+adb devices -l
+```
+
+Connect the phone and laptop to the same trusted hotspot/network. Build and install from the frontend folder:
+
+```powershell
+Set-Location D:\navi\NAVIDOOR\frontend
+npx expo run:android --device --no-bundler
+```
+
+After installation succeeds, start Metro in another window:
+
+```powershell
+Set-Location D:\navi\NAVIDOOR\frontend
+npx expo start --dev-client --lan
+```
+
+Open the installed NAVIDOOR development build on the phone and connect it to Metro. Keep the backend and Metro windows open. If Expo cannot find Android SDK or `adb`, verify `ANDROID_HOME`, SDK Platform-Tools and the `Path` setting above.
+
+For hotspot connectivity, allow inbound TCP ports `5001` (backend) and `8081` (Metro) in Windows Firewall for the trusted Private network. Find the laptop's hotspot IPv4 address with `ipconfig`, then open `http://<LAPTOP-HOTSPOT-IP>:5001/api/health` in the phone's browser. The generated Android manifest permits cleartext HTTP for local development; use HTTPS in production.
+
+Stop each service with `Ctrl+C` in its own PowerShell window. If a window is unavailable, inspect listeners before stopping a process:
+
+```powershell
+$ports = 5001,5002,5003,5004,8081,11434
+Get-NetTCPConnection -State Listen -LocalPort $ports -ErrorAction SilentlyContinue |
+  Select-Object LocalPort,OwningProcess
+```
 
 ---
 
@@ -148,7 +277,7 @@ npm run web
 | Mode | Functionality & Overlays |
 | :--- | :--- |
 | **🏠 ASSIST** | Invisible background YOLOv11 hazard detection, obstacle distance estimation with proximity beeps, safe walking vectors. |
-| **🧭 NAVIGATE** | Turn-by-turn AR walking step overlay, destination cards, street name announcements. |
+| **🧭 NAVIGATE** | Nearby place search, spoken place/area confirmation, and pedestrian route guidance in English or Hindi. |
 | **📖 READ** | Live OCR text highlighting, IndicF5 TTS read-aloud controls with speech rate adjustment. |
 | **💊 MEDICINE** | Prescription label scanner, pill bottle tracker, dosage countdown, voice log confirmation. |
 | **🚌 TRANSIT** | Nearby public transit and bus arrival countdowns, bus door detection. |
