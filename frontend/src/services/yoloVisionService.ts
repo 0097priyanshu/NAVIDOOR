@@ -5,7 +5,7 @@
  * Includes single-flight concurrency guard, timeout handling, and live performance diagnostics.
  */
 
-import { getBackendUrl } from './voiceAssistantBackend';
+import { discoverBackendUrl, getBackendUrl } from './voiceAssistantBackend';
 import { SupportedLanguageCode } from '../types';
 
 export interface YoloDetection {
@@ -157,7 +157,7 @@ class YoloVisionService {
     }
 
     try {
-      const host = getBackendUrl();
+      const host = await discoverBackendUrl().catch(() => getBackendUrl());
       // Try the Python YOLO host exposed alongside the backend first. If port
       // 5003 is unavailable on the device network, fall back to the Node proxy.
       let directEndpoint = host.replace(/:5001(?=\/|$)/, ':5003');

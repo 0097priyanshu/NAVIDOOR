@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { setSpeechCompletionHandler } from '../utils/speechUtils';
 import { useNavidoorStore } from '../store/useNavidoorStore';
+import { continuousVisionManager } from '../services/continuousVisionManager';
 
 export type ContinuousVoiceState = 'IDLE' | 'LISTENING' | 'PROCESSING' | 'SPEAKING';
 
@@ -18,8 +19,8 @@ export function useContinuousVoiceLoop(enabled: boolean): ContinuousVoiceState {
   useEffect(() => {
     let disposed = false;
 
-    const startListening = async () => {
-      if (disposed || !enabledRef.current || startInFlightRef.current) return;
+    const startListening = async (oneShot = false) => {
+      if (disposed || (!enabledRef.current && !oneShot) || startInFlightRef.current) return;
       const store = useNavidoorStore.getState();
       if (store.voiceState !== 'idle') return;
 
@@ -36,9 +37,16 @@ export function useContinuousVoiceLoop(enabled: boolean): ContinuousVoiceState {
     };
 
     setSpeechCompletionHandler((event) => {
-      if (disposed || !enabledRef.current) return;
+      if (disposed) return;
 
       const store = useNavidoorStore.getState();
+      if (event === 'stopped') {
+        continuousVisionManager.clearNavigationPrompts();
+        if (store.voiceState === 'speaking') store.stopVoice();
+        stateRef.current = 'IDLE';
+        return;
+      }
+
       // stopVoice() changes the store state before stopping speech, so an
       // explicit stop/exit can never be mistaken for natural TTS completion.
       if (store.voiceState !== 'speaking') {
@@ -46,12 +54,19 @@ export function useContinuousVoiceLoop(enabled: boolean): ContinuousVoiceState {
         return;
       }
 
+      const listenOnce = store.consumeListenOnceAfterSpeech();
+      if (!enabledRef.current && !listenOnce) {
+        store.setVoiceState('idle');
+        stateRef.current = 'IDLE';
+        return;
+      }
+
       if (event === 'error') {
         console.warn('[ContinuousVoiceLoop] TTS ended with an error; restarting listening.');
       }
-      store.stopVoice();
+      store.setVoiceState('idle');
       stateRef.current = 'LISTENING';
-      void startListening();
+      void startListening(listenOnce);
     });
 
     const unsubscribe = useNavidoorStore.subscribe((store) => {
@@ -91,6 +106,7 @@ export function useContinuousVoiceLoop(enabled: boolean): ContinuousVoiceState {
     } else {
       stateRef.current = 'IDLE';
       const store = useNavidoorStore.getState();
+      continuousVisionManager.clearNavigationPrompts();
       const cleanup = store.voiceState === 'listening'
         ? store.stopVoiceListening()
         : Promise.resolve();

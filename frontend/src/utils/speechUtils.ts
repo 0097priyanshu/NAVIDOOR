@@ -11,6 +11,17 @@ export const setSpeechCompletionHandler = (handler: SpeechCompletionHandler | nu
   speechCompletionHandler = handler;
 };
 
+/** Unlocks Web Speech API inside a user gesture handler for mobile Chrome / iOS Safari. */
+export const unlockWebSpeech = () => {
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      const prime = new SpeechSynthesisUtterance('');
+      prime.volume = 0;
+      window.speechSynthesis.speak(prime);
+    } catch {}
+  }
+};
+
 const LANG_CODE_MAP: Record<SupportedLanguageCode, string> = {
   en: 'en-US',
   hi: 'hi-IN',
@@ -24,10 +35,16 @@ const LANG_CODE_MAP: Record<SupportedLanguageCode, string> = {
   ml: 'ml-IN',
 };
 
+/** Ensures brand & acronym formatting is pronounced smoothly by mobile/web TTS engines. */
+export function normalizeSpeechText(text: string): string {
+  return String(text || '').replace(/\bNAVIDOOR\b/g, 'Navidoor');
+}
+
 export const speakAnnouncement = async (
   text: string, 
   options: { rate?: number; pitch?: number; interrupt?: boolean; languageCode?: SupportedLanguageCode } = {}
 ) => {
+  const spokenText = normalizeSpeechText(text);
   const { rate = 1.0, pitch = 1.0, interrupt = true, languageCode = 'en' } = options;
   const targetLang = LANG_CODE_MAP[languageCode] || 'en-US';
 
@@ -40,7 +57,7 @@ export const speakAnnouncement = async (
         window.speechSynthesis.cancel();
       }
 
-      currentUtterance = new SpeechSynthesisUtterance(text);
+      currentUtterance = new SpeechSynthesisUtterance(spokenText);
       currentUtterance.rate = rate;
       currentUtterance.pitch = pitch;
       currentUtterance.lang = targetLang;
@@ -82,7 +99,7 @@ export const speakAnnouncement = async (
       const prefix = targetLang.split('-')[0].toLowerCase();
       const match = voices.find(v => v.language.toLowerCase().startsWith(prefix) || v.language.toLowerCase().includes(prefix));
 
-      Speech.speak(text, {
+      Speech.speak(spokenText, {
         rate: effectiveRate,
         pitch,
         language: targetLang,
@@ -92,7 +109,7 @@ export const speakAnnouncement = async (
         onStopped: () => speechCompletionHandler?.('stopped'),
       });
     } catch (e) {
-      Speech.speak(text, {
+      Speech.speak(spokenText, {
         rate: effectiveRate,
         pitch,
         language: targetLang,

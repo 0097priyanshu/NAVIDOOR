@@ -66,16 +66,29 @@ const getCandidateBackendUrls = (): string[] => {
 };
 
 let activeBackendUrl = getCandidateBackendUrls()[0];
+let lastVerifiedAt = 0;
 
-export async function discoverBackendUrl(): Promise<string> {
+export async function discoverBackendUrl(forceRefresh = false): Promise<string> {
+  if (!forceRefresh && lastVerifiedAt > 0 && Date.now() - lastVerifiedAt < 30000) {
+    return activeBackendUrl;
+  }
   const candidates = getCandidateBackendUrls();
   for (const url of candidates) {
     try {
-      const res = await fetchWithTimeout(`${url}/api/health`, {}, 2500);
-      if (res.ok) {
+      const pingRes = await fetchWithTimeout(`${url}/api/ping`, {}, 1500);
+      if (pingRes.ok) {
         activeBackendUrl = url;
-        console.log('[VoiceAssistantBackend] Verified reachable Backend URL:', activeBackendUrl);
+        lastVerifiedAt = Date.now();
         return activeBackendUrl;
+      }
+      if (pingRes.status === 404) {
+        const res = await fetchWithTimeout(`${url}/api/health`, {}, 2500);
+        if (res.ok) {
+          activeBackendUrl = url;
+          lastVerifiedAt = Date.now();
+          console.log('[VoiceAssistantBackend] Verified reachable Backend URL:', activeBackendUrl);
+          return activeBackendUrl;
+        }
       }
     } catch (e) {}
   }

@@ -5,6 +5,9 @@ import {
   ThemeMode, 
   FontScale, 
   DetectedObject, 
+  MedicationLogEntry,
+  MedicationLogStatus,
+  MedicineDoseSlot,
   MedicineInfo, 
   EmergencyContact,
   ContextInsight,
@@ -16,9 +19,9 @@ import {
 } from '../types';
 import { ocrVisionService } from '../services/ocrVisionService';
 import { offlineSyncService } from '../services/offlineSyncService';
-import { speakAnnouncement, stopSpeech, playObstacleBeep } from '../utils/speechUtils';
+import { speakAnnouncement, stopSpeech, playObstacleBeep, unlockWebSpeech } from '../utils/speechUtils';
 import { getTranslation } from '../utils/translations';
-import { voiceCommandProcessor } from '../services/voiceCommandProcessor';
+import { parseEmergencyCommand, voiceCommandProcessor } from '../services/voiceCommandProcessor';
 import { voiceSearchService } from '../services/voiceSearchService';
 import { voiceConversationService } from '../services/voiceConversationService';
 import * as Haptics from 'expo-haptics';
@@ -28,6 +31,31 @@ import { socketClient } from '../services/socketClient';
 import { yoloVisionService } from '../services/yoloVisionService';
 import { familyPairingService } from '../services/familyPairingService';
 import { isVoiceExitCommand } from '../utils/voiceExit';
+import { parseNavIntent, extractDestinationQuery, NavIntent } from '../services/navigation/navIntent';
+import { initialNavigationState, NavigationAction, NavigationState, NavSpeechEffect, reduceNavigation } from '../services/navigation/navMachine';
+import { getCurrentFix, LocationCoordinates, LocationFixError, PlaceResult, searchPlaces } from '../services/navigation/placeSearch';
+import { NavigationFix, RelativeDirection, createRouteTrackerState, updateRouteTracker } from '../services/navigation/routeTracker';
+import { RouteRequestError, RouteOption, TravelMode, requestRouteOptions, requestWalkingRoute } from '../services/navigation/routeService';
+import { FacilityCategory, NearbyFacility, fetchNearbyFacilities } from '../services/navigation/nearbyFacilities';
+import { announceForScreenReader } from '../utils/accessibilityUtils';
+import { buildPersonalizedGreeting } from '../utils/greetingUtils';
+import {
+  computeEndDateFromDuration,
+  getLocalDateKey,
+  getLocalTimeKey,
+  normalizeTimeString,
+} from '../services/medicine/medicineSchedule';
+import { discoverBackendUrl } from '../services/voiceAssistantBackend';
+import {
+  setHapticsEnabled,
+  triggerActionHaptic,
+  triggerArrivalHaptic,
+  triggerRerouteHaptic,
+  triggerSuccessHaptic,
+  triggerTurnHaptic,
+  triggerWarningHaptic,
+} from '../utils/hapticUtils';
+import * as Location from 'expo-location';
 
 interface NavidoorState {
   // Voice System First
@@ -40,7 +68,67 @@ interface NavidoorState {
   stopVoiceListening: () => Promise<void>;
   speechRate: number;
   setSpeechRate: (rate: number) => void;
+  isVoiceMuted: boolean;
+  setVoiceMuted: (muted: boolean) => void;
+  toggleVoiceMute: () => void;
   processVoiceInput: (input: string) => Promise<void>;
+  navigationState: NavigationState;
+  navigationTravelMode: TravelMode;
+  setNavigationTravelMode: (mode: TravelMode) => void;
+  navigationOriginMode: 'gps' | 'custom';
+  customOriginPlace: PlaceResult | null;
+  setCustomOriginPlace: (place: PlaceResult | null) => void;
+  useCurrentLocationAsOrigin: () => void;
+  nearbyFacilities: NearbyFacility[];
+  selectedFacilityCategory: FacilityCategory;
+  selectedFacilityId: string | null;
+  isLoadingFacilities: boolean;
+  facilitiesError: string | null;
+  showFacilitiesSheet: boolean;
+  setShowFacilitiesSheet: (open: boolean) => void;
+  loadNearbyFacilities: (category?: FacilityCategory) => Promise<void>;
+  selectFacilityById: (facilityId: string | null) => void;
+  navigateToFacility: (facility: NearbyFacility) => void;
+  clearNearbyFacilities: () => void;
+  routeOptions: RouteOption[];
+  selectedRouteOptionId: string | null;
+  isLoadingRouteOptions: boolean;
+  selectRouteOption: (routeId: string) => void;
+  loadRouteOptionsForSelectedPlace: () => Promise<void>;
+  voiceSearchForNavigationPending: boolean;
+  startNavigationVoiceSearch: () => Promise<void>;
+  liveUserPosition: {
+    lat: number;
+    lon: number;
+    accuracy: number | null;
+    heading: number | null;
+    speed: number | null;
+    timestamp: number;
+  } | null;
+  setLiveUserPosition: (pos: {
+    lat: number;
+    lon: number;
+    accuracy: number | null;
+    heading: number | null;
+    speed: number | null;
+    timestamp: number;
+  } | null) => void;
+  liveUserAddress: string | null;
+  setLiveUserAddress: (address: string | null) => void;
+  navigationError: string | null;
+  setNavigationError: (error: string | null) => void;
+  searchNavigationDestination: (query: string) => void;
+  selectNavigationPlace: (index: number, startImmediately?: boolean) => void;
+  confirmNavigationRoute: () => void;
+  cancelNavigation: () => void;
+  repeatNavigationInstruction: () => void;
+  dispatchNavigation: (intent: NavIntent) => void;
+  updateNavigationFix: (fix: NavigationFix) => void;
+  announceInitialDirection: (direction: RelativeDirection | null) => void;
+  announceNavigationGpsWeak: () => void;
+  syncNavigationLanguage: () => void;
+  listenOnceAfterSpeech: boolean;
+  consumeListenOnceAfterSpeech: () => boolean;
 
   // User Profile & Voice Onboarding
   userName: string;
@@ -54,12 +142,19 @@ interface NavidoorState {
   isFirstTimeUser: boolean;
   setIsFirstTimeUser: (firstTime: boolean) => void;
 
-  // Active Mode & Wheel Navigation
+  // Active Mode & Navigation History
   activeMode: NavMode;
+  modeHistory: NavMode[];
+  lastVisionMode: 'assist' | 'read' | 'medicine';
+  lastNavigateMode: 'navigate' | 'transport' | 'location';
   setActiveMode: (mode: NavMode) => void;
+  goBackMode: () => void;
   rotateWheelToMode: (mode: NavMode) => void;
   cycleNextMode: () => void;
   cyclePrevMode: () => void;
+  isVoiceLoopActive: boolean;
+  setVoiceLoopActive: (active: boolean) => void;
+  toggleVoiceLoop: () => void;
 
   cameraRef: any;
   setCameraRef: (ref: any) => void;
@@ -74,6 +169,10 @@ interface NavidoorState {
 
   spatialAudioEnabled: boolean;
   toggleSpatialAudio: () => void;
+  hapticFeedbackEnabled: boolean;
+  toggleHapticFeedback: () => void;
+  screenReaderEnabled: boolean;
+  setScreenReaderEnabled: (enabled: boolean) => void;
 
   currentInsight: ContextInsight;
   setCurrentInsight: (insight: ContextInsight) => void;
@@ -96,11 +195,6 @@ interface NavidoorState {
   fontScale: FontScale;
   setFontScale: (scale: FontScale) => void;
 
-  destination: string;
-  navSteps: { id: string; instruction: string; distanceText: string }[];
-  currentStepIndex: number;
-  nextStep: () => void;
-
   activeReadText: string;
   isReadingAloud: boolean;
   toggleReadAloud: () => void;
@@ -115,7 +209,20 @@ interface NavidoorState {
 
   medicines: MedicineInfo[];
   detectedMedicine: MedicineInfo | null;
+  medicineVoiceRemindersEnabled: boolean;
+  toggleMedicineVoiceReminders: () => void;
+  activeMedicineReminder: MedicineDoseSlot | null;
+  setActiveMedicineReminder: (slot: MedicineDoseSlot | null) => void;
+  isLoadingMedicines: boolean;
+  medicinesError: string | null;
+  refreshMedicinesFromBackend: () => Promise<void>;
   addMedicine: (name: string, details?: Partial<MedicineInfo>) => void;
+  updateMedicine: (medicineId: string, updates: Partial<MedicineInfo>) => void;
+  recordMedicineDose: (
+    medicineId: string,
+    status: MedicationLogStatus,
+    options?: { scheduledDate?: string; scheduledTime?: string; snoozeMinutes?: number; note?: string },
+  ) => void;
   confirmMedicineTaken: (medicineId: string) => void;
   deleteMedicine: (medicineId: string) => void;
 
@@ -170,17 +277,7 @@ interface NavidoorState {
 
 const INITIAL_OBJECTS: DetectedObject[] = [];
 
-const INITIAL_MEDICINES: MedicineInfo[] = [
-  {
-    id: 'med-1',
-    name: 'Lisinopril 10mg',
-    dosage: '1 Pill',
-    instructions: 'Take daily after breakfast',
-    remainingPills: 14,
-    nextScheduledTime: '8:00 AM Today',
-    prescribedFor: 'Blood Pressure',
-  },
-];
+const INITIAL_MEDICINES: MedicineInfo[] = [];
 
 const INITIAL_EMERGENCY_CONTACTS: EmergencyContact[] = [
   { id: 'ec-1', name: 'Sunita Sharma', relation: 'Daughter', phone: '+91 98765 43210', isPrimary: true },
@@ -193,9 +290,27 @@ const INITIAL_MEDICAL_PROFILE: MedicalProfileInfo = {
   primaryPhysician: 'Dr. Smith',
 };
 
+const LANGUAGE_DISPLAY_NAMES: Record<string, string> = {
+  en: 'English (US)',
+  hi: 'Hindi (हिंदी)',
+  mr: 'Marathi (मराठी)',
+  gu: 'Gujarati (ગુજરાતી)',
+  pa: 'Punjabi (ਪੰਜਾਬੀ)',
+  bn: 'Bengali (বাংলা)',
+  ta: 'Tamil (தமிழ்)',
+  te: 'Telugu (తెలుగు)',
+  kn: 'Kannada (ಕನ್ನಡ)',
+  ml: 'Malayalam (മലയാളം)'
+};
+
 const snapshotFromState = (s: any) => ({
   userName: s.userName,
   userPhone: s.userPhone,
+  userLanguage: s.userLanguage,
+  userRole: s.userRole === 'family_member' ? 'family_member' as const : 'navidoor_user' as const,
+  familyUser: s.familyUser || null,
+  familyConnectedUserPhone: s.familyConnectedUserPhone || null,
+  familyConnectionStatus: s.familyConnectionStatus || 'idle',
   activeLanguageCode: s.activeLanguageCode,
   themeMode: s.themeMode,
   fontScale: s.fontScale,
@@ -206,15 +321,283 @@ const snapshotFromState = (s: any) => ({
   ocrHistory: s.ocrHistory,
 });
 
-export const useNavidoorStore = create<NavidoorState>((set, get) => ({
+export const useNavidoorStore = create<NavidoorState>((set, get) => {
+  let dispatchNavigationAction: (action: NavigationAction) => void;
+  let routeTrackerState = createRouteTrackerState();
+  let lastNavigationFix: NavigationFix | null = null;
+  const speakNavigation = (effect: NavSpeechEffect) => {
+    const store = get();
+    let language = store.activeLanguageCode;
+    if (effect.key === 'unsupportedLanguage') language = 'en';
+    const phrases = getTranslation(language).navigation || getTranslation('en').navigation!;
+    const values = effect.values || {};
+    let text: string;
+    switch (effect.key) {
+      case 'noResults': text = phrases.noResults; break;
+      case 'searchError': text = phrases.searchError; break;
+      case 'locationPermissionDenied': text = phrases.locationPermissionDenied; break;
+      case 'locationServicesDisabled': text = phrases.locationServicesDisabled; break;
+      case 'locationTimeout': text = phrases.locationTimeout; break;
+      case 'locationUnavailable': text = phrases.locationUnavailable; break;
+      case 'confirmDestination': text = phrases.confirmDestination(
+        values.name || '', values.area || '', Number(values.distanceMeters),
+      ); break;
+      case 'chooseDestination': {
+        const choices = effect.places
+          ?.map((place, index) => phrases.placeChoice(index + 1, place.name, place.area, place.distanceMeters))
+          .join('; ') || '';
+        text = phrases.chooseDestination(choices);
+        break;
+      }
+      case 'routeReady': text = phrases.routeReady(
+        values.name || '',
+        values.area || '',
+        Number(values.distanceMeters),
+        Number(values.durationSeconds),
+      ); break;
+      case 'routeError': text = phrases.routeError; break;
+      case 'routeNotFound': text = phrases.routeNotFound; break;
+      case 'routeTooLong': text = phrases.routeTooLong; break;
+      case 'unsupportedLanguage': text = phrases.unsupportedLanguage; break;
+      case 'gpsWeak': text = phrases.gpsWeak; break;
+      case 'turnPrompt': text = phrases.turnPrompt(Number(values.stage), values.instruction || ''); break;
+      case 'nearDestination': text = phrases.nearDestination; break;
+      case 'repeatInstruction': text = phrases.repeatInstruction(values.instruction || ''); break;
+      case 'remainingRouteDistance': text = phrases.remainingRouteDistance(Number(values.distanceMeters)); break;
+      case 'initialDirection': text = phrases.initialDirection(values.direction || ''); break;
+      case 'initialDirectionUnreliable': text = phrases.initialDirectionUnreliable; break;
+      case 'distanceUnavailable': text = phrases.distanceUnavailable; break;
+      case 'distanceToDestination': text = phrases.distanceToDestination(values.name || '', Number(values.distanceMeters)); break;
+      case 'cancelled': text = phrases.cancelled; break;
+      case 'rejected': text = phrases.rejected; break;
+      case 'selectPrompt': text = phrases.selectPrompt; break;
+    }
+    const errorKeys = new Set([
+      'noResults', 'searchError', 'locationPermissionDenied', 'locationServicesDisabled',
+      'locationTimeout', 'locationUnavailable', 'routeError', 'routeNotFound',
+      'routeTooLong', 'unsupportedLanguage',
+    ]);
+    if (errorKeys.has(effect.key)) {
+      set({ navigationError: text });
+      triggerWarningHaptic();
+    } else if (effect.key === 'turnPrompt') {
+      triggerTurnHaptic(String(values.instruction || text));
+    } else if (effect.key === 'nearDestination') {
+      triggerArrivalHaptic();
+    } else if (effect.key === 'gpsWeak') {
+      triggerRerouteHaptic();
+    } else if (effect.key === 'routeReady') {
+      triggerSuccessHaptic();
+    }
+    announceForScreenReader(text);
+    const listenOnceAfterSpeech = ['chooseDestination', 'confirmDestination', 'selectPrompt'].includes(effect.key);
+    const queuedGuidanceKeys = [
+      'routeReady', 'gpsWeak', 'turnPrompt', 'nearDestination', 'repeatInstruction',
+      'remainingRouteDistance', 'initialDirection', 'initialDirectionUnreliable', 'cancelled',
+    ];
+    if (get().isVoiceMuted) {
+      set({ lastAnnouncement: text, voiceState: 'idle', listenOnceAfterSpeech: false });
+      return;
+    }
+
+    if (queuedGuidanceKeys.includes(effect.key)) {
+      set({ lastAnnouncement: text, listenOnceAfterSpeech: false });
+      void import('../services/continuousVisionManager').then(({ continuousVisionManager }) => {
+        if (get().navigationState.lastSpeech === effect) {
+          continuousVisionManager.enqueueNavigationPrompt(text);
+        }
+      }).catch((error: unknown) => {
+        console.error('[Navigation] Could not queue spoken guidance:', error);
+      });
+      return;
+    }
+
+    set({ lastAnnouncement: text, voiceState: 'speaking', listenOnceAfterSpeech });
+    // Navigation strings are already localized; bypass store.speak's backend translation.
+    void speakAnnouncement(text, { rate: store.speechRate, interrupt: true, languageCode: language });
+  };
+
+  dispatchNavigationAction = (action: NavigationAction) => {
+    if (action.type === 'SET_DESTINATION' || action.type === 'CANCEL' || action.type === 'REJECT') {
+      set({
+        navigationError: null,
+        routeOptions: [],
+        selectedRouteOptionId: null,
+        isLoadingRouteOptions: false,
+      });
+    } else if (action.type === 'CONFIRM' || action.type === 'ROUTE_COMPLETE' || action.type === 'SELECT') {
+      set({ navigationError: null });
+    }
+    const previousState = get().navigationState;
+    const result = reduceNavigation(previousState, action);
+    if (result.state !== previousState) set({ navigationState: result.state });
+    if (action.type === 'ROUTE_COMPLETE' && result.state.route === action.route) {
+      routeTrackerState = createRouteTrackerState(routeTrackerState.lastRerouteAt);
+      if (get().activeMode !== 'navigate') {
+        set({ activeMode: 'navigate' });
+      }
+    }
+    if (previousState.status === 'NAVIGATING' && result.state.status !== 'NAVIGATING') {
+      routeTrackerState = createRouteTrackerState();
+      lastNavigationFix = null;
+      void import('../services/continuousVisionManager').then(({ continuousVisionManager }) => {
+        continuousVisionManager.clearNavigationPrompts();
+      }).catch((error: unknown) => {
+        console.error('[Navigation] Could not clear queued guidance:', error);
+      });
+    }
+    if (
+      (action.type === 'SEARCH_COMPLETE' || action.type === 'SELECT' || action.type === 'ROUTE_FAILED') &&
+      result.state.status === 'CONFIRMING' &&
+      result.state.selectedPlace &&
+      (previousState.status !== 'CONFIRMING' || previousState.selectedPlace?.id !== result.state.selectedPlace.id)
+    ) {
+      void get().loadRouteOptionsForSelectedPlace();
+    }
+    for (const effect of result.effects) {
+      if (effect.type === 'speak') speakNavigation(effect);
+      else if (effect.type === 'search') {
+        void (async () => {
+          try {
+            const customOrigin = get().navigationOriginMode === 'custom' ? get().customOriginPlace : null;
+            const cached = get().liveUserPosition;
+            const isFresh = cached && (Date.now() - cached.timestamp) < 15000;
+            const location = customOrigin
+              ? { lat: customOrigin.lat, lon: customOrigin.lon }
+              : isFresh
+                ? { lat: cached.lat, lon: cached.lon }
+                : await getCurrentFix(Location, Location.Accuracy.Balanced);
+            const travelMode = get().navigationTravelMode;
+            const radiusMeters = travelMode === 'pedestrian'
+              ? undefined
+              : travelMode === 'bicycle'
+                ? 25000
+                : 50000;
+            const places = await searchPlaces(effect.query, location, { radiusMeters });
+            dispatchNavigationAction({ type: 'SEARCH_COMPLETE', searchId: effect.searchId, places });
+          } catch (error) {
+            if (error instanceof LocationFixError) {
+              dispatchNavigationAction({
+                type: 'LOCATION_FAILED',
+                searchId: effect.searchId,
+                reason: error.reason,
+              });
+            } else {
+              dispatchNavigationAction({ type: 'SEARCH_FAILED', searchId: effect.searchId });
+            }
+          }
+        })();
+      } else {
+        if (effect.rerouting) {
+          void import('../services/continuousVisionManager').then(({ continuousVisionManager }) => {
+            continuousVisionManager.clearNavigationPrompts();
+          }).catch((error: unknown) => {
+            console.error('[Navigation] Could not clear prompts before rerouting:', error);
+          });
+        }
+        const preloadedOptions = get().routeOptions;
+        const selectedId = get().selectedRouteOptionId;
+        const preloadedSelected = !effect.rerouting && preloadedOptions.length > 0
+          ? (preloadedOptions.find((r) => r.id === selectedId) || preloadedOptions[0])
+          : null;
+        if (preloadedSelected) {
+          const cached = get().liveUserPosition;
+          const language: 'en' | 'hi' = get().activeLanguageCode === 'hi' ? 'hi' : 'en';
+          dispatchNavigationAction({
+            type: 'ROUTE_COMPLETE',
+            routeRequestId: effect.routeRequestId,
+            route: preloadedSelected,
+            language,
+            currentPosition: cached ? { lat: cached.lat, lon: cached.lon } : undefined,
+          });
+          continue;
+        }
+        void (async () => {
+          const language: 'en' | 'hi' = get().activeLanguageCode === 'hi' ? 'hi' : 'en';
+          try {
+            const customOrigin = !effect.rerouting && get().navigationOriginMode === 'custom'
+              ? get().customOriginPlace
+              : null;
+            const cached = get().liveUserPosition;
+            const isFresh = cached && (Date.now() - cached.timestamp) < 15000;
+            const origin = effect.origin ||
+              (customOrigin
+                ? { lat: customOrigin.lat, lon: customOrigin.lon }
+                : isFresh
+                  ? { lat: cached.lat, lon: cached.lon }
+                  : await getCurrentFix(Location, Location.Accuracy.Balanced));
+            const travelMode = get().navigationTravelMode;
+            const route = await requestWalkingRoute(
+              origin,
+              { lat: effect.place.lat, lon: effect.place.lon },
+              language,
+              travelMode === 'pedestrian' ? {} : { mode: travelMode },
+            );
+            dispatchNavigationAction({
+              type: 'ROUTE_COMPLETE',
+              routeRequestId: effect.routeRequestId,
+              route,
+              language,
+              currentPosition: origin,
+            });
+          } catch (error) {
+            if (error instanceof LocationFixError) {
+              dispatchNavigationAction({
+                type: 'ROUTE_FAILED',
+                routeRequestId: effect.routeRequestId,
+                reason: error.reason,
+              });
+              return;
+            }
+            const reason = error instanceof RouteRequestError
+              ? error.code === 'ROUTE_TOO_LONG'
+                ? 'tooLong'
+                : error.code === 'ROUTE_NOT_FOUND'
+                  ? 'notFound'
+                  : error.code === 'UNSUPPORTED_LANGUAGE'
+                    ? 'unsupportedLanguage'
+                    : 'failed'
+              : 'failed';
+            dispatchNavigationAction({
+              type: 'ROUTE_FAILED',
+              routeRequestId: effect.routeRequestId,
+              reason,
+            });
+          }
+        })();
+      }
+    }
+  };
+
+  return ({
   // Voice System
   voiceState: 'idle',
   setVoiceState: (state) => set({ voiceState: state }),
   lastAnnouncement: 'NAVIDOOR AI Vision Assist Ready. Tap mic or rotate wheel.',
   speechRate: 1.0,
   setSpeechRate: (rate) => set({ speechRate: rate }),
+  isVoiceMuted: false,
+  setVoiceMuted: (muted) => {
+    set({ isVoiceMuted: muted });
+    if (muted) {
+      stopSpeech();
+      void import('../services/continuousVisionManager').then(({ continuousVisionManager }) => {
+        continuousVisionManager.clearNavigationPrompts();
+      }).catch(() => {});
+    } else {
+      unlockWebSpeech();
+    }
+  },
+  toggleVoiceMute: () => {
+    const next = !get().isVoiceMuted;
+    get().setVoiceMuted(next);
+  },
   speak: async (text, interrupt = true) => {
     if (!text || !text.trim()) return;
+    if (get().isVoiceMuted) {
+      set({ lastAnnouncement: text.trim() });
+      return;
+    }
     const activeLang = get().activeLanguageCode;
     let finalSpeechText = text.trim();
     
@@ -228,18 +611,20 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
       } catch (e) {}
     }
 
-    set({ lastAnnouncement: finalSpeechText, voiceState: 'speaking' });
+    set({ lastAnnouncement: finalSpeechText, voiceState: 'speaking', listenOnceAfterSpeech: false });
     console.log(`[VOICE] Audio playback started: ${new Date().toISOString()}`);
     speakAnnouncement(finalSpeechText, { rate: get().speechRate, interrupt, languageCode: activeLang });
   },
   stopVoice: () => {
-    set({ voiceState: 'idle' });
+    set({ voiceState: 'idle', listenOnceAfterSpeech: false });
     stopSpeech();
   },
 
   startVoiceListening: async () => {
     if (get().voiceState === 'listening') return;
     get().stopVoice();
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    if (get().voiceState !== 'idle') return;
     set({ voiceState: 'listening', lastAnnouncement: '🎤 Listening... Speak now.' });
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -263,7 +648,6 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
           if (text) autoText = text.trim();
         }
         if (autoText) set({ lastAnnouncement: `You: ${autoText}` });
-        if (autoText) set({ lastAnnouncement: `You: ${autoText}` });
         console.log(`[VOICE] Transcript received (${autoText.length} chars)`);
         await get().processVoiceInput(autoText);
       } catch (e) {
@@ -281,22 +665,23 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
   stopVoiceListening: async () => {
     if (get().voiceState !== 'listening') return;
     set({ voiceState: 'thinking', lastAnnouncement: '⚙️ Processing speech...' });
-    const result = await voiceRecordingService.stopRecording();
-    let textToProcess = result.liveTranscript ? result.liveTranscript.trim() : '';
-
-    if (!textToProcess && (result.blob || result.uri)) {
-      const text = await requestWhisperSTT(
-        result.blob,
-        get().activeLanguageCode,
-        result.uri || 'device_mic'
-      );
-      if (text) textToProcess = text.trim();
-    }
-
     try {
+      const result = await voiceRecordingService.stopRecording();
+      let textToProcess = result.liveTranscript ? result.liveTranscript.trim() : '';
+
+      if (!textToProcess && (result.blob || result.uri)) {
+        const text = await requestWhisperSTT(
+          result.blob,
+          get().activeLanguageCode,
+          result.uri || 'device_mic'
+        );
+        if (text) textToProcess = text.trim();
+      }
+
       await get().processVoiceInput(textToProcess);
     } catch (e) {
-      set({ voiceState: 'idle' });
+      console.error('[VOICE] Failed to process stopped recording:', e);
+      set({ voiceState: 'idle', lastAnnouncement: 'I could not process that recording. Please try again.' });
     }
   },
 
@@ -306,11 +691,37 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
 
     if (cleanInput) set({ lastAnnouncement: `You: ${cleanInput}` });
 
+    const emergencyCommand = parseEmergencyCommand(cleanInput);
+    if (emergencyCommand) {
+      set({ voiceSearchForNavigationPending: false });
+      if (emergencyCommand.action === 'triggerSosAlert') get().triggerSosAlert();
+      else if (emergencyCommand.action === 'openSosModal') get().setSosModalOpen(true);
+      return;
+    }
+
+    const navIntent = parseNavIntent(cleanInput, get().navigationState);
+    if (navIntent) {
+      set({ voiceState: 'idle', voiceSearchForNavigationPending: false });
+      get().dispatchNavigation(navIntent);
+      return;
+    }
+
     if (isVoiceExitCommand(cleanInput)) {
+      set({ voiceSearchForNavigationPending: false });
       get().stopVoiceListening().catch((error) => {
         console.warn('[NavidoorStore] Voice exit cleanup failed:', error);
       });
       get().stopVoice();
+      return;
+    }
+
+    if (get().voiceSearchForNavigationPending) {
+      set({ voiceSearchForNavigationPending: false, voiceState: 'idle' });
+      if (cleanInput && cleanInput.length >= 2) {
+        get().searchNavigationDestination(cleanInput);
+      } else {
+        get().speak("I didn't hear a destination. Please tap the microphone and say a place name.");
+      }
       return;
     }
 
@@ -452,7 +863,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
         get().toggleDetection();
       } else if (parsed.action === 'repeatAnnouncement') {
         const last = get().lastAnnouncement;
-        const fallback = activeLang === 'mr' ? 'नेव्हिडूर सिस्टीम सज्ज आहे.' : (activeLang === 'hi' ? 'नेवीडूर सिस्टम तैयार है।' : 'NAVIDOOR assist is ready.');
+        const fallback = activeLang === 'mr' ? 'नेव्हिडूर सिस्टीम सज्ज आहे.' : (activeLang === 'hi' ? 'नेवीडूर सिस्टम तैयार है।' : 'Navidoor assist is ready.');
         get().speak(last || fallback, true);
       } else if (parsed.action === 'triggerSosAlert') {
         get().triggerSosAlert();
@@ -486,7 +897,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
           get().setFamilyConnectedUserPhone(null);
           get().setFamilyConnectedUserData(null);
           get().setFamilyConnectionStatus('idle');
-          get().setUserRole('undecided');
+          get().setUserRole('navidoor_user');
+          get().setActiveMode('home');
           get().setIsFirstTimeUser(false);
         } else if (intent.action === 'openProfileModal') {
           get().setIsProfileModalOpen(true);
@@ -562,10 +974,21 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
           get().toggleDetection();
         } else if (intent.action === 'repeatAnnouncement') {
           const last = get().lastAnnouncement;
-          get().speak(last || 'NAVIDOOR assist is ready.', true);
+          get().speak(last || 'Navidoor assist is ready.', true);
         } else if (intent.action === 'toggleSpatialAudio') {
           get().toggleSpatialAudio();
         }
+      }
+
+      if (/^(?:good morning|good afternoon|good evening|hello|hi|hey|namaste|namaskar)$/i.test(cleanInput.replace(/[!.,?]/g, '').trim())) {
+        const personalized = buildPersonalizedGreeting(get().userName, activeLang, new Date(), false);
+        const promptSuffix = activeLang === 'hi'
+          ? ' मैं आपकी क्या मदद कर सकता हूँ?'
+          : activeLang === 'mr'
+            ? ' मी तुम्हाला कशी मदत करू शकतो?'
+            : ' How can I help you today?';
+        get().speak(`${personalized}${promptSuffix}`);
+        return;
       }
 
       if (answer) {
@@ -583,7 +1006,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
   },
 
   // User Profile
-  userName: 'Aadya',
+  userName: 'Rahul Kumara',
   setUserName: (name) => {
     set({ userName: name });
     offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
@@ -592,7 +1015,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
       name,
     }).catch(() => {});
   },
-  userPhone: '+91 98123 45678',
+  userPhone: '+91 6205903996',
   setUserPhone: (phone) => {
     set({ userPhone: phone });
     offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
@@ -603,21 +1026,12 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
   },
   userLanguage: 'English (US)',
   activeLanguageCode: 'en',
-  setUserLanguage: (lang) => set({ userLanguage: lang }),
+  setUserLanguage: (lang) => {
+    set({ userLanguage: lang });
+    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+  },
   setActiveLanguageCode: (code) => {
-    const langNames: Record<string, string> = {
-      en: 'English (US)',
-      hi: 'Hindi (हिंदी)',
-      mr: 'Marathi (मराठी)',
-      gu: 'Gujarati (ગુજરાતી)',
-      pa: 'Punjabi (ਪੰਜਾਬੀ)',
-      bn: 'Bengali (বাংলা)',
-      ta: 'Tamil (தமிழ்)',
-      te: 'Telugu (తెలుగు)',
-      kn: 'Kannada (ಕನ್ನಡ)',
-      ml: 'Malayalam (മലയാളം)'
-    };
-    const displayName = langNames[code] || 'English (US)';
+    const displayName = LANGUAGE_DISPLAY_NAMES[code] || 'English (US)';
     set({ activeLanguageCode: code, userLanguage: displayName });
     offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
     offlineSyncService.sendOrQueue('PUT', '/api/user/profile', {
@@ -627,13 +1041,40 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
     const t = getTranslation(code);
     get().speak(t.languageChanged);
   },
-  isFirstTimeUser: true,
+  isFirstTimeUser: false,
   setIsFirstTimeUser: (firstTime) => set({ isFirstTimeUser: firstTime }),
 
-  // Active Mode & Wheel Navigation
-  activeMode: 'assist',
+  // Active Mode & Navigation History
+  activeMode: 'home',
+  modeHistory: [],
+  lastVisionMode: 'assist',
+  lastNavigateMode: 'navigate',
+  isVoiceLoopActive: false,
+  setVoiceLoopActive: (active) => set({ isVoiceLoopActive: active }),
+  toggleVoiceLoop: () => set((state) => ({ isVoiceLoopActive: !state.isVoiceLoopActive })),
   setActiveMode: (mode) => {
-    set({ activeMode: mode });
+    const prevMode = get().activeMode;
+    const prevHistory = get().modeHistory;
+    let nextHistory = prevHistory;
+
+    if (mode === 'home') {
+      nextHistory = [];
+    } else if (prevMode !== mode) {
+      const lastEntry = prevHistory[prevHistory.length - 1];
+      nextHistory = lastEntry === prevMode ? prevHistory : [...prevHistory.slice(-14), prevMode];
+    }
+
+    const patch: Partial<NavidoorState> = {
+      activeMode: mode,
+      modeHistory: nextHistory,
+    };
+    if (mode === 'assist' || mode === 'read' || mode === 'medicine') {
+      patch.lastVisionMode = mode;
+    } else if (mode === 'navigate' || mode === 'transport' || mode === 'location') {
+      patch.lastNavigateMode = mode;
+    }
+
+    set(patch);
     try {
       Haptics.selectionAsync();
     } catch (e) {}
@@ -646,20 +1087,61 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
     get().speak(`${modeInfo.name}. ${modeInfo.description}`);
   },
 
+  goBackMode: () => {
+    const history = get().modeHistory;
+    const targetMode: NavMode = history.length > 0 ? history[history.length - 1] : 'home';
+    const nextHistory = history.length > 0 ? history.slice(0, -1) : [];
+
+    set({
+      activeMode: targetMode,
+      modeHistory: targetMode === 'home' ? [] : nextHistory,
+    });
+    try {
+      Haptics.selectionAsync();
+    } catch (e) {}
+
+    const t = getTranslation(get().activeLanguageCode);
+    const modeInfo = t.modes[targetMode] || { name: targetMode.toUpperCase(), description: `${targetMode.toUpperCase()} mode selected` };
+    set({ currentInsight: { id: `c-${targetMode}`, text: modeInfo.description, type: 'info' } });
+    get().speak(targetMode === 'home' ? 'Returning to Home screen.' : `Back to ${modeInfo.name}.`);
+  },
+
   rotateWheelToMode: (mode) => {
     get().setActiveMode(mode);
   },
   cycleNextMode: () => {
-    const modes: NavMode[] = ['assist', 'navigate', 'read', 'medicine', 'transport', 'location', 'emergency', 'medical', 'family', 'history', 'languages', 'settings'];
-    const currIdx = modes.indexOf(get().activeMode);
-    const nextIdx = (currIdx + 1) % modes.length;
-    get().rotateWheelToMode(modes[nextIdx]);
+    const primaryTabs: NavMode[] = ['home', 'assist', 'navigate', 'settings'];
+    const curr = get().activeMode;
+    const mapped: NavMode =
+      curr === 'read' || curr === 'medicine'
+        ? 'assist'
+        : curr === 'transport' || curr === 'location'
+          ? 'navigate'
+          : curr === 'languages'
+            ? 'settings'
+            : primaryTabs.includes(curr)
+              ? curr
+              : 'home';
+    const currIdx = primaryTabs.indexOf(mapped);
+    const nextIdx = (currIdx + 1) % primaryTabs.length;
+    get().rotateWheelToMode(primaryTabs[nextIdx]);
   },
   cyclePrevMode: () => {
-    const modes: NavMode[] = ['assist', 'navigate', 'read', 'medicine', 'transport', 'location', 'emergency', 'medical', 'family', 'history', 'languages', 'settings'];
-    const currIdx = modes.indexOf(get().activeMode);
-    const prevIdx = (currIdx - 1 + modes.length) % modes.length;
-    get().rotateWheelToMode(modes[prevIdx]);
+    const primaryTabs: NavMode[] = ['home', 'assist', 'navigate', 'settings'];
+    const curr = get().activeMode;
+    const mapped: NavMode =
+      curr === 'read' || curr === 'medicine'
+        ? 'assist'
+        : curr === 'transport' || curr === 'location'
+          ? 'navigate'
+          : curr === 'languages'
+            ? 'settings'
+            : primaryTabs.includes(curr)
+              ? curr
+              : 'home';
+    const currIdx = primaryTabs.indexOf(mapped);
+    const prevIdx = (currIdx - 1 + primaryTabs.length) % primaryTabs.length;
+    get().rotateWheelToMode(primaryTabs[prevIdx]);
   },
 
   spatialAudioEnabled: true,
@@ -670,6 +1152,20 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
     get().speak(next ? t.actions.spatialAudioOn : t.actions.spatialAudioOff);
     if (next) playObstacleBeep(880, 150);
   },
+  hapticFeedbackEnabled: true,
+  toggleHapticFeedback: () => {
+    const next = !get().hapticFeedbackEnabled;
+    setHapticsEnabled(next);
+    set({ hapticFeedbackEnabled: next });
+    if (next) triggerSuccessHaptic();
+    const msg = next
+      ? 'Haptic feedback enabled for turns and navigation alerts.'
+      : 'Haptic feedback disabled.';
+    announceForScreenReader(msg);
+    void get().speak(msg);
+  },
+  screenReaderEnabled: false,
+  setScreenReaderEnabled: (enabled) => set({ screenReaderEnabled: enabled }),
 
   currentInsight: { id: 'c-1', text: '✓ Path ahead is clear.', type: 'success' },
   setCurrentInsight: (insight) => set({ currentInsight: insight }),
@@ -908,16 +1404,325 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
     speakAnnouncement(`Font scale set to ${scale}.`);
   },
 
-  destination: 'Metro Pharmacy',
-  navSteps: [
-    { id: 's-1', instruction: 'Walk straight 45 meters towards MG Road.', distanceText: '45 meters' },
-    { id: 's-2', instruction: 'Turn right at the corner.', distanceText: '12 meters' },
-  ],
-  currentStepIndex: 0,
-  nextStep: () => {
-    const nextIdx = Math.min(get().currentStepIndex + 1, get().navSteps.length - 1);
-    set({ currentStepIndex: nextIdx });
-    speakAnnouncement(get().navSteps[nextIdx].instruction);
+  navigationState: initialNavigationState,
+  navigationTravelMode: 'pedestrian' as TravelMode,
+  setNavigationTravelMode: (mode) => {
+    set({ navigationTravelMode: mode });
+    const nav = get().navigationState;
+    if (nav.status === 'CONFIRMING' && nav.selectedPlace) {
+      void get().loadRouteOptionsForSelectedPlace();
+    } else if (nav.status === 'NAVIGATING' && nav.selectedPlace) {
+      const cached = get().liveUserPosition;
+      dispatchNavigationAction({
+        type: 'REROUTE',
+        origin: cached ? { lat: cached.lat, lon: cached.lon } : undefined,
+      });
+    }
+  },
+  navigationOriginMode: 'gps',
+  customOriginPlace: null,
+  setCustomOriginPlace: (place) => {
+    if (!place) {
+      set({ navigationOriginMode: 'gps', customOriginPlace: null });
+    } else {
+      set({ navigationOriginMode: 'custom', customOriginPlace: place });
+    }
+    const nav = get().navigationState;
+    if (nav.status === 'CONFIRMING' && nav.selectedPlace) {
+      void get().loadRouteOptionsForSelectedPlace();
+    }
+  },
+  useCurrentLocationAsOrigin: () => {
+    set({ navigationOriginMode: 'gps', customOriginPlace: null });
+    const nav = get().navigationState;
+    if (nav.status === 'CONFIRMING' && nav.selectedPlace) {
+      void get().loadRouteOptionsForSelectedPlace();
+    }
+  },
+  nearbyFacilities: [],
+  selectedFacilityCategory: 'all',
+  selectedFacilityId: null,
+  isLoadingFacilities: false,
+  facilitiesError: null,
+  showFacilitiesSheet: false,
+  setShowFacilitiesSheet: (open) => set({ showFacilitiesSheet: open }),
+  loadNearbyFacilities: async (category) => {
+    const targetCategory = category ?? get().selectedFacilityCategory;
+    set({
+      selectedFacilityCategory: targetCategory,
+      isLoadingFacilities: true,
+      facilitiesError: null,
+      showFacilitiesSheet: true,
+    });
+    try {
+      const customOrigin = get().navigationOriginMode === 'custom' ? get().customOriginPlace : null;
+      const cached = get().liveUserPosition;
+      const isFresh = cached && (Date.now() - cached.timestamp) < 15000;
+      const origin = customOrigin
+        ? { lat: customOrigin.lat, lon: customOrigin.lon }
+        : isFresh
+          ? { lat: cached.lat, lon: cached.lon }
+          : await getCurrentFix(Location, Location.Accuracy.Balanced);
+      const facilities = await fetchNearbyFacilities(origin, targetCategory, 2500);
+      set({
+        nearbyFacilities: facilities,
+        selectedFacilityId: facilities[0]?.id ?? null,
+        isLoadingFacilities: false,
+        facilitiesError: facilities.length === 0 ? 'No matching nearby facilities found within 2.5 km.' : null,
+      });
+      if (facilities.length > 0) {
+        triggerSuccessHaptic();
+        const top = facilities[0];
+        announceForScreenReader(
+          `Found ${facilities.length} nearby places. Closest is ${top.name}, ${top.distanceMeters} meters away.`,
+        );
+      } else {
+        triggerWarningHaptic();
+        announceForScreenReader('No matching nearby facilities found nearby.');
+      }
+    } catch (error) {
+      const msg = error instanceof LocationFixError
+        ? 'Location access is required to find nearby facilities. Enable GPS or choose a starting point.'
+        : (error instanceof Error ? error.message : 'Could not load nearby facilities.');
+      triggerWarningHaptic();
+      announceForScreenReader(msg);
+      set({
+        isLoadingFacilities: false,
+        facilitiesError: msg,
+      });
+    }
+  },
+  selectFacilityById: (facilityId) => set({ selectedFacilityId: facilityId }),
+  navigateToFacility: (facility) => {
+    unlockWebSpeech();
+    const destinationPlace: PlaceResult = {
+      id: facility.id,
+      name: facility.name,
+      area: facility.area,
+      lat: facility.lat,
+      lon: facility.lon,
+      distanceMeters: facility.distanceMeters,
+    };
+    set({
+      activeMode: 'navigate',
+      showFacilitiesSheet: false,
+      selectedFacilityId: facility.id,
+      navigationError: null,
+    });
+    const nextSearchId = get().navigationState.searchId + 1;
+    set((state) => ({
+      navigationState: {
+        ...state.navigationState,
+        status: 'SEARCHING',
+        query: facility.name,
+        searchId: nextSearchId,
+        places: [],
+        selectedPlace: null,
+        route: null,
+      },
+    }));
+    dispatchNavigationAction({
+      type: 'SEARCH_COMPLETE',
+      searchId: nextSearchId,
+      places: [destinationPlace],
+    });
+  },
+  clearNearbyFacilities: () => set({
+    nearbyFacilities: [],
+    selectedFacilityId: null,
+    facilitiesError: null,
+    showFacilitiesSheet: false,
+  }),
+  routeOptions: [],
+  selectedRouteOptionId: null,
+  isLoadingRouteOptions: false,
+  selectRouteOption: (routeId) => set({ selectedRouteOptionId: routeId }),
+  loadRouteOptionsForSelectedPlace: async () => {
+    const nav = get().navigationState;
+    const place = nav.selectedPlace;
+    if (!place || nav.status !== 'CONFIRMING') return;
+    const searchIdSnapshot = nav.searchId;
+    const travelMode = get().navigationTravelMode;
+    const language: 'en' | 'hi' = get().activeLanguageCode === 'hi' ? 'hi' : 'en';
+
+    set({ isLoadingRouteOptions: true, routeOptions: [], selectedRouteOptionId: null, navigationError: null });
+    try {
+      const customOrigin = get().navigationOriginMode === 'custom' ? get().customOriginPlace : null;
+      const cached = get().liveUserPosition;
+      const isFresh = cached && (Date.now() - cached.timestamp) < 15000;
+      const origin = customOrigin
+        ? { lat: customOrigin.lat, lon: customOrigin.lon }
+        : isFresh
+          ? { lat: cached.lat, lon: cached.lon }
+          : await getCurrentFix(Location, Location.Accuracy.Balanced);
+      const options = await requestRouteOptions(
+        origin,
+        { lat: place.lat, lon: place.lon },
+        language,
+        { mode: travelMode },
+      );
+      const currentNav = get().navigationState;
+      if (currentNav.status !== 'CONFIRMING' ||
+          currentNav.searchId !== searchIdSnapshot ||
+          currentNav.selectedPlace?.id !== place.id ||
+          get().navigationTravelMode !== travelMode) {
+        return;
+      }
+      set({
+        routeOptions: options,
+        selectedRouteOptionId: options[0]?.id || null,
+        isLoadingRouteOptions: false,
+      });
+      if (options.length > 0) {
+        triggerSuccessHaptic();
+        const best = options[0];
+        const mins = Math.max(1, Math.round(best.durationSeconds / 60));
+        announceForScreenReader(
+          `${options.length} route ${options.length === 1 ? 'option' : 'options'} ready. Primary route is ${Math.round(best.distanceMeters)} meters, about ${mins} minutes.`,
+        );
+      }
+    } catch (error) {
+      const currentNav = get().navigationState;
+      if (currentNav.searchId !== searchIdSnapshot) return;
+      const errMsg = error instanceof Error ? error.message : 'Could not load route options.';
+      triggerWarningHaptic();
+      announceForScreenReader(errMsg);
+      set({
+        isLoadingRouteOptions: false,
+        navigationError: errMsg,
+      });
+    }
+  },
+  voiceSearchForNavigationPending: false,
+  startNavigationVoiceSearch: async () => {
+    if (get().voiceState === 'listening') {
+      set({ voiceSearchForNavigationPending: false });
+      await get().stopVoiceListening();
+      return;
+    }
+    set({ voiceSearchForNavigationPending: true });
+    await get().startVoiceListening();
+  },
+  liveUserPosition: null,
+  setLiveUserPosition: (pos) => set({ liveUserPosition: pos }),
+  liveUserAddress: null,
+  setLiveUserAddress: (address) => set({ liveUserAddress: address }),
+  navigationError: null,
+  setNavigationError: (error) => set({ navigationError: error }),
+  searchNavigationDestination: (rawQuery) => {
+    const query = extractDestinationQuery(rawQuery);
+    if (!query) return;
+    if (get().activeMode !== 'navigate') {
+      set({ activeMode: 'navigate' });
+    }
+    dispatchNavigationAction({ type: 'SET_DESTINATION', query });
+  },
+  selectNavigationPlace: (index, startImmediately = false) => {
+    dispatchNavigationAction({ type: 'SELECT', index });
+    if (startImmediately) {
+      dispatchNavigationAction({ type: 'CONFIRM' });
+    }
+  },
+  confirmNavigationRoute: () => {
+    triggerActionHaptic();
+    dispatchNavigationAction({ type: 'CONFIRM' });
+  },
+  cancelNavigation: () => {
+    triggerActionHaptic();
+    set({ navigationError: null });
+    dispatchNavigationAction({ type: 'CANCEL' });
+  },
+  repeatNavigationInstruction: () => dispatchNavigationAction({ type: 'REPEAT' }),
+  dispatchNavigation: (intent) => dispatchNavigationAction(intent),
+  updateNavigationFix: (fix) => {
+    set({
+      liveUserPosition: {
+        lat: fix.lat,
+        lon: fix.lon,
+        accuracy: Number.isFinite(fix.accuracy) ? fix.accuracy : null,
+        heading: get().liveUserPosition?.heading ?? null,
+        speed: get().liveUserPosition?.speed ?? null,
+        timestamp: fix.timestamp,
+      },
+    });
+    const navigation = get().navigationState;
+    if (navigation.status !== 'NAVIGATING' || !navigation.route) return;
+    const expectedRouteLanguage: 'en' | 'hi' = get().activeLanguageCode === 'hi' ? 'hi' : 'en';
+    if (navigation.routeLanguage && navigation.routeLanguage !== expectedRouteLanguage) {
+      get().syncNavigationLanguage();
+      return;
+    }
+
+    lastNavigationFix = fix;
+    const result = updateRouteTracker(navigation.route, routeTrackerState, fix, Date.now());
+    routeTrackerState = result.state;
+    const event = result.events[0];
+    dispatchNavigationAction({
+      type: 'TRACKING_UPDATE',
+      progressMeters: result.state.progressMeters,
+      remainingMeters: result.remainingMeters,
+      currentInstruction: result.currentInstruction,
+      currentPosition: { lat: fix.lat, lon: fix.lon },
+      gpsWeak: event?.type === 'gpsWeak',
+      turnPrompt: event?.type === 'turn'
+        ? { stage: event.stage, instruction: event.instruction }
+        : undefined,
+      nearDestination: event?.type === 'nearDestination',
+    });
+    if (event?.type === 'reroute') {
+      triggerRerouteHaptic();
+      announceForScreenReader('Off route detected. Recalculating walking route.');
+      dispatchNavigationAction({
+        type: 'REROUTE',
+        origin: { lat: fix.lat, lon: fix.lon },
+      });
+    }
+  },
+  announceInitialDirection: (direction) => {
+    const language = get().activeLanguageCode;
+    const directionLabels: Record<RelativeDirection, string> = language === 'hi'
+      ? {
+        ahead: 'सीधे सामने',
+        slightRight: 'थोड़ा दाईं ओर',
+        right: 'दाईं ओर',
+        behind: 'पीछे',
+        left: 'बाईं ओर',
+        slightLeft: 'थोड़ा बाईं ओर',
+      }
+      : {
+        ahead: 'straight ahead',
+        slightRight: 'slightly to your right',
+        right: 'to your right',
+        behind: 'behind you',
+        left: 'to your left',
+        slightLeft: 'slightly to your left',
+      };
+    dispatchNavigationAction(direction
+      ? { type: 'GUIDANCE_PROMPT', key: 'initialDirection', values: { direction: directionLabels[direction] } }
+      : { type: 'GUIDANCE_PROMPT', key: 'initialDirectionUnreliable' });
+  },
+  announceNavigationGpsWeak: () => {
+    dispatchNavigationAction({ type: 'GUIDANCE_PROMPT', key: 'gpsWeak' });
+  },
+  syncNavigationLanguage: () => {
+    const navigation = get().navigationState;
+    if (navigation.status !== 'NAVIGATING') return;
+    const language: 'en' | 'hi' = get().activeLanguageCode === 'hi' ? 'hi' : 'en';
+    if (navigation.routeLanguage !== language) {
+      const fixAge = lastNavigationFix ? Date.now() - lastNavigationFix.timestamp : Number.POSITIVE_INFINITY;
+      const recentFix = lastNavigationFix &&
+        fixAge >= -5000 && fixAge <= 10000 &&
+        lastNavigationFix.accuracy >= 0 && lastNavigationFix.accuracy <= 20
+        ? { lat: lastNavigationFix.lat, lon: lastNavigationFix.lon }
+        : undefined;
+      dispatchNavigationAction({ type: 'REROUTE', origin: recentFix });
+    }
+  },
+  listenOnceAfterSpeech: false,
+  consumeListenOnceAfterSpeech: () => {
+    const listenOnce = get().listenOnceAfterSpeech;
+    if (listenOnce) set({ listenOnceAfterSpeech: false });
+    return listenOnce;
   },
 
   activeReadText: 'PHARMACY PRESCRIPTION - DR. SMITH. TAKE 1 TABLET DAILY WITH WATER AFTER MEAL.',
@@ -1023,19 +1828,87 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
   },
 
   medicines: INITIAL_MEDICINES,
-  detectedMedicine: INITIAL_MEDICINES[0],
+  detectedMedicine: null,
+  medicineVoiceRemindersEnabled: true,
+  toggleMedicineVoiceReminders: () => {
+    const next = !get().medicineVoiceRemindersEnabled;
+    set({ medicineVoiceRemindersEnabled: next });
+    const msg = next
+      ? 'Medicine voice reminders enabled.'
+      : 'Medicine voice reminders disabled.';
+    announceForScreenReader(msg);
+    void get().speak(msg);
+  },
+  activeMedicineReminder: null,
+  setActiveMedicineReminder: (slot) => set({ activeMedicineReminder: slot }),
+  isLoadingMedicines: false,
+  medicinesError: null,
+  refreshMedicinesFromBackend: async () => {
+    set({ isLoadingMedicines: true, medicinesError: null });
+    try {
+      const baseUrl = await discoverBackendUrl();
+      const res = await fetch(`${baseUrl}/api/medicines?phone=${encodeURIComponent(get().userPhone)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const payload = await res.json();
+      if (payload?.success && Array.isArray(payload.medicines)) {
+        set({ medicines: payload.medicines, isLoadingMedicines: false, medicinesError: null });
+        offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+        return;
+      }
+      throw new Error(payload?.error || 'Could not load medicines');
+    } catch (err) {
+      set({
+        isLoadingMedicines: false,
+        medicinesError: err instanceof Error ? err.message : 'Unable to reach server; showing saved offline schedule.',
+      });
+    }
+  },
   addMedicine: (name, details = {}) => {
+    const cleanName = name.trim();
+    if (!cleanName) return;
+    const todayKey = getLocalDateKey();
+    const frequency = details.frequency || 'once_daily';
+    const rawTimes = Array.isArray(details.reminderTimes) && details.reminderTimes.length > 0
+      ? details.reminderTimes
+      : [normalizeTimeString(details.nextScheduledTime) || '08:00'];
+    const reminderTimes = Array.from(
+      new Set(rawTimes.map((t) => normalizeTimeString(t)).filter((t): t is string => Boolean(t))),
+    ).sort();
+    const startDate = details.startDate && /^\d{4}-\d{2}-\d{2}$/.test(details.startDate)
+      ? details.startDate
+      : todayKey;
+    const isOngoing = details.isOngoing ?? (!details.durationDays && !details.endDate);
+    const durationDays = isOngoing ? null : (details.durationDays ?? null);
+    const endDate = isOngoing
+      ? null
+      : (details.endDate || computeEndDateFromDuration(startDate, durationDays, false));
+
     const newMed: MedicineInfo = {
       id: `med-${Date.now()}`,
-      name,
-      dosage: details.dosage || '1 Pill',
-      instructions: details.instructions || 'Take daily as prescribed',
-      remainingPills: typeof details.remainingPills === 'number' ? details.remainingPills : 20,
-      nextScheduledTime: details.nextScheduledTime || '8:00 AM Today',
+      name: cleanName,
+      dosage: details.dosage || '1 Tablet',
+      frequency,
+      reminderTimes: frequency === 'as_needed' ? [] : (reminderTimes.length > 0 ? reminderTimes : ['08:00']),
+      durationDays,
+      isOngoing,
+      startDate,
+      endDate,
+      instructions: details.instructions || 'After food',
+      notes: details.notes ?? null,
+      voiceRemindersEnabled: details.voiceRemindersEnabled ?? true,
+      isActive: details.isActive ?? true,
+      remainingPills: typeof details.remainingPills === 'number'
+        ? details.remainingPills
+        : (durationDays ? durationDays * Math.max(1, reminderTimes.length) : 20),
+      nextScheduledTime: reminderTimes[0] || details.nextScheduledTime || '08:00',
       prescribedFor: details.prescribedFor || 'General Health',
+      sourceType: details.sourceType || 'manual',
+      aiMetadata: details.aiMetadata ?? null,
+      logs: [],
     };
     set((state) => ({
       medicines: [newMed, ...(state.medicines || [])],
+      medicinesError: null,
     }));
     offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
     offlineSyncService.sendOrQueue('POST', '/api/medicines', {
@@ -1045,34 +1918,145 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
       if (res.synced && res.data?.medicine?.id) {
         set((state) => ({
           medicines: state.medicines.map((m) =>
-            m.id === newMed.id ? { ...m, id: res.data.medicine.id } : m
+            m.id === newMed.id ? { ...res.data.medicine, logs: res.data.medicine.logs || m.logs || [] } : m
           ),
         }));
         offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
       }
     }).catch(() => {});
   },
-  confirmMedicineTaken: (medicineId) => {
+  updateMedicine: (medicineId, updates) => {
+    const existing = get().medicines.find((m) => m.id === medicineId);
+    if (!existing) return;
+    const isOngoing = updates.isOngoing ?? existing.isOngoing ?? true;
+    const startDate = updates.startDate ?? existing.startDate ?? getLocalDateKey();
+    const durationDays = isOngoing ? null : (updates.durationDays !== undefined ? updates.durationDays : existing.durationDays ?? null);
+    const endDate = isOngoing
+      ? null
+      : (updates.endDate !== undefined
+        ? updates.endDate
+        : computeEndDateFromDuration(startDate, durationDays ?? null, false));
+
+    const merged: MedicineInfo = {
+      ...existing,
+      ...updates,
+      startDate,
+      isOngoing,
+      durationDays,
+      endDate,
+      nextScheduledTime: (updates.reminderTimes && updates.reminderTimes[0]) || existing.nextScheduledTime,
+    };
+
     set((state) => ({
-      medicines: state.medicines.map((m) =>
-        m.id === medicineId ? { ...m, remainingPills: Math.max(0, m.remainingPills - 1) } : m
-      ),
+      medicines: state.medicines.map((m) => (m.id === medicineId ? merged : m)),
+      medicinesError: null,
     }));
     offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
-    offlineSyncService.sendOrQueue('POST', `/api/medicines/${encodeURIComponent(medicineId)}/confirm`, {
-      status: 'TAKEN',
+    offlineSyncService.sendOrQueue('PUT', `/api/medicines/${encodeURIComponent(medicineId)}`, {
+      phone: get().userPhone,
+      ...merged,
+    }).then((res) => {
+      if (res.synced && res.data?.medicine) {
+        set((state) => ({
+          medicines: state.medicines.map((m) =>
+            m.id === medicineId ? { ...res.data.medicine, logs: res.data.medicine.logs || m.logs || [] } : m
+          ),
+        }));
+        offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+      }
     }).catch(() => {});
-    speakAnnouncement('Dose confirmed and logged into your schedule.');
+  },
+  recordMedicineDose: (medicineId, status, options = {}) => {
+    const targetDate = options.scheduledDate || getLocalDateKey();
+    const targetTime = normalizeTimeString(options.scheduledTime) || getLocalTimeKey();
+    const snoozeMinutes = options.snoozeMinutes ?? 15;
+    const snoozedUntil = status === 'SNOOZED'
+      ? new Date(Date.now() + snoozeMinutes * 60000).toISOString()
+      : null;
+
+    let targetMedName = '';
+    set((state) => ({
+      activeMedicineReminder:
+        state.activeMedicineReminder?.medicationId === medicineId &&
+        state.activeMedicineReminder?.scheduledDate === targetDate &&
+        state.activeMedicineReminder?.scheduledTime === targetTime
+          ? null
+          : state.activeMedicineReminder,
+      medicines: state.medicines.map((m) => {
+        if (m.id !== medicineId) return m;
+        targetMedName = m.name;
+        const logs: MedicationLogEntry[] = Array.isArray(m.logs) ? [...m.logs] : [];
+        const existingIdx = logs.findIndex(
+          (l) => l.scheduledDate === targetDate && normalizeTimeString(l.scheduledTime) === targetTime,
+        );
+        const alreadyTaken = existingIdx >= 0 && logs[existingIdx].status === 'TAKEN';
+        const nextEntry: MedicationLogEntry = {
+          id: existingIdx >= 0 ? logs[existingIdx].id : `log-${Date.now()}`,
+          medicationId: medicineId,
+          status,
+          scheduledDate: targetDate,
+          scheduledTime: targetTime,
+          snoozedUntil,
+          note: options.note || null,
+          takenAt: new Date().toISOString(),
+        };
+        if (existingIdx >= 0) logs[existingIdx] = nextEntry;
+        else logs.unshift(nextEntry);
+
+        const nextPills = status === 'TAKEN' && !alreadyTaken
+          ? Math.max(0, (m.remainingPills ?? 0) - 1)
+          : (m.remainingPills ?? 0);
+        return { ...m, remainingPills: nextPills, logs };
+      }),
+    }));
+
+    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+    offlineSyncService.sendOrQueue('POST', `/api/medicines/${encodeURIComponent(medicineId)}/dose`, {
+      status,
+      scheduledDate: targetDate,
+      scheduledTime: targetTime,
+      snoozeMinutes,
+      note: options.note,
+    }).catch(() => {});
+
+    if (status === 'TAKEN') {
+      triggerSuccessHaptic();
+      const msg = targetMedName
+        ? `Marked ${targetMedName} as taken.`
+        : 'Dose confirmed and logged into your schedule.';
+      announceForScreenReader(msg);
+      if (!get().isVoiceMuted) void speakAnnouncement(msg);
+    } else if (status === 'SKIPPED') {
+      triggerWarningHaptic();
+      const msg = targetMedName ? `Marked ${targetMedName} dose as skipped.` : 'Dose marked as skipped.';
+      announceForScreenReader(msg);
+      if (!get().isVoiceMuted) void speakAnnouncement(msg);
+    } else if (status === 'SNOOZED') {
+      triggerActionHaptic();
+      const msg = targetMedName
+        ? `Reminder snoozed for ${snoozeMinutes} minutes for ${targetMedName}.`
+        : `Reminder snoozed for ${snoozeMinutes} minutes.`;
+      announceForScreenReader(msg);
+      if (!get().isVoiceMuted) void speakAnnouncement(msg);
+    }
+  },
+  confirmMedicineTaken: (medicineId) => {
+    get().recordMedicineDose(medicineId, 'TAKEN');
   },
   deleteMedicine: (medicineId) => {
     const medToDelete = get().medicines.find((m) => m.id === medicineId);
     set((state) => ({
       medicines: state.medicines.filter((m) => m.id !== medicineId),
+      activeMedicineReminder:
+        state.activeMedicineReminder?.medicationId === medicineId ? null : state.activeMedicineReminder,
     }));
     offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
     offlineSyncService.sendOrQueue('DELETE', `/api/medicines/${encodeURIComponent(medicineId)}`).catch(() => {});
     if (medToDelete) {
-      speakAnnouncement(`Deleted ${medToDelete.name} from your medications list.`);
+      triggerWarningHaptic();
+      const msg = `Deleted ${medToDelete.name} from your medications list.`;
+      announceForScreenReader(msg);
+      if (!get().isVoiceMuted) speakAnnouncement(msg);
     }
   },
 
@@ -1095,18 +2079,31 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
     // 1. Instant local cache load (0ms offline startup)
     const cached = await offlineSyncService.loadLocalSnapshot();
     if (cached) {
-      set((state) => ({
-        userName: cached.userName || state.userName,
-        userPhone: cached.userPhone || state.userPhone,
-        activeLanguageCode: cached.activeLanguageCode || state.activeLanguageCode,
-        themeMode: cached.themeMode || state.themeMode,
-        fontScale: cached.fontScale || state.fontScale,
-        speechRate: typeof cached.speechRate === 'number' ? cached.speechRate : state.speechRate,
-        medicalProfile: cached.medicalProfile || state.medicalProfile,
-        emergencyContacts: cached.emergencyContacts?.length ? cached.emergencyContacts : state.emergencyContacts,
-        medicines: cached.medicines?.length ? cached.medicines : state.medicines,
-        ocrHistory: Array.isArray(cached.ocrHistory) ? cached.ocrHistory : state.ocrHistory,
-      }));
+      set((state) => {
+        const nextLangCode = cached.activeLanguageCode || state.activeLanguageCode;
+        const nextUserLang = cached.userLanguage || LANGUAGE_DISPLAY_NAMES[nextLangCode] || state.userLanguage;
+        const restoredRole =
+          cached.userRole === 'family_member' && cached.familyUser
+            ? 'family_member'
+            : 'navidoor_user';
+        return {
+          userName: cached.userName || state.userName,
+          userPhone: cached.userPhone || state.userPhone,
+          activeLanguageCode: nextLangCode,
+          userLanguage: nextUserLang,
+          userRole: restoredRole,
+          familyUser: cached.familyUser ?? state.familyUser,
+          familyConnectedUserPhone: cached.familyConnectedUserPhone ?? state.familyConnectedUserPhone,
+          familyConnectionStatus: cached.familyConnectionStatus ?? state.familyConnectionStatus,
+          themeMode: cached.themeMode || state.themeMode,
+          fontScale: cached.fontScale || state.fontScale,
+          speechRate: typeof cached.speechRate === 'number' ? cached.speechRate : state.speechRate,
+          medicalProfile: cached.medicalProfile || state.medicalProfile,
+          emergencyContacts: cached.emergencyContacts?.length ? cached.emergencyContacts : state.emergencyContacts,
+          medicines: cached.medicines?.length ? cached.medicines : state.medicines,
+          ocrHistory: Array.isArray(cached.ocrHistory) ? cached.ocrHistory : state.ocrHistory,
+        };
+      });
     }
 
     // 2. Background sync queue flush + Neon bootstrap pull
@@ -1116,12 +2113,15 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
       const phone = get().userPhone;
       const bootstrap = await offlineSyncService.fetchBootstrap(phone);
       if (bootstrap && bootstrap.success && bootstrap.user) {
-        set((state) => ({
-          userName: bootstrap.user.name || state.userName,
-          activeLanguageCode: bootstrap.user.languageCode || state.activeLanguageCode,
-          themeMode: bootstrap.user.themeMode || state.themeMode,
-          fontScale: bootstrap.user.fontScale || state.fontScale,
-          speechRate: typeof bootstrap.user.speechRate === 'number' ? bootstrap.user.speechRate : state.speechRate,
+        set((state) => {
+          const nextLangCode = bootstrap.user.languageCode || state.activeLanguageCode;
+          return {
+            userName: bootstrap.user.name || state.userName,
+            activeLanguageCode: nextLangCode,
+            userLanguage: LANGUAGE_DISPLAY_NAMES[nextLangCode] || state.userLanguage,
+            themeMode: bootstrap.user.themeMode || state.themeMode,
+            fontScale: bootstrap.user.fontScale || state.fontScale,
+            speechRate: typeof bootstrap.user.speechRate === 'number' ? bootstrap.user.speechRate : state.speechRate,
           medicalProfile: bootstrap.medicalProfile
             ? {
                 bloodGroup: bootstrap.medicalProfile.bloodGroup || state.medicalProfile.bloodGroup,
@@ -1135,7 +2135,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
           medicines: bootstrap.medications?.length ? bootstrap.medications : state.medicines,
           ocrHistory: Array.isArray(bootstrap.ocrScans) && bootstrap.ocrScans.length ? bootstrap.ocrScans : state.ocrHistory,
           lastSyncedAt: Date.now(),
-        }));
+        };
+      });
         await offlineSyncService.saveLocalSnapshot(snapshotFromState(get()));
       }
     } catch (err) {
@@ -1232,18 +2233,31 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => ({
   setDesignSystemOpen: (open) => set({ isDesignSystemOpen: open }),
 
   // Family Mode implementation
-  userRole: 'undecided',
-  setUserRole: (role) => set({ userRole: role }),
+  userRole: 'navidoor_user',
+  setUserRole: (role) => {
+    set({ userRole: role });
+    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+  },
   familyUser: null,
-  setFamilyUser: (user) => set({ familyUser: user }),
+  setFamilyUser: (user) => {
+    set({ familyUser: user });
+    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+  },
   familyConnectedUserPhone: null,
-  setFamilyConnectedUserPhone: (phone) => set({ familyConnectedUserPhone: phone }),
+  setFamilyConnectedUserPhone: (phone) => {
+    set({ familyConnectedUserPhone: phone });
+    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+  },
   familyConnectionStatus: 'idle',
-  setFamilyConnectionStatus: (status) => set({ familyConnectionStatus: status }),
+  setFamilyConnectionStatus: (status) => {
+    set({ familyConnectionStatus: status });
+    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+  },
   familyConnectedUserData: null,
   setFamilyConnectedUserData: (data) => set({ familyConnectedUserData: data }),
   familyRequests: [],
   setFamilyRequests: (requests) => set({ familyRequests: requests }),
   activeSosAlert: null,
   setActiveSosAlert: (alert) => set({ activeSosAlert: alert }),
-}));
+  });
+});
