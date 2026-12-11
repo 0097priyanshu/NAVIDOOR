@@ -1,7 +1,8 @@
 import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Dimensions, Platform } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
-import { Sparkles, Volume2, VolumeX, Eye, BookOpen, Camera, FileText } from 'lucide-react-native';
+import { Sparkles, Volume2, VolumeX, Eye, BookOpen, Camera, FileText, Pill, Bus, MapPin, Compass } from 'lucide-react-native';
+import { COLORS } from '../../theme/designSystem';
 import * as Haptics from 'expo-haptics';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
@@ -23,6 +24,7 @@ export const AIVisionOverlay: React.FC = () => {
     lastAnnouncement, 
     speak, 
     activeMode,
+    setActiveMode,
     isFirstTimeUser,
     isProfileModalOpen,
     isSosModalOpen,
@@ -51,6 +53,9 @@ export const AIVisionOverlay: React.FC = () => {
   if (!isVisionMode || isProfileOrModalActive) return null;
 
   const isReadMode = activeMode === 'read';
+  const isMedicineMode = activeMode === 'medicine';
+  const isTransportMode = activeMode === 'transport';
+  const isVisionSectionTab = activeMode === 'assist' || activeMode === 'read' || activeMode === 'medicine';
 
   const handleSpeechReplay = () => {
     try {
@@ -154,8 +159,34 @@ export const AIVisionOverlay: React.FC = () => {
         </View>
       )}
 
-      {/* 2. ACCESSIBLE VOICE & OCR HUD CARDS */}
-      <View style={styles.voiceHudContainer} pointerEvents="box-none">
+      {/* 2. ACCESSIBLE VOICE & OCR HUD CARDS (Navigate mode uses its own turn-by-turn HUD) */}
+      {activeMode !== 'navigate' && (
+        <View style={styles.voiceHudContainer} pointerEvents="box-none">
+        {isVisionSectionTab && (
+          <View style={styles.subModeStrip}>
+            {[
+              { id: 'assist' as const, label: 'Indoor Guide' },
+              { id: 'read' as const, label: 'Read Text' },
+              { id: 'medicine' as const, label: 'Medicine' },
+            ].map((sub) => {
+              const active = activeMode === sub.id;
+              return (
+                <TouchableOpacity
+                  key={sub.id}
+                  style={[styles.subModePill, active && styles.subModePillActive]}
+                  onPress={() => setActiveMode(sub.id)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${sub.label} mode`}
+                >
+                  <Text style={[styles.subModePillText, active && styles.subModePillTextActive]}>
+                    {sub.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
+
         {isReadMode ? (
           // DEDICATED OCR READING ASSISTANT HUD CARD
           <View style={styles.ocrHudCard}>
@@ -223,26 +254,95 @@ export const AIVisionOverlay: React.FC = () => {
             </View>
           </View>
         ) : (
-          // STANDARD YOLO VISION VOICE HUD CARD
-          <TouchableOpacity 
-            style={styles.voiceHudCard}
-            onPress={handleSpeechReplay}
-            accessibilityLabel={`AI Voice Guidance: ${lastAnnouncement}`}
-            accessibilityHint="Tap to replay spatial voice description out loud"
-            accessibilityRole="button"
-          >
-            <View style={styles.voiceIconBadge}>
-              <Sparkles size={18} color="#0284C7" />
-            </View>
-            <Text style={styles.voiceHudText} numberOfLines={2}>
-              {lastAnnouncement || 'AI Vision active. Scanning surroundings...'}
-            </Text>
-            <View style={styles.replayBadge}>
-              <Volume2 size={16} color="#FFFFFF" />
-            </View>
-          </TouchableOpacity>
+          // STANDARD YOLO / MEDICINE / BUS ASSISTANCE VOICE HUD CARD
+          <View style={styles.contextualHudStack}>
+            <TouchableOpacity 
+              style={styles.voiceHudCard}
+              onPress={handleSpeechReplay}
+              accessibilityLabel={`AI Voice Guidance: ${lastAnnouncement}`}
+              accessibilityHint="Tap to replay spatial voice description out loud"
+              accessibilityRole="button"
+            >
+              <View style={styles.voiceIconBadge}>
+                {isMedicineMode ? (
+                  <Pill size={18} color="#153E35" />
+                ) : isTransportMode ? (
+                  <Bus size={18} color="#153E35" />
+                ) : (
+                  <Sparkles size={18} color="#0284C7" />
+                )}
+              </View>
+              <Text style={styles.voiceHudText} numberOfLines={2}>
+                {lastAnnouncement ||
+                  (isMedicineMode
+                    ? 'Medicine assistant ready. Scan a label or open your prescription schedule.'
+                    : isTransportMode
+                      ? 'Public transport assistant ready. Scan a bus board or check nearby stops.'
+                      : 'AI Vision active. Scanning surroundings...')}
+              </Text>
+              <View style={styles.replayBadge}>
+                <Volume2 size={16} color="#FFFFFF" />
+              </View>
+            </TouchableOpacity>
+
+            {isMedicineMode && (
+              <View style={styles.contextActionsRow}>
+                <TouchableOpacity
+                  style={styles.contextPrimaryBtn}
+                  onPress={() => runOcrScan('glance', 'medicine_label')}
+                  accessibilityLabel="Scan medicine label"
+                  accessibilityRole="button"
+                >
+                  <Camera size={16} color="#FFFFFF" />
+                  <Text style={styles.contextPrimaryText}>Scan Label</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.contextSecondaryBtn}
+                  onPress={() => setActiveMode('medical')}
+                  accessibilityLabel="Open prescription schedule and medical ID"
+                  accessibilityRole="button"
+                >
+                  <Pill size={16} color={COLORS.forestGreen} />
+                  <Text style={styles.contextSecondaryText}>Prescriptions</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {isTransportMode && (
+              <View style={styles.contextActionsRow}>
+                <TouchableOpacity
+                  style={styles.contextPrimaryBtn}
+                  onPress={() => runOcrScan('glance', 'bus_board')}
+                  accessibilityLabel="Scan bus board or route number"
+                  accessibilityRole="button"
+                >
+                  <Bus size={16} color="#FFFFFF" />
+                  <Text style={styles.contextPrimaryText}>Scan Bus</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.contextSecondaryBtn}
+                  onPress={() => setActiveMode('location')}
+                  accessibilityLabel="Open nearby bus stops and GPS"
+                  accessibilityRole="button"
+                >
+                  <MapPin size={16} color={COLORS.forestGreen} />
+                  <Text style={styles.contextSecondaryText}>Nearby Stops</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.contextSecondaryBtn}
+                  onPress={() => setActiveMode('navigate')}
+                  accessibilityLabel="Open outdoor map navigation"
+                  accessibilityRole="button"
+                >
+                  <Compass size={16} color={COLORS.forestGreen} />
+                  <Text style={styles.contextSecondaryText}>Map</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
         )}
-      </View>
+        </View>
+      )}
     </>
   );
 };
@@ -250,11 +350,83 @@ export const AIVisionOverlay: React.FC = () => {
 const styles = StyleSheet.create({
   voiceHudContainer: {
     position: 'absolute',
-    top: 130,
+    top: Platform.OS === 'ios' ? 168 : (Platform.OS === 'android' ? 148 : 128),
     left: 16,
     right: 16,
     zIndex: 20,
     alignItems: 'center',
+    gap: 8,
+  },
+  subModeStrip: {
+    width: '100%',
+    flexDirection: 'row',
+    gap: 6,
+    backgroundColor: 'rgba(250, 248, 242, 0.94)',
+    padding: 4,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.sageBorder,
+  },
+  subModePill: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 7,
+    borderRadius: 12,
+  },
+  subModePillActive: {
+    backgroundColor: COLORS.forestGreen,
+  },
+  subModePillText: {
+    color: COLORS.forestGreenDark,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  subModePillTextActive: {
+    color: '#FFFFFF',
+  },
+  contextualHudStack: {
+    width: '100%',
+    gap: 8,
+  },
+  contextActionsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    width: '100%',
+  },
+  contextPrimaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: COLORS.forestGreen,
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+  },
+  contextPrimaryText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '900',
+  },
+  contextSecondaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(250, 248, 242, 0.96)',
+    borderWidth: 1.2,
+    borderColor: COLORS.sageBorder,
+    paddingVertical: 11,
+    paddingHorizontal: 10,
+    borderRadius: 14,
+  },
+  contextSecondaryText: {
+    color: COLORS.forestGreenDark,
+    fontSize: 12.5,
+    fontWeight: '800',
   },
   voiceHudCard: {
     width: '100%',

@@ -26,7 +26,7 @@ export const RoleSelectionScreen: React.FC = () => {
 
   return (
     <View style={styles.fullScreenWrapper}>
-      <StatusBar style="light" />
+      <StatusBar style="dark" />
       <SafeAreaView style={styles.root}>
         <ScrollView 
           style={styles.scroll} 
@@ -62,7 +62,7 @@ export const RoleSelectionScreen: React.FC = () => {
               accessibilityLabel="Access as NAVIDOOR User. Voice guidance and camera assist."
               accessibilityRole="button"
             >
-              <View style={[styles.iconBox, { backgroundColor: '#0284C7' }]}>
+              <View style={[styles.iconBox, { backgroundColor: '#153E35' }]}>
                 <Eye size={22} color="#FFFFFF" />
               </View>
 
@@ -71,7 +71,7 @@ export const RoleSelectionScreen: React.FC = () => {
                 <Text style={styles.cardDescription}>Voice navigation & camera vision</Text>
               </View>
 
-              <ChevronRight size={20} color="#0284C7" />
+              <ChevronRight size={20} color="#153E35" />
             </TouchableOpacity>
 
             {/* Card 2: FAMILY MEMBER */}
@@ -82,7 +82,7 @@ export const RoleSelectionScreen: React.FC = () => {
               accessibilityLabel="Access as Family Companion. Live tracking and emergency alerts."
               accessibilityRole="button"
             >
-              <View style={[styles.iconBox, { backgroundColor: '#4F46E5' }]}>
+              <View style={[styles.iconBox, { backgroundColor: '#2E6F5E' }]}>
                 <Heart size={22} color="#FFFFFF" />
               </View>
 
@@ -91,14 +91,14 @@ export const RoleSelectionScreen: React.FC = () => {
                 <Text style={styles.cardDescription}>Live tracking & emergency alerts</Text>
               </View>
 
-              <ChevronRight size={20} color="#4F46E5" />
+              <ChevronRight size={20} color="#2E6F5E" />
             </TouchableOpacity>
 
           </View>
 
           {/* Bottom Footer Note */}
           <View style={styles.footer}>
-            <ShieldCheck size={16} color="#E2E8F0" />
+            <ShieldCheck size={16} color="#2E6F5E" />
             <Text style={styles.footerText}>Secure Encrypted Link</Text>
           </View>
         </ScrollView>
@@ -116,16 +116,16 @@ const styles = StyleSheet.create({
     bottom: 0,
     width: '100%',
     height: '100%',
-    backgroundColor: '#64748B',
+    backgroundColor: '#F7F5EE',
     zIndex: 9999,
   },
   root: {
     flex: 1,
-    backgroundColor: '#64748B',
+    backgroundColor: '#F7F5EE',
   },
   scroll: {
     flex: 1,
-    backgroundColor: '#64748B',
+    backgroundColor: '#F7F5EE',
   },
   container: {
     flexGrow: 1,
@@ -137,7 +137,7 @@ const styles = StyleSheet.create({
   },
   topHeaderLeft: {
     alignSelf: 'flex-start',
-    marginBottom: 10,
+    marginBottom: 14,
   },
   brandRowLeft: {
     flexDirection: 'row',
@@ -148,24 +148,24 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: '#0284C7',
+    backgroundColor: '#153E35',
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: '#000000',
+    shadowColor: '#0F2E27',
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
+    shadowOpacity: 0.18,
     shadowRadius: 4,
     elevation: 4,
   },
   brandTitleLeft: {
-    color: '#FFFFFF',
+    color: '#153E35',
     fontSize: 24,
     fontWeight: '900',
-    letterSpacing: 2,
+    letterSpacing: 1.8,
   },
   brandSubLeft: {
-    color: '#E2E8F0',
-    fontSize: 9.5,
+    color: '#52655D',
+    fontSize: 10,
     fontWeight: '800',
     marginTop: 2,
     letterSpacing: 1.1,
@@ -175,18 +175,18 @@ const styles = StyleSheet.create({
     width: '100%',
     alignItems: 'center',
     marginTop: 6,
-    marginBottom: 16,
+    marginBottom: 18,
   },
   welcomeTitleCenter: {
-    color: '#FFFFFF',
-    fontSize: 24,
+    color: '#112A24',
+    fontSize: 26,
     fontWeight: '900',
-    marginBottom: 2,
+    marginBottom: 4,
     textAlign: 'center',
   },
   welcomeSubtitleCenter: {
-    color: '#F1F5F9',
-    fontSize: 12.5,
+    color: '#52655D',
+    fontSize: 13.5,
     fontWeight: '600',
     textAlign: 'center',
   },
@@ -197,28 +197,28 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   card: {
-    backgroundColor: '#F8FAFC',
-    borderRadius: 16,
-    padding: 14,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: 16,
     flexDirection: 'row',
     alignItems: 'center',
-    borderWidth: 2,
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.1,
-    shadowRadius: 6,
+    borderWidth: 1.5,
+    shadowColor: '#0F2E27',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
     elevation: 4,
   },
   userCard: {
-    borderColor: '#0284C7',
+    borderColor: '#153E35',
   },
   familyCard: {
-    borderColor: '#4F46E5',
+    borderColor: '#C7D6C4',
   },
   iconBox: {
-    width: 42,
-    height: 42,
-    borderRadius: 10,
+    width: 44,
+    height: 44,
+    borderRadius: 12,
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: 12,
@@ -227,15 +227,15 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   roleTitle: {
-    color: '#0F172A',
+    color: '#112A24',
     fontSize: 15,
     fontWeight: '900',
-    letterSpacing: 0.5,
+    letterSpacing: 0.4,
     marginBottom: 2,
   },
   cardDescription: {
-    color: '#475569',
-    fontSize: 11.5,
+    color: '#52655D',
+    fontSize: 12,
     fontWeight: '600',
   },
   footer: {
@@ -246,8 +246,8 @@ const styles = StyleSheet.create({
     marginTop: 12,
   },
   footerText: {
-    color: '#E2E8F0',
-    fontSize: 11,
+    color: '#52655D',
+    fontSize: 11.5,
     fontWeight: '700',
   },
 });

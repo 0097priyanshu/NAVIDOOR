@@ -5,6 +5,7 @@ import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { AIVisionOverlay } from './AIVisionOverlay';
 import { CameraControlsOverlay } from './CameraControlsOverlay';
 import { CapturedPhotoPreviewModal } from './CapturedPhotoPreviewModal';
+import { NavigationMap } from '../navigation/NavigationMap';
 import { Camera as CameraIcon, ShieldAlert, VideoOff } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import { continuousVisionManager } from '../../services/continuousVisionManager';
@@ -35,9 +36,9 @@ export const CameraViewCanvas: React.FC = () => {
   // Hook for Native Camera permissions from expo-camera
   const [permission, requestPermission] = useCameraPermissions();
 
-  const isVisionMode = ['assist', 'navigate', 'read', 'medicine', 'transport'].includes(activeMode);
+  const isCameraVisionMode = ['assist', 'read', 'transport'].includes(activeMode);
 
-  // Camera & YOLO perception should NOT run during profile setup, modals, role selection, or non-vision modes
+  // Camera & YOLO perception should NOT run during profile setup, modals, role selection, map navigation, or non-vision modes
   const isProfileOrModalActive = 
     isFirstTimeUser || 
     isProfileModalOpen || 
@@ -47,7 +48,8 @@ export const CameraViewCanvas: React.FC = () => {
     Boolean(isCapturedPhotoModalOpen) ||
     userRole !== 'navidoor_user';
 
-  const isCameraNeeded = isVisionMode && !isProfileOrModalActive;
+  const isMapMode = activeMode === 'navigate' && !isProfileOrModalActive;
+  const isCameraNeeded = isCameraVisionMode && !isProfileOrModalActive;
   const isYoloNeeded = isCameraNeeded && isDetectionActive;
 
   // Web Camera Stream setup - only open hardware stream when camera is actively needed
@@ -125,7 +127,7 @@ export const CameraViewCanvas: React.FC = () => {
   // Continuous Detection Lifecycle: Start/Stop automatic detection based on mode, toggle, & modal/setup state
   useEffect(() => {
     if (isYoloNeeded) {
-      continuousVisionManager.start({ targetIntervalMs: 280, minIntervalMs: 220 });
+      continuousVisionManager.start({ targetIntervalMs: 500, minIntervalMs: 450 });
     } else {
       continuousVisionManager.stop();
     }
@@ -243,6 +245,9 @@ export const CameraViewCanvas: React.FC = () => {
     PanResponder.create({
       onStartShouldSetPanResponder: () => false,
       onMoveShouldSetPanResponder: (_, gestureState) => {
+        if (useNavidoorStore.getState().activeMode === 'navigate') {
+          return false;
+        }
         return Math.abs(gestureState.dx) > 20 && Math.abs(gestureState.dx) > Math.abs(gestureState.dy);
       },
       onPanResponderRelease: (_, gestureState) => {
@@ -314,6 +319,9 @@ export const CameraViewCanvas: React.FC = () => {
         /* Standby slate canvas during profile setup, modal dialogs, or utility panels */
         <View style={styles.solidUtilityCanvas} />
       )}
+
+      {/* Full-screen Map Navigation (independent of hardware camera permission) */}
+      {isMapMode && <NavigationMap />}
 
       {/* Floating Quick Action Controls Overlay - only when camera is needed */}
       {isCameraNeeded && <CameraControlsOverlay />}

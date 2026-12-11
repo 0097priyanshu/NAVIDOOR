@@ -1,32 +1,55 @@
-import React, { useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import React from 'react';
+import { Platform, StyleSheet, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { useContinuousVoiceLoop } from '../../hooks/useContinuousVoiceLoop';
+import { useNavigationTracking } from '../../hooks/useNavigationTracking';
 import { UnifiedMicButton } from './UnifiedMicButton';
+import { FOOTER_NAV_BASE_HEIGHT } from '../navigation/RotatingAIModeWheel';
 
-/** Top-level mic hit target, rendered above camera, panels, and navigation UI. */
+/** Top-level mic hit target, rendered cleanly above the 4-tab footer navigation bar. */
 export const VoiceMicOverlay: React.FC = () => {
-  const [enabled, setEnabled] = useState(false);
-  const { voiceState, isFirstTimeUser, isProfileModalOpen } = useNavidoorStore();
-  useContinuousVoiceLoop(enabled);
+  const {
+    voiceState,
+    isFirstTimeUser,
+    isProfileModalOpen,
+    activeMode,
+    navigationState,
+    showFacilitiesSheet,
+    isVoiceLoopActive,
+    toggleVoiceLoop,
+  } = useNavidoorStore();
+  const insets = useSafeAreaInsets();
 
-  if (isFirstTimeUser || isProfileModalOpen) return null;
+  useContinuousVoiceLoop(isVoiceLoopActive);
+  useNavigationTracking();
+
+  // On Home, the dedicated "Ask NAVIDOOR by voice" button inside the hero card drives the same voice loop,
+  // preventing any floating mic overlap over Home cards or the Emergency SOS bar.
+  if (isFirstTimeUser || isProfileModalOpen || activeMode === 'home') {
+    return null;
+  }
+
+  const footerTotalHeight = FOOTER_NAV_BASE_HEIGHT + Math.max(insets.bottom, Platform.OS === 'web' ? 6 : 8);
+  const isNavBottomSheetOpen =
+    activeMode === 'navigate' && (navigationState.status !== 'IDLE' || showFacilitiesSheet);
+  const bottomOffset = footerTotalHeight + (isNavBottomSheetOpen ? 176 : 12);
 
   const toggleVoice = () => {
     console.log('[VoiceMicOverlay] TALK button pressed');
-    setEnabled((current) => !current);
+    toggleVoiceLoop();
   };
 
   return (
-    <View style={styles.overlay} pointerEvents="box-none">
+    <View style={[styles.overlay, { bottom: bottomOffset }]} pointerEvents="box-none">
       <View style={styles.hitTarget} pointerEvents="auto">
         <UnifiedMicButton
           voiceState={voiceState}
           onPress={toggleVoice}
           showLabel
-          size={68}
-          labelOverride={enabled ? 'STOP' : undefined}
-          accessibilityLabel={enabled ? 'Stop voice conversation' : 'Start hands-free voice conversation'}
+          size={58}
+          labelOverride={isVoiceLoopActive ? 'STOP' : undefined}
+          accessibilityLabel={isVoiceLoopActive ? 'Stop voice conversation' : 'Start hands-free voice conversation'}
           accessibilityHint="Tap to start or stop the hands-free voice conversation"
         />
       </View>
@@ -37,19 +60,15 @@ export const VoiceMicOverlay: React.FC = () => {
 const styles = StyleSheet.create({
   overlay: {
     position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    height: 220,
+    right: 12,
     zIndex: 10000,
     elevation: 10000,
     alignItems: 'center',
-    justifyContent: 'flex-end',
-    paddingBottom: 112,
+    justifyContent: 'center',
   },
   hitTarget: {
-    minWidth: 100,
-    minHeight: 100,
+    minWidth: 72,
+    minHeight: 72,
     alignItems: 'center',
     justifyContent: 'center',
   },
