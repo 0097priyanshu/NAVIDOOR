@@ -1,8 +1,22 @@
 import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Dimensions, Platform } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
-import { Sparkles, Volume2, VolumeX, Eye, BookOpen, Camera, FileText, Pill, Bus, MapPin, Compass } from 'lucide-react-native';
-import { COLORS } from '../../theme/designSystem';
+import { COLORS, getThemeColors } from '../../theme/designSystem';
+import { getAccessibleFontMultiplier } from '../../services/ocrReaderHelper';
+import {
+  Sparkles,
+  Volume2,
+  VolumeX,
+  Eye,
+  BookOpen,
+  Camera,
+  Pill,
+  Bus,
+  MapPin,
+  Compass,
+  ChevronLeft,
+  ChevronRight,
+} from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
@@ -33,13 +47,23 @@ export const AIVisionOverlay: React.FC = () => {
     userRole,
     detectedObjects,
     ocrLines,
+    ocrSentences,
+    ocrSentenceIndex,
+    nextOcrSentence,
+    prevOcrSentence,
+    setDocumentReaderOpen,
     detectedOcrCategory,
     activeReadText,
     isReadingAloud,
     toggleReadAloud,
     runOcrScan,
-    isOcrScanning
+    isOcrScanning,
+    themeMode,
+    fontScale,
   } = useNavidoorStore();
+
+  const colors = getThemeColors(themeMode);
+  const fontMult = getAccessibleFontMultiplier(fontScale);
 
   const isVisionMode = ['assist', 'navigate', 'read', 'medicine', 'transport'].includes(activeMode);
   const isProfileOrModalActive = 
@@ -56,6 +80,7 @@ export const AIVisionOverlay: React.FC = () => {
   const isMedicineMode = activeMode === 'medicine';
   const isTransportMode = activeMode === 'transport';
   const isVisionSectionTab = activeMode === 'assist' || activeMode === 'read' || activeMode === 'medicine';
+  const showOcrBoxes = ['read', 'medicine', 'transport'].includes(activeMode);
 
   const handleSpeechReplay = () => {
     try {
@@ -87,8 +112,8 @@ export const AIVisionOverlay: React.FC = () => {
   return (
     <>
       {/* 1. VISUAL BOUNDING BOXES */}
-      {/* A. If in READ mode, display real OCR text bounding boxes */}
-      {isReadMode && ocrLines && ocrLines.length > 0 && (
+      {/* A. In READ, MEDICINE, and TRANSPORT modes, display real OCR text bounding boxes */}
+      {showOcrBoxes && ocrLines && ocrLines.length > 0 && (
         <View style={StyleSheet.absoluteFill} pointerEvents="none">
           {ocrLines.slice(0, 6).map((line, idx) => {
             const bbox = line.normalized_bbox || [0.1, 0.2 + idx * 0.1, 0.9, 0.28 + idx * 0.1];
@@ -122,10 +147,10 @@ export const AIVisionOverlay: React.FC = () => {
         </View>
       )}
 
-      {/* B. If in non-READ mode, display standard YOLO Obstacle Bounding Boxes */}
-      {!isReadMode && detectedObjects && detectedObjects.length > 0 && (
+      {/* B. If in YOLO mode, display only the single primary YOLO Obstacle Bounding Box */}
+      {!isReadMode && activeMode !== 'medicine' && detectedObjects && detectedObjects.length > 0 && (
         <View style={StyleSheet.absoluteFill} pointerEvents="none">
-          {detectedObjects.slice(0, 3).map((obj) => {
+          {detectedObjects.slice(0, 1).map((obj) => {
             const isHazard = obj.isHazard || obj.distanceMeters < 2.0;
             const borderColor = isHazard ? '#EF4444' : '#10B981';
             const bgColor = isHazard ? 'rgba(239, 68, 68, 0.18)' : 'rgba(16, 185, 129, 0.18)';
@@ -189,31 +214,92 @@ export const AIVisionOverlay: React.FC = () => {
 
         {isReadMode ? (
           // DEDICATED OCR READING ASSISTANT HUD CARD
-          <View style={styles.ocrHudCard}>
-            {/* Header row with Category Badge */}
+          <View
+            style={[
+              styles.ocrHudCard,
+              themeMode === 'highContrastAmber' && { backgroundColor: '#181100', borderColor: '#FFD700' },
+              themeMode === 'highContrastDark' && { backgroundColor: '#000000', borderColor: '#38BDF8' },
+            ]}
+          >
+            {/* Header row with Category Badge & Reader Open Button */}
             <View style={styles.ocrHeaderRow}>
               <View style={[styles.ocrCatPill, { backgroundColor: catMeta.color }]}>
                 <Text style={styles.ocrCatPillText}>
                   {catMeta.icon} {catMeta.label}
                 </Text>
               </View>
-              {isOcrScanning && (
-                <Text style={styles.ocrScanningTag}>SCANNING...</Text>
-              )}
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                {isOcrScanning && <Text style={styles.ocrScanningTag}>SCANNING...</Text>}
+                {ocrSentences.length > 0 && (
+                  <TouchableOpacity
+                    style={[styles.ocrOpenReaderPill, { borderColor: colors.accent }]}
+                    onPress={() => setDocumentReaderOpen(true)}
+                    accessibilityLabel="Open full accessible document reader"
+                    accessibilityRole="button"
+                  >
+                    <BookOpen size={12} color={themeMode === 'highContrastAmber' ? '#FFD700' : '#38BDF8'} />
+                    <Text
+                      style={[
+                        styles.ocrOpenReaderText,
+                        { color: themeMode === 'highContrastAmber' ? '#FFD700' : '#38BDF8' },
+                      ]}
+                    >
+                      READER
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
             </View>
 
             {/* Main Text Content */}
-            <TouchableOpacity 
+            <TouchableOpacity
               style={styles.ocrTextContainer}
               onPress={handleSpeechReplay}
               accessibilityLabel={`Read aloud: ${lastAnnouncement || activeReadText}`}
               accessibilityHint="Tap to listen to scanned text again"
               accessibilityRole="button"
             >
-              <Text style={styles.ocrHudText} numberOfLines={3}>
+              <Text
+                style={[
+                  styles.ocrHudText,
+                  {
+                    fontSize: Math.round(14 * fontMult),
+                    lineHeight: Math.round(20 * fontMult),
+                    color: themeMode === 'highContrastAmber' ? '#FFD700' : '#F8FAFC',
+                  },
+                ]}
+                numberOfLines={3}
+              >
                 {lastAnnouncement || activeReadText || 'Point camera at any sign, label, or document to read.'}
               </Text>
             </TouchableOpacity>
+
+            {/* Sentence Stepper when multi-sentence text is active */}
+            {ocrSentences.length > 1 && (
+              <View style={styles.ocrStepperRow}>
+                <TouchableOpacity
+                  onPress={prevOcrSentence}
+                  disabled={ocrSentenceIndex <= 0}
+                  style={[styles.ocrStepChip, ocrSentenceIndex <= 0 && { opacity: 0.4 }]}
+                  accessibilityLabel="Previous sentence"
+                  accessibilityRole="button"
+                >
+                  <ChevronLeft size={14} color="#38BDF8" />
+                  <Text style={styles.ocrStepChipText}>PREV</Text>
+                </TouchableOpacity>
+                <Text style={styles.ocrStepCounter}>{`${ocrSentenceIndex + 1} / ${ocrSentences.length}`}</Text>
+                <TouchableOpacity
+                  onPress={nextOcrSentence}
+                  disabled={ocrSentenceIndex >= ocrSentences.length - 1}
+                  style={[styles.ocrStepChip, ocrSentenceIndex >= ocrSentences.length - 1 && { opacity: 0.4 }]}
+                  accessibilityLabel="Next sentence"
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.ocrStepChipText}>NEXT</Text>
+                  <ChevronRight size={14} color="#38BDF8" />
+                </TouchableOpacity>
+              </View>
+            )}
 
             {/* Interactive Control Action Bar */}
             <View style={styles.ocrActionRow}>
@@ -221,13 +307,11 @@ export const AIVisionOverlay: React.FC = () => {
               <TouchableOpacity
                 style={[styles.ocrActionBtn, isReadingAloud ? styles.ocrActionBtnActive : styles.ocrActionBtnPrimary]}
                 onPress={toggleReadAloud}
-                accessibilityLabel={isReadingAloud ? "Pause reading aloud" : "Read scanned text out loud"}
+                accessibilityLabel={isReadingAloud ? 'Pause reading aloud' : 'Read scanned text out loud'}
                 accessibilityRole="button"
               >
                 {isReadingAloud ? <VolumeX size={16} color="#FFFFFF" /> : <Volume2 size={16} color="#FFFFFF" />}
-                <Text style={styles.ocrActionBtnText}>
-                  {isReadingAloud ? 'PAUSE' : 'LISTEN'}
-                </Text>
+                <Text style={styles.ocrActionBtnText}>{isReadingAloud ? 'PAUSE' : 'LISTEN'}</Text>
               </TouchableOpacity>
 
               {/* Quick Glance Scan Button */}
@@ -602,5 +686,44 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '900',
     letterSpacing: 0.5,
+  },
+  ocrOpenReaderPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  ocrOpenReaderText: {
+    fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 0.5,
+  },
+  ocrStepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 2,
+  },
+  ocrStepChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: 'rgba(2, 132, 199, 0.16)',
+  },
+  ocrStepChipText: {
+    color: '#38BDF8',
+    fontSize: 10,
+    fontWeight: '900',
+  },
+  ocrStepCounter: {
+    color: '#94A3B8',
+    fontSize: 11,
+    fontWeight: '800',
   },
 });

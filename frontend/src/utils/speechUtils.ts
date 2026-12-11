@@ -4,11 +4,29 @@ import { SupportedLanguageCode } from '../types';
 
 let currentUtterance: SpeechSynthesisUtterance | null = null;
 let currentAudioElement: HTMLAudioElement | null = null;
-type SpeechCompletionHandler = (event: 'done' | 'error' | 'stopped') => void;
-let speechCompletionHandler: SpeechCompletionHandler | null = null;
+export type SpeechCompletionEvent = 'done' | 'error' | 'stopped';
+type SpeechCompletionHandler = (event: SpeechCompletionEvent, speechId: number) => void;
+const speechCompletionHandlers = new Set<SpeechCompletionHandler>();
+let activeSpeechId = 0;
+export const getActiveSpeechId = () => activeSpeechId;
 
 export const setSpeechCompletionHandler = (handler: SpeechCompletionHandler | null) => {
-  speechCompletionHandler = handler;
+	speechCompletionHandlers.clear();
+	if (handler) speechCompletionHandlers.add(handler);
+};
+
+export const addSpeechCompletionListener = (handler: SpeechCompletionHandler) => {
+	speechCompletionHandlers.add(handler);
+	return () => speechCompletionHandlers.delete(handler);
+};
+
+const notifySpeechCompletion = (speechId: number, event: SpeechCompletionEvent) => {
+	if (speechId !== activeSpeechId) return;
+	activeSpeechId = 0;
+	console.log(`[VOICE] TTS ${event === 'done' ? 'onDone' : event === 'stopped' ? 'onStopped' : 'onError'}`);
+	for (const handler of speechCompletionHandlers) {
+		try { handler(event, speechId); } catch (error) { console.error('[VOICE] TTS completion listener failed:', error); }
+	}
 };
 
 /** Unlocks Web Speech API inside a user gesture handler for mobile Chrome / iOS Safari. */
@@ -45,6 +63,7 @@ export const speakAnnouncement = async (
   options: { rate?: number; pitch?: number; interrupt?: boolean; languageCode?: SupportedLanguageCode } = {}
 ) => {
   const spokenText = normalizeSpeechText(text);
+  const speechId = ++activeSpeechId;
   const { rate = 1.0, pitch = 1.0, interrupt = true, languageCode = 'en' } = options;
   const targetLang = LANG_CODE_MAP[languageCode] || 'en-US';
 
@@ -71,10 +90,18 @@ export const speakAnnouncement = async (
         }
 
       }
-      currentUtterance.onend = () => speechCompletionHandler?.('done');
-      currentUtterance.onerror = () => speechCompletionHandler?.('error');
+      currentUtterance.onend = () => notifySpeechCompletion(speechId, 'done');
+      currentUtterance.onerror = () => notifySpeechCompletion(speechId, 'error');
 
-      window.speechSynthesis.speak(currentUtterance);
+      try {
+        window.speechSynthesis.speak(currentUtterance);
+      } catch (error) {
+        notifySpeechCompletion(speechId, 'error');
+      }
+      return speechId;
+    } else {
+      notifySpeechCompletion(speechId, 'error');
+      return speechId;
     }
   } else {
     // Mobile Native (iOS & Android)
@@ -99,29 +126,46 @@ export const speakAnnouncement = async (
       const prefix = targetLang.split('-')[0].toLowerCase();
       const match = voices.find(v => v.language.toLowerCase().startsWith(prefix) || v.language.toLowerCase().includes(prefix));
 
+      if (speechId !== activeSpeechId) return speechId;
       Speech.speak(spokenText, {
         rate: effectiveRate,
         pitch,
         language: targetLang,
         voice: match ? match.identifier : undefined,
-        onDone: () => speechCompletionHandler?.('done'),
-        onError: () => speechCompletionHandler?.('error'),
-        onStopped: () => speechCompletionHandler?.('stopped'),
+        onDone: () => notifySpeechCompletion(speechId, 'done'),
+        onError: () => notifySpeechCompletion(speechId, 'error'),
+        onStopped: () => notifySpeechCompletion(speechId, 'stopped'),
       });
+      return speechId;
     } catch (e) {
-      Speech.speak(spokenText, {
-        rate: effectiveRate,
-        pitch,
-        language: targetLang,
-        onDone: () => speechCompletionHandler?.('done'),
-        onError: () => speechCompletionHandler?.('error'),
-        onStopped: () => speechCompletionHandler?.('stopped'),
-      });
+      if (speechId !== activeSpeechId) return speechId;
+      try {
+        Speech.speak(spokenText, {
+          rate: effectiveRate,
+          pitch,
+          language: targetLang,
+          onDone: () => notifySpeechCompletion(speechId, 'done'),
+          onError: () => notifySpeechCompletion(speechId, 'error'),
+          onStopped: () => notifySpeechCompletion(speechId, 'stopped'),
+        });
+        return speechId;
+      } catch (error) {
+        notifySpeechCompletion(speechId, 'error');
+        return speechId;
+      }
     }
   }
 };
 
 export const stopSpeech = () => {
+	activeSpeechId = 0;
+  if (currentAudioElement) {
+    try {
+      currentAudioElement.pause();
+      currentAudioElement.currentTime = 0;
+    } catch (e) {}
+    currentAudioElement = null;
+  }
   if (Platform.OS === 'web') {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -129,6 +173,50 @@ export const stopSpeech = () => {
   } else {
     Speech.stop();
   }
+};
+
+/**
+ * Plays synthesized IndicF5 base64 WAV audio when running on Web, falling back cleanly
+ * to device TTS if audio playback is unavailable or blocked.
+ */
+export const playBase64Audio = async (
+  audioBase64: string,
+  fallbackText?: string,
+  options: { rate?: number; interrupt?: boolean; languageCode?: SupportedLanguageCode } = {}
+): Promise<boolean> => {
+  if (!audioBase64) {
+    if (fallbackText) {
+      await speakAnnouncement(fallbackText, options);
+    }
+    return false;
+  }
+
+  if (options.interrupt !== false) {
+    stopSpeech();
+  }
+
+  if (Platform.OS === 'web' && typeof Audio !== 'undefined') {
+    try {
+      const dataUri = audioBase64.startsWith('data:')
+        ? audioBase64
+        : `data:audio/wav;base64,${audioBase64}`;
+      const audio = new Audio(dataUri);
+      currentAudioElement = audio;
+      await audio.play();
+      audio.onended = () => {
+        if (currentAudioElement === audio) currentAudioElement = null;
+      };
+      return true;
+    } catch (err) {
+      console.warn('[VOICE] Neural audio playback failed, falling back to Web Speech:', err);
+      currentAudioElement = null;
+    }
+  }
+
+  if (fallbackText) {
+    await speakAnnouncement(fallbackText, options);
+  }
+  return false;
 };
 
 // Plays synthetic web audio spatial chimes for distance & hazard alerts

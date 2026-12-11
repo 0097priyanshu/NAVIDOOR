@@ -14,12 +14,14 @@ import {
   SupportedLanguageCode,
   OCRCategory,
   OCRLine,
+  OCRResult,
   MedicalProfileInfo,
   OcrHistoryEntry
 } from '../types';
 import { ocrVisionService } from '../services/ocrVisionService';
+import { splitIntoReadableChunks } from '../services/ocrReaderHelper';
 import { offlineSyncService } from '../services/offlineSyncService';
-import { speakAnnouncement, stopSpeech, playObstacleBeep, unlockWebSpeech } from '../utils/speechUtils';
+import { speakAnnouncement, stopSpeech, playObstacleBeep, unlockWebSpeech, playBase64Audio } from '../utils/speechUtils';
 import { getTranslation } from '../utils/translations';
 import { parseEmergencyCommand, voiceCommandProcessor } from '../services/voiceCommandProcessor';
 import { voiceSearchService } from '../services/voiceSearchService';
@@ -61,6 +63,8 @@ interface NavidoorState {
   // Voice System First
   voiceState: VoiceState;
   setVoiceState: (state: VoiceState) => void;
+  continuousVoiceEnabled: boolean;
+  setContinuousVoiceEnabled: (enabled: boolean) => void;
   lastAnnouncement: string;
   speak: (text: string, interrupt?: boolean) => Promise<void> | void;
   stopVoice: () => void;
@@ -160,6 +164,8 @@ interface NavidoorState {
   setCameraRef: (ref: any) => void;
   singleScanHandler: (() => void) | null;
   setSingleScanHandler: (fn: (() => void) | null) => void;
+  frameCaptureHandler: ((opts?: { quality?: number; maxWidth?: number }) => Promise<{ base64: string | null; uri: string | null; cleanup?: () => Promise<void> }>) | null;
+  setFrameCaptureHandler: (fn: ((opts?: { quality?: number; maxWidth?: number }) => Promise<{ base64: string | null; uri: string | null; cleanup?: () => Promise<void> }>) | null) => void;
   triggerYoloScan: () => void;
   capturedPhotoUri: string | null;
   isCapturedPhotoModalOpen: boolean;
@@ -188,6 +194,7 @@ interface NavidoorState {
   isDetectionActive: boolean;
   toggleDetection: () => void;
   detectedObjects: DetectedObject[];
+  visionSnapshot: any | null;
   generateSceneDescription: () => void;
 
   themeMode: ThemeMode;
@@ -201,10 +208,19 @@ interface NavidoorState {
 
   // Module 5 — OCR Reading Assistant State
   ocrLines: OCRLine[];
+  ocrSentences: string[];
+  ocrSentenceIndex: number;
+  isDocumentReaderOpen: boolean;
+  setDocumentReaderOpen: (open: boolean) => void;
   detectedOcrCategory: OCRCategory | null;
   ocrStructuredData: any;
+  ocrLanguageInfo: OCRResult['languageInfo'];
   isOcrScanning: boolean;
-  runOcrScan: (mode?: 'glance' | 'deep', categoryHint?: string) => Promise<void>;
+  runOcrScan: (mode?: 'glance' | 'deep', categoryHint?: string, preCapturedBase64?: string) => Promise<void>;
+  nextOcrSentence: () => void;
+  prevOcrSentence: () => void;
+  replayOcrSentence: () => void;
+  selectOcrSentence: (index: number) => void;
   clearOcrResults: () => void;
 
   medicines: MedicineInfo[];
@@ -573,6 +589,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   // Voice System
   voiceState: 'idle',
   setVoiceState: (state) => set({ voiceState: state }),
+  continuousVoiceEnabled: false,
+  setContinuousVoiceEnabled: (enabled) => set({ continuousVoiceEnabled: enabled, isVoiceLoopActive: enabled }),
   lastAnnouncement: 'NAVIDOOR AI Vision Assist Ready. Tap mic or rotate wheel.',
   speechRate: 1.0,
   setSpeechRate: (rate) => set({ speechRate: rate }),
@@ -612,11 +630,16 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     }
 
     set({ lastAnnouncement: finalSpeechText, voiceState: 'speaking', listenOnceAfterSpeech: false });
-    console.log(`[VOICE] Audio playback started: ${new Date().toISOString()}`);
-    speakAnnouncement(finalSpeechText, { rate: get().speechRate, interrupt, languageCode: activeLang });
+    console.log(`[VOICE][TTS] Start: ${new Date().toISOString()} text="${finalSpeechText}"`);
+    try {
+      await speakAnnouncement(finalSpeechText, { rate: get().speechRate, interrupt, languageCode: activeLang });
+    } catch (error) {
+      console.error('[VOICE] TTS start failed:', error);
+      set({ voiceState: 'idle' });
+    }
   },
   stopVoice: () => {
-    set({ voiceState: 'idle', listenOnceAfterSpeech: false });
+    set({ voiceState: 'idle', isReadingAloud: false, listenOnceAfterSpeech: false });
     stopSpeech();
   },
 
@@ -631,11 +654,17 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     } catch (e) {}
 
     const started = await voiceRecordingService.startRecording(get().activeLanguageCode, async (recordingResult) => {
+      console.log(`[VOICE] Recording stopped: duration=${recordingResult.durationMs}ms bytes=${recordingResult.blob?.size || 0} speechDetected=${recordingResult.speechDetected}`);
       console.log('[VOICE] Recording finalized; preparing transcription', {
         hasUri: Boolean(recordingResult.uri),
         hasBlob: Boolean(recordingResult.blob),
         liveTranscriptLength: recordingResult.liveTranscript.length,
       });
+      if (!recordingResult.speechDetected || recordingResult.durationMs < 500) {
+        console.log(`[VOICE] Ignoring short/no-speech recording (${recordingResult.durationMs}ms)`);
+        set({ voiceState: 'idle' });
+        return;
+      }
       set({ voiceState: 'thinking', lastAnnouncement: 'Processing your voice...' });
       try {
         let autoText = recordingResult.liveTranscript ? recordingResult.liveTranscript.trim() : '';
@@ -647,8 +676,12 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
           );
           if (text) autoText = text.trim();
         }
+        console.log(`[VOICE] STT result (${autoText.length} chars): ${autoText || '<empty>'}`);
+        if ((!autoText || autoText.length < 2) && !get().voiceSearchForNavigationPending) {
+          set({ voiceState: 'idle' });
+          return;
+        }
         if (autoText) set({ lastAnnouncement: `You: ${autoText}` });
-        console.log(`[VOICE] Transcript received (${autoText.length} chars)`);
         await get().processVoiceInput(autoText);
       } catch (e) {
         console.error('[VOICE] Failed to process recorded speech:', e);
@@ -657,7 +690,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
       }
     });
     if (!started) {
-      set({ voiceState: 'idle', lastAnnouncement: 'Microphone unavailable. Check permission and try again.' });
+      console.error('[VOICE] Microphone start failed; returning to idle');
+      set({ voiceState: 'idle', continuousVoiceEnabled: false, isVoiceLoopActive: false, lastAnnouncement: 'Microphone unavailable. Check permission and try again.' });
       return;
     }
   },
@@ -669,6 +703,12 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
       const result = await voiceRecordingService.stopRecording();
       let textToProcess = result.liveTranscript ? result.liveTranscript.trim() : '';
 
+      if (!textToProcess && !result.speechDetected && result.durationMs < 500) {
+        console.log(`[VOICE] Ignoring manual stop recording (${result.durationMs}ms, speech=${result.speechDetected})`);
+        set({ voiceState: 'idle' });
+        return;
+      }
+
       if (!textToProcess && (result.blob || result.uri)) {
         const text = await requestWhisperSTT(
           result.blob,
@@ -678,6 +718,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
         if (text) textToProcess = text.trim();
       }
 
+      console.log(`[VOICE] STT result (${textToProcess.length} chars): ${textToProcess || '<empty>'}`);
       await get().processVoiceInput(textToProcess);
     } catch (e) {
       console.error('[VOICE] Failed to process stopped recording:', e);
@@ -706,8 +747,11 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
       return;
     }
 
-    if (isVoiceExitCommand(cleanInput)) {
-      set({ voiceSearchForNavigationPending: false });
+    const exitCommand = isVoiceExitCommand(cleanInput);
+    console.log(`[VOICE][EXIT CHECK] transcript="${cleanInput}" words=${cleanInput.split(/\s+/).filter(Boolean).length} exit=${exitCommand}`);
+    if (exitCommand) {
+      console.log('[VOICE] Exit command detected before AI request');
+      set({ voiceSearchForNavigationPending: false, isVoiceLoopActive: false, continuousVoiceEnabled: false });
       get().stopVoiceListening().catch((error) => {
         console.warn('[NavidoorStore] Voice exit cleanup failed:', error);
       });
@@ -722,6 +766,17 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
       } else {
         get().speak("I didn't hear a destination. Please tap the microphone and say a place name.");
       }
+      return;
+    }
+
+    const transcriptWithoutTags = cleanInput.replace(/[\[\(](?:clapping|applause|music|noise|silence|blank audio|blank_audio|laughter|laughing|cough|coughing|breathing|traffic|horn|crowd|chatter)[\]\)]/gi, '').replace(/[.,!?;:'"\s]/g, '').toLowerCase();
+    const onlySoundTags = cleanInput.length > 0 && transcriptWithoutTags.length === 0;
+    const punctuationOnly = cleanInput.length > 0 && !/[\p{L}\p{N}]/u.test(cleanInput);
+    const fillerOnly = transcriptWithoutTags === 'you';
+    const droppedReason = !cleanInput ? 'empty' : onlySoundTags ? 'sound-tag-only' : fillerOnly ? 'filler-only' : punctuationOnly ? 'punctuation-only' : null;
+    if (droppedReason) {
+      console.log(`[VOICE][STT] Dropped transcript: "${cleanInput}" reason=${droppedReason}; returning to listening without AI/TTS`);
+      set({ voiceState: 'idle' });
       return;
     }
 
@@ -748,6 +803,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     const parsed = voiceCommandProcessor.parseCommand(cleanInput);
 
     if (parsed.isCommand) {
+      console.log(`[VOICE] Handling UI command action=${parsed.action}; skipping LLM`);
       const activeLang = get().activeLanguageCode;
       const t = getTranslation(activeLang);
 
@@ -878,13 +934,18 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
           get().speak(msg);
         }
       }
+      if (get().voiceState === 'thinking') set({ voiceState: 'idle' });
       return;
     }
 
     // Interactive Real-Time Voice Conversation Q&A & NLP Intent Engine
     try {
+      const visionSnapshot = get().visionSnapshot;
+      const snapshotAgeMs = visionSnapshot?.capturedAt ? Date.now() - visionSnapshot.capturedAt : Infinity;
+      console.log(`[VOICE] Attaching vision snapshot: count=${visionSnapshot?.objects?.length || 0} labels=${(visionSnapshot?.objects || []).map((o: any) => o.label).join(',') || '<none>'} ageMs=${Number.isFinite(snapshotAgeMs) ? snapshotAgeMs : 'unknown'} status=${snapshotAgeMs <= 3000 ? 'fresh' : 'stale/missing'}`);
       const liveContext = {
         detectedObjects: get().detectedObjects,
+        visionSnapshot: get().visionSnapshot,
         activeMode: get().activeMode,
         torchOn: get().torchOn
       };
@@ -992,11 +1053,9 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
       }
 
       if (answer) {
-        if (isVoiceExitCommand(answer)) {
-          get().stopVoice();
-          return;
-        }
         get().speak(answer);
+      } else {
+        set({ voiceState: 'idle' });
       }
     } catch (err: any) {
       console.error('[NavidoorStore] Voice AI Assistant Error:', err.message || err);
@@ -1050,8 +1109,11 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   lastVisionMode: 'assist',
   lastNavigateMode: 'navigate',
   isVoiceLoopActive: false,
-  setVoiceLoopActive: (active) => set({ isVoiceLoopActive: active }),
-  toggleVoiceLoop: () => set((state) => ({ isVoiceLoopActive: !state.isVoiceLoopActive })),
+  setVoiceLoopActive: (active) => set({ isVoiceLoopActive: active, continuousVoiceEnabled: active }),
+  toggleVoiceLoop: () => set((state) => {
+    const next = !state.isVoiceLoopActive;
+    return { isVoiceLoopActive: next, continuousVoiceEnabled: next };
+  }),
   setActiveMode: (mode) => {
     const prevMode = get().activeMode;
     const prevHistory = get().modeHistory;
@@ -1204,6 +1266,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     get().speak(next ? t.actions.visionActive : t.actions.visionPaused);
   },
   detectedObjects: INITIAL_OBJECTS,
+  visionSnapshot: null,
   generateSceneDescription: () => {
     const mode = get().activeMode;
     const t = getTranslation(get().activeLanguageCode);
@@ -1234,6 +1297,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   setCameraRef: (ref: any) => set({ cameraRef: ref }),
   singleScanHandler: null as ((() => void) | null),
   setSingleScanHandler: (fn: (() => void) | null) => set({ singleScanHandler: fn }),
+  frameCaptureHandler: null as ((opts?: { quality?: number; maxWidth?: number }) => Promise<{ base64: string | null; uri: string | null; cleanup?: () => Promise<void> }>) | null,
+  setFrameCaptureHandler: (fn: ((opts?: { quality?: number; maxWidth?: number }) => Promise<{ base64: string | null; uri: string | null; cleanup?: () => Promise<void> }>) | null) => set({ frameCaptureHandler: fn }),
   triggerYoloScan: () => {
     const s = get();
     const isVisionMode = ['assist', 'navigate', 'read', 'medicine', 'transport'].includes(s.activeMode);
@@ -1254,6 +1319,14 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
       get().runOcrScan('glance');
       return;
     }
+    if (s.activeMode === 'medicine') {
+      get().runOcrScan('deep', 'medicine_label');
+      return;
+    }
+    if (s.activeMode === 'transport') {
+      get().runOcrScan('glance', 'bus_board');
+      return;
+    }
     const fn = get().singleScanHandler;
     if (fn) {
       fn();
@@ -1266,11 +1339,21 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
     } catch (e) {}
 
+    const activeMode = get().activeMode;
+    const captureFn = get().frameCaptureHandler;
     const camera = get().cameraRef;
     let photoUri = 'https://images.unsplash.com/photo-1544717305-2782549b5136?w=800&auto=format&fit=crop&q=80';
     let base64Data: string | undefined = undefined;
 
-    if (camera && typeof camera.takePictureAsync === 'function') {
+    if (captureFn) {
+      try {
+        const cap = await captureFn({ quality: 0.7, maxWidth: 1280 });
+        if (cap?.uri) photoUri = cap.uri;
+        if (cap?.base64) base64Data = cap.base64;
+      } catch (err) {
+        console.warn('Unified frame capture fallback:', err);
+      }
+    } else if (camera && typeof camera.takePictureAsync === 'function') {
       try {
         const photo = await camera.takePictureAsync({ base64: true, quality: 0.6, shutterSound: false });
         if (photo?.uri) photoUri = photo.uri;
@@ -1282,8 +1365,9 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
 
     set({ capturedPhotoUri: photoUri, isCapturedPhotoModalOpen: true });
 
-    if (get().activeMode === 'read') {
-      await get().runOcrScan('deep');
+    if (activeMode === 'read' || activeMode === 'medicine' || activeMode === 'transport') {
+      const hint = activeMode === 'medicine' ? 'medicine_label' : (activeMode === 'transport' ? 'bus_board' : undefined);
+      await get().runOcrScan('deep', hint, base64Data);
       return;
     }
 
@@ -1729,101 +1813,223 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   isReadingAloud: false,
   toggleReadAloud: () => {
     const next = !get().isReadingAloud;
-    set({ isReadingAloud: next });
-    if (next) speakAnnouncement(get().activeReadText || 'No text detected to read.');
-    else get().stopVoice();
+    if (!next) {
+      get().stopVoice();
+      return;
+    }
+    set({ isReadingAloud: true });
+    const sentences = get().ocrSentences;
+    const idx = Math.max(0, Math.min(get().ocrSentenceIndex, sentences.length - 1));
+    const currentText = sentences[idx] || get().activeReadText || get().lastAnnouncement || 'No text detected to read.';
+    get().speak(currentText, true);
   },
 
   // Module 5 — OCR Reading Assistant Implementation
   ocrLines: [] as OCRLine[],
+  ocrSentences: splitIntoReadableChunks('PHARMACY PRESCRIPTION - DR. SMITH. TAKE 1 TABLET DAILY WITH WATER AFTER MEAL.'),
+  ocrSentenceIndex: 0,
+  isDocumentReaderOpen: false,
+  setDocumentReaderOpen: (open: boolean) => set({ isDocumentReaderOpen: open }),
   detectedOcrCategory: null as OCRCategory | null,
   ocrStructuredData: null as any,
+  ocrLanguageInfo: null as OCRResult['languageInfo'],
   isOcrScanning: false,
+
+  nextOcrSentence: () => {
+    const sentences = get().ocrSentences;
+    if (!sentences.length) return;
+    const nextIdx = Math.min(get().ocrSentenceIndex + 1, sentences.length - 1);
+    set({ ocrSentenceIndex: nextIdx, isReadingAloud: true });
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    } catch (e) {}
+    get().speak(sentences[nextIdx], true);
+  },
+
+  prevOcrSentence: () => {
+    const sentences = get().ocrSentences;
+    if (!sentences.length) return;
+    const prevIdx = Math.max(get().ocrSentenceIndex - 1, 0);
+    set({ ocrSentenceIndex: prevIdx, isReadingAloud: true });
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    } catch (e) {}
+    get().speak(sentences[prevIdx], true);
+  },
+
+  replayOcrSentence: () => {
+    const sentences = get().ocrSentences;
+    const idx = Math.max(0, Math.min(get().ocrSentenceIndex, Math.max(0, sentences.length - 1)));
+    const target = sentences[idx] || get().activeReadText || get().lastAnnouncement;
+    if (!target) return;
+    set({ isReadingAloud: true });
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    } catch (e) {}
+    get().speak(target, true);
+  },
+
+  selectOcrSentence: (index: number) => {
+    const sentences = get().ocrSentences;
+    if (!sentences.length) return;
+    const clamped = Math.max(0, Math.min(index, sentences.length - 1));
+    set({ ocrSentenceIndex: clamped, isReadingAloud: true });
+    try {
+      Haptics.selectionAsync();
+    } catch (e) {}
+    get().speak(sentences[clamped], true);
+  },
 
   clearOcrResults: () => {
     set({
       ocrLines: [],
+      ocrSentences: [],
+      ocrSentenceIndex: 0,
       detectedOcrCategory: null,
       ocrStructuredData: null,
+      ocrLanguageInfo: null,
       activeReadText: ''
     });
   },
 
-  runOcrScan: async (mode = 'glance', categoryHint?: string) => {
+  runOcrScan: async (mode = 'glance', categoryHint?: string, preCapturedBase64?: string) => {
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     } catch (e) {}
 
-    const camera = get().cameraRef;
-    if (!camera || typeof camera.takePictureAsync !== 'function') {
-      const demoSummary = 'OCR Demo: Mahatma Gandhi Road sign detected. Central Junction ahead.';
+    const activeMode = get().activeMode;
+    const resolvedHint =
+      categoryHint ||
+      (activeMode === 'medicine' ? 'medicine_label' : activeMode === 'transport' ? 'bus_board' : undefined);
+
+    let base64Data: string | null = preCapturedBase64 || null;
+    let cleanupFn: (() => Promise<void>) | undefined;
+
+    if (!base64Data) {
+      const captureFn = get().frameCaptureHandler;
+      const camera = get().cameraRef;
+      const quality = mode === 'deep' ? 0.7 : 0.45;
+      const maxWidth = mode === 'deep' ? 1280 : 960;
+
+      if (captureFn) {
+        const cap = await captureFn({ quality, maxWidth });
+        base64Data = cap?.base64 || null;
+        cleanupFn = cap?.cleanup;
+      } else if (camera && typeof camera.takePictureAsync === 'function') {
+        const photo = await camera.takePictureAsync({ base64: true, quality, shutterSound: false });
+        base64Data = photo?.base64 || null;
+      }
+    }
+
+    if (!base64Data) {
+      const demoByMode: Record<string, { summary: string; text: string; category: OCRCategory }> = {
+        medicine: {
+          summary: 'OCR Demo: Paracetamol 500mg Tablets. Expiry 12/28.',
+          text: 'PARACETAMOL TABLETS 500mg\nEXPIRY 12/28',
+          category: 'medicine_label',
+        },
+        transport: {
+          summary: 'OCR Demo: Bus route 204. Destination: Dadar via Sion.',
+          text: 'BUS 204\nDADAR VIA SION',
+          category: 'bus_board',
+        },
+        read: {
+          summary: 'OCR Demo: Mahatma Gandhi Road sign detected. Central Junction ahead.',
+          text: 'MAHATMA GANDHI ROAD\nCENTRAL JUNCTION',
+          category: 'signboard',
+        },
+      };
+      const demo = demoByMode[activeMode] || demoByMode.read;
       set({
-        lastAnnouncement: demoSummary,
-        activeReadText: 'MAHATMA GANDHI ROAD\nCENTRAL JUNCTION',
-        detectedOcrCategory: 'signboard',
+        lastAnnouncement: demo.summary,
+        activeReadText: demo.text,
+        ocrSentences: splitIntoReadableChunks(demo.text),
+        ocrSentenceIndex: 0,
+        detectedOcrCategory: demo.category,
         ocrLines: [
-          { text: 'MAHATMA GANDHI ROAD', confidence: 0.95, normalized_bbox: [0.1, 0.3, 0.9, 0.42] },
-          { text: 'CENTRAL JUNCTION', confidence: 0.91, normalized_bbox: [0.15, 0.48, 0.85, 0.6] }
-        ]
+          { text: demo.text.split('\n')[0], confidence: 0.95, normalized_bbox: [0.1, 0.3, 0.9, 0.42] },
+        ],
       });
-      get().speak(demoSummary, true);
+      get().speak(demo.summary, true);
       return;
     }
 
     try {
       set({ isOcrScanning: true });
       get().speak(mode === 'deep' ? 'Capturing high definition text...' : 'Scanning text...', false);
-      const quality = mode === 'deep' ? 0.65 : 0.4;
-      const photo = await camera.takePictureAsync({ base64: true, quality, shutterSound: false });
-      if (photo?.base64) {
-        const ocrResult = await ocrVisionService.analyzeFrame(
-          photo.base64,
-          get().activeLanguageCode,
-          mode,
-          categoryHint,
-          false,
-          get().userPhone
-        );
+      const ocrResult = await ocrVisionService.analyzeFrame(
+        base64Data,
+        get().activeLanguageCode,
+        mode,
+        resolvedHint,
+        mode === 'deep',
+        undefined,
+        false,
+        get().userPhone
+      );
 
-        if (ocrResult && ocrResult.success) {
-          const announcement = ocrResult.spokenSummary || 'No clear text detected.';
-          const newHistoryItem: OcrHistoryEntry = {
+      if (ocrResult?.busy) {
+        return;
+      }
+
+      if (ocrResult && ocrResult.success) {
+        const announcement = ocrResult.spokenSummary || 'No clear text detected.';
+        const sentences = splitIntoReadableChunks(ocrResult.text || '', ocrResult.lines || []);
+        const newHistoryItem: OcrHistoryEntry = {
+          id: `ocr-${Date.now()}`,
+          category: ocrResult.category || 'unknown',
+          rawText: ocrResult.text || '',
+          spokenSummary: announcement,
+          structuredData: ocrResult.structuredData,
+          language: get().activeLanguageCode,
+          createdAt: new Date().toISOString(),
+        };
+        set((state) => ({
+          ocrLines: ocrResult.lines || [],
+          ocrSentences: sentences.length > 0 ? sentences : (announcement ? [announcement] : []),
+          ocrSentenceIndex: 0,
+          detectedOcrCategory: ocrResult.category,
+          ocrStructuredData: ocrResult.structuredData,
+          ocrLanguageInfo: ocrResult.languageInfo || null,
+          activeReadText: ocrResult.text || '',
+          lastAnnouncement: announcement,
+          ocrHistory: ocrResult.text ? [newHistoryItem, ...state.ocrHistory].slice(0, 25) : state.ocrHistory,
+          currentInsight: {
             id: `ocr-${Date.now()}`,
-            category: ocrResult.category || 'unknown',
-            rawText: ocrResult.text || '',
-            spokenSummary: announcement,
-            structuredData: ocrResult.structuredData,
-            language: get().activeLanguageCode,
-            createdAt: new Date().toISOString(),
-          };
-          set((state) => ({
-            ocrLines: ocrResult.lines || [],
-            detectedOcrCategory: ocrResult.category,
-            ocrStructuredData: ocrResult.structuredData,
-            activeReadText: ocrResult.text || '',
-            lastAnnouncement: announcement,
-            ocrHistory: ocrResult.text ? [newHistoryItem, ...state.ocrHistory].slice(0, 25) : state.ocrHistory,
-            currentInsight: {
-              id: `ocr-${Date.now()}`,
-              text: announcement,
-              type: ocrResult.quality?.is_blurry ? 'warning' : 'info'
-            }
-          }));
-          offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
-          get().speak(announcement, true);
-        } else if (ocrResult?.quality?.is_blurry) {
-          const guidance = ocrResult.spokenSummary || 'Image blurry, please hold phone steady.';
-          set({ lastAnnouncement: guidance });
-          get().speak(guidance, true);
-        } else {
-          get().speak('No readable text found in frame.', true);
+            text: announcement,
+            type: ocrResult.quality?.is_blurry ? 'warning' : 'info',
+          },
+        }));
+        offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+        if (ocrResult.text) {
+          try {
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          } catch (e) {}
         }
+        if (mode === 'deep' && ocrResult.audioBase64) {
+          await playBase64Audio(ocrResult.audioBase64, announcement, {
+            rate: get().speechRate,
+            interrupt: true,
+            languageCode: get().activeLanguageCode,
+          });
+        } else {
+          get().speak(announcement, true);
+        }
+      } else if (ocrResult?.quality?.is_blurry) {
+        const guidance = ocrResult.spokenSummary || 'Image blurry, please hold phone steady.';
+        set({ lastAnnouncement: guidance });
+        get().speak(guidance, true);
+      } else {
+        get().speak('No readable text found in frame.', true);
       }
     } catch (err: any) {
       console.warn('[runOcrScan error]:', err);
       get().speak('Could not complete text scan.', true);
     } finally {
       set({ isOcrScanning: false });
+      if (cleanupFn) {
+        await cleanupFn().catch(() => {});
+      }
     }
   },
 

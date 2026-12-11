@@ -172,6 +172,7 @@ export interface OCRLine {
 
 export interface OCRResult {
   success: boolean;
+  busy?: boolean;
   text: string;
   lines: OCRLine[];
   category: OCRCategory;
@@ -182,6 +183,13 @@ export interface OCRResult {
     score?: number;
     user_guidance?: string;
   };
+  languageInfo?: {
+    requested: string;
+    ocr_languages: string[];
+    native_script_supported: boolean;
+    fallback_used: boolean;
+    fallback_reason?: string | null;
+  } | null;
   inferenceTimeMs?: number;
   audioBase64?: string | null;
   audioUrl?: string | null;

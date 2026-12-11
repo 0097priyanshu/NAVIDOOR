@@ -13,6 +13,7 @@ export const VoiceMicOverlay: React.FC = () => {
     voiceState,
     isFirstTimeUser,
     isProfileModalOpen,
+    userRole,
     activeMode,
     navigationState,
     showFacilitiesSheet,
@@ -20,8 +21,9 @@ export const VoiceMicOverlay: React.FC = () => {
     toggleVoiceLoop,
   } = useNavidoorStore();
   const insets = useSafeAreaInsets();
+  const loopEnabled = isVoiceLoopActive && !isFirstTimeUser && !isProfileModalOpen && userRole === 'navidoor_user';
 
-  useContinuousVoiceLoop(isVoiceLoopActive);
+  useContinuousVoiceLoop(loopEnabled);
   useNavigationTracking();
 
   // On Home, the dedicated "Ask NAVIDOOR by voice" button inside the hero card drives the same voice loop,

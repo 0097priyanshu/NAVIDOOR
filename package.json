@@ -12,7 +12,7 @@
     "tunnel": "npm --prefix frontend run tunnel",
     "frontend": "npm --prefix frontend start",
     "frontend:tunnel": "npm --prefix frontend run tunnel",
-    "yolo": "node -e \"const fs=require('fs'),cp=require('child_process');const p=fs.existsSync('.venv/Scripts/python.exe')?'.venv/Scripts/python.exe':'python';process.exit(cp.spawnSync(p,['yolo/yolo_server.py'],{stdio:'inherit'}).status??1);\"",
+    "yolo": "node -e \"const fs=require('fs'),cp=require('child_process');const p=fs.existsSync('.venv/Scripts/python.exe')?'.venv/Scripts/python.exe':'python';process.exit(cp.spawnSync(p,['yolo/run_yolo_server.py'],{stdio:'inherit'}).status??1);\"",
     "android": "npm --prefix frontend run android",
     "ios": "npm --prefix frontend run ios",
     "web": "npm --prefix frontend run web",
@@ -21,6 +21,7 @@
     "test": "node --import tsx --test frontend/src/services/navigation/navigation.test.ts frontend/src/services/navigation/routeTracker.test.ts frontend/src/services/navigation/navigationMap.test.ts frontend/src/services/voiceTranscription.test.ts frontend/src/services/medicine/medicineSchedule.test.ts backend/services/aiAssistantService.test.js backend/services/placeSearchService.test.js backend/services/routeService.test.js backend/services/landmarkService.test.js backend/services/nearbyFacilitiesService.test.js backend/services/medicationScheduleService.test.js",
     "ocr": "python ocr/ocr_server.py",
     "test:ocr": "python ocr/tests/test_ocr.py",
+    "benchmark:ocr": "python ocr/tests/benchmark_ocr.py",
     "test:ocr-backend": "node backend/test_ocr_backend_verification.js",
     "test:db": "node backend/test_neon_e2e.js"
   },

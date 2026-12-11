@@ -16,9 +16,17 @@
 
 import { Platform, AppState, AppStateStatus } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
+import * as Haptics from 'expo-haptics';
 import { yoloVisionService, YoloAnalysisResult, YoloDetection, NavigationPathState } from './yoloVisionService';
+import { ocrVisionService } from './ocrVisionService';
+import { splitIntoReadableChunks } from './ocrReaderHelper';
+import {
+  OcrAnnouncementTracker,
+  computeFrameSignature,
+  isFrameSignificantlyDifferent,
+} from './ocrDeduplication';
 import { useNavidoorStore } from '../store/useNavidoorStore';
-import { playObstacleBeep, speakAnnouncement, stopSpeech } from '../utils/speechUtils';
+import { addSpeechCompletionListener, getActiveSpeechId, playObstacleBeep, speakAnnouncement, stopSpeech } from '../utils/speechUtils';
 
 export type SpatialZone = 'LEFT' | 'CENTER' | 'RIGHT';
 export type RiskLevel = 'CRITICAL' | 'WARNING' | 'INFO' | 'FAR';
@@ -63,6 +71,7 @@ interface QueuedSpeechItem {
   timestamp: number;
   trackId?: string;
   interrupt: boolean;
+  speechId?: number;
 }
 
 // Multilingual labels for common everyday navigation objects
@@ -261,7 +270,7 @@ class TemporalTracker {
       lastSeenTime: now,
       framesSeen: 1,
       framesMissed: 0,
-      isConfirmed: false,
+      isConfirmed: (det.confidence || 0) >= 0.45,
       approachSpeedMps: 0,
     };
   }
@@ -326,11 +335,29 @@ class AnnouncementManager {
   private hadActiveHazards: boolean = false;
   private primaryTrackId: string | null = null;
 
+  public sortByFocusAndRisk(tracks: TrackedObject[]): TrackedObject[] {
+    const focusScore = (t: TrackedObject) => {
+      const cx = (t.normalizedBbox[0] + t.normalizedBbox[2]) / 2;
+      const cy = (t.normalizedBbox[1] + t.normalizedBbox[3]) / 2;
+      const centerDist = Math.hypot(cx - 0.5, cy - 0.5);
+      const isCentered = t.zone === 'CENTER' && centerDist <= 0.30;
+      const boxArea =
+        Math.max(0, t.normalizedBbox[2] - t.normalizedBbox[0]) *
+        Math.max(0, t.normalizedBbox[3] - t.normalizedBbox[1]);
+      // Prioritize centered, well-framed objects over peripheral corner fragments
+      return (isCentered ? 2.0 : 0.0) - centerDist * 3.0 + Math.min(boxArea, 0.4) * 1.5 + t.confidence * 0.5;
+    };
+
+    return [...tracks].sort((a, b) => focusScore(b) - focusScore(a));
+  }
+
   evaluate(
     confirmedTracks: TrackedObject[],
     languageCode: string,
     now: number,
-    pathState: NavigationPathState = 'UNKNOWN'
+    pathState: NavigationPathState = 'UNKNOWN',
+    isFlatSurface: boolean = false,
+    visibilityIssue: string | null = null
   ): { shouldAnnounce: boolean; text: string; priority: HazardPriority; trackId?: string; interrupt: boolean } {
     // 1. Prune ancient records (> 15 seconds), never prune on single missing frames
     for (const [id, rec] of this.trackRecords.entries()) {
@@ -361,23 +388,23 @@ class AnnouncementManager {
         };
       }
 
-      // VISIBILITY_REDUCED: Inform user of dark or obscured view
+      // VISIBILITY_REDUCED: Inform user of fog, dark, or obscured view
       if (
         pathState === 'VISIBILITY_REDUCED' &&
-        now - this.lastVisibilitySpokenTime > 14000 &&
+        now - this.lastVisibilitySpokenTime >= 15000 &&
         now - this.lastGlobalSpokenTime > 4000
       ) {
         this.lastVisibilitySpokenTime = now;
         this.lastGlobalSpokenTime = now;
         return {
           shouldAnnounce: true,
-          text: this.getVisibilityMessage(languageCode),
+          text: this.getVisibilityMessage(languageCode, visibilityIssue),
           priority: 'WARNING',
           interrupt: false,
         };
       }
 
-      // PATH_OBSTRUCTED: Flat surface/wall or closed door detected directly in front
+      // PATH_OBSTRUCTED: Flat surface (wall/closed door) vs unrecognized obstacle
       if (
         pathState === 'PATH_OBSTRUCTED' &&
         now - this.lastSurfaceSpokenTime > 10000 &&
@@ -387,8 +414,8 @@ class AnnouncementManager {
         this.lastGlobalSpokenTime = now;
         return {
           shouldAnnounce: true,
-          text: this.getSurfaceMessage(languageCode),
-          priority: 'CRITICAL',
+          text: isFlatSurface ? this.getSurfaceMessage(languageCode) : this.getObstacleMessage(languageCode),
+          priority: isFlatSurface ? 'CRITICAL' : 'INFO',
           interrupt: false,
         };
       }
@@ -401,20 +428,13 @@ class AnnouncementManager {
 
     this.hadActiveHazards = true;
 
-    // 3. Strict Global Speech Cooldown: Never speak more frequently than every 4.0 seconds!
-    if (now - this.lastGlobalSpokenTime < 4000) {
+    // 3. Strict Global Speech Cooldown: Never speak more frequently than every 2.0 seconds!
+    if (now - this.lastGlobalSpokenTime < 2000) {
       return { shouldAnnounce: false, text: '', priority: 'INFO', interrupt: false };
     }
 
-    // 4. Sort confirmed tracks: closest first, prefer CENTER
-    const sorted = [...confirmedTracks].sort((a, b) => {
-      const pScore = (r: RiskLevel) => (r === 'CRITICAL' ? 3 : (r === 'WARNING' ? 2 : 1));
-      const pDiff = pScore(b.riskLevel) - pScore(a.riskLevel);
-      if (pDiff !== 0) return pDiff;
-      const dDiff = a.distanceMeters - b.distanceMeters;
-      if (Math.abs(dDiff) > 0.3) return dDiff;
-      return (b.zone === 'CENTER' ? 1 : 0) - (a.zone === 'CENTER' ? 1 : 0);
-    });
+    // 4. Sort confirmed tracks: prioritize centered, in-focus objects over peripheral fragments
+    const sorted = this.sortByFocusAndRisk(confirmedTracks);
 
     // 5. Primary track hysteresis: don't rapidly swap between two tracks of similar distance
     let primary = sorted[0];
@@ -479,49 +499,54 @@ class AnnouncementManager {
 
   formatGuidance(track: TrackedObject, priority: HazardPriority, languageCode: string): string {
     const lang = languageCode.split('-')[0].toLowerCase();
-    const nameMap = LOCALIZED_OBJECT_NAMES[track.classLabel.toLowerCase().replace(/\s+/g, '_')];
-    const name = (nameMap && nameMap[lang]) || (track.classLabel.charAt(0).toUpperCase() + track.classLabel.slice(1));
+    const labelLower = track.classLabel.toLowerCase().trim();
+    const isWallOrDoor = labelLower === 'door' || labelLower === 'wall';
+    const useCaution = priority === 'CRITICAL' && isWallOrDoor;
+    const normalizedLabel = (labelLower === 'object' || labelLower === 'unknown') ? 'obstacle' : labelLower;
+    const nameMap = LOCALIZED_OBJECT_NAMES[normalizedLabel.replace(/\s+/g, '_')];
+    const readableFallback = normalizedLabel.replace(/_/g, ' ');
+    const name = (nameMap && nameMap[lang]) || (readableFallback.charAt(0).toUpperCase() + readableFallback.slice(1));
     const dist = track.distanceMeters.toFixed(1);
 
     if (lang === 'hi') {
       const z = track.zone === 'LEFT' ? 'बाईं ओर' : (track.zone === 'RIGHT' ? 'दाईं ओर' : 'सीधे सामने');
-      return priority === 'CRITICAL' ? `सावधान! ${z} लगभग ${dist} मीटर पर ${name} है।` : `${z} ${dist} मीटर पर ${name} है।`;
+      return useCaution ? `सावधान! ${z} लगभग ${dist} मीटर पर ${name} है।` : `${z} ${dist} मीटर पर ${name} है।`;
     }
     if (lang === 'mr') {
       const z = track.zone === 'LEFT' ? 'डाव्या बाजूला' : (track.zone === 'RIGHT' ? 'उजव्या बाजूला' : 'समोर');
-      return priority === 'CRITICAL' ? `सावधान! ${z} सुमारे ${dist} मीटरवर ${name} आहे.` : `${z} ${dist} मीटरवर ${name} आहे.`;
+      return useCaution ? `सावधान! ${z} सुमारे ${dist} मीटरवर ${name} आहे.` : `${z} ${dist} मीटरवर ${name} आहे.`;
     }
     if (lang === 'gu') {
       const z = track.zone === 'LEFT' ? 'ડાબી બાજુ' : (track.zone === 'RIGHT' ? 'જમણી બાજુ' : 'સામે');
-      return priority === 'CRITICAL' ? `સાવધાન! ${z} આશરે ${dist} મીટર પર ${name} છે.` : `${z} ${dist} મીટર પર ${name} છે.`;
+      return useCaution ? `સાવધાન! ${z} આશરે ${dist} મીટર પર ${name} છે.` : `${z} ${dist} મીટર પર ${name} છે.`;
     }
     if (lang === 'pa') {
       const z = track.zone === 'LEFT' ? 'ਖੱਬੇ ਪਾਸੇ' : (track.zone === 'RIGHT' ? 'ਸੱਜੇ ਪਾਸੇ' : 'ਸਾਹਮਣੇ');
-      return priority === 'CRITICAL' ? `ਧਿਆਨ ਦਿਓ! ${z} ਲਗਭਗ ${dist} ਮੀਟਰ 'ਤੇ ${name} ਹੈ।` : `${z} ${dist} ਮੀਟਰ 'ਤੇ ${name} ਹੈ।`;
+      return useCaution ? `ਧਿਆਨ ਦਿਓ! ${z} ਲਗਭਗ ${dist} ਮੀਟਰ 'ਤੇ ${name} ਹੈ।` : `${z} ${dist} ਮੀਟਰ 'ਤੇ ${name} ਹੈ।`;
     }
     if (lang === 'bn') {
       const z = track.zone === 'LEFT' ? 'বামে' : (track.zone === 'RIGHT' ? 'ডানে' : 'সামনে');
-      return priority === 'CRITICAL' ? `সাবধান! ${z} প্রায় ${dist} মিটারে ${name} আছে।` : `${z} ${dist} মিটারে ${name} আছে।`;
+      return useCaution ? `সাবধান! ${z} প্রায় ${dist} মিটারে ${name} আছে।` : `${z} ${dist} মিটারে ${name} আছে।`;
     }
     if (lang === 'ta') {
       const z = track.zone === 'LEFT' ? 'இடதுபுறம்' : (track.zone === 'RIGHT' ? 'வலதுபுறம்' : 'நேரெதிரே');
-      return priority === 'CRITICAL' ? `எச்சரிக்கை! ${z} சுமார் ${dist} மீட்டரில் ${name} உள்ளது.` : `${z} ${dist} மீட்டரில் ${name} உள்ளது.`;
+      return useCaution ? `எச்சரிக்கை! ${z} சுமார் ${dist} மீட்டரில் ${name} உள்ளது.` : `${z} ${dist} மீட்டரில் ${name} உள்ளது.`;
     }
     if (lang === 'te') {
       const z = track.zone === 'LEFT' ? 'ఎడమవైపు' : (track.zone === 'RIGHT' ? 'కుడివైపు' : 'ఎదురుగా');
-      return priority === 'CRITICAL' ? `హెచ్చరిక! ${z} దాదాపు ${dist} మీటర్లలో ${name} ఉంది.` : `${z} ${dist} మీటర్ల దూరంలో ${name} ఉంది.`;
+      return useCaution ? `హెచ్చరిక! ${z} దాదాపు ${dist} మీటర్లలో ${name} ఉంది.` : `${z} ${dist} మీటర్ల దూరంలో ${name} ఉంది.`;
     }
     if (lang === 'kn') {
       const z = track.zone === 'LEFT' ? 'ಎಡಭಾಗದಲ್ಲಿ' : (track.zone === 'RIGHT' ? 'ಬಲಭಾಗದಲ್ಲಿ' : 'ನೇರವಾಗಿ ಮುಂದೆ');
-      return priority === 'CRITICAL' ? `ಎಚ್ಚರಿಕೆ! ${z} ಸುಮಾರು ${dist} ಮೀಟರ್‌ನಲ್ಲಿ ${name} ಇದೆ.` : `${z} ${dist} ಮೀಟರ್‌ನಲ್ಲಿ ${name} ಇದೆ.`;
+      return useCaution ? `ಎಚ್ಚರಿಕೆ! ${z} ಸುಮಾರು ${dist} ಮೀಟರ್‌ನಲ್ಲಿ ${name} ಇದೆ.` : `${z} ${dist} ಮೀಟರ್‌ನಲ್ಲಿ ${name} ಇದೆ.`;
     }
     if (lang === 'ml') {
       const z = track.zone === 'LEFT' ? 'ഇടതുവശത്ത്' : (track.zone === 'RIGHT' ? 'വലതുവശത്ത്' : 'നേരെ മുന്നിൽ');
-      return priority === 'CRITICAL' ? `ശ്രദ്ധിക്കുക! ${z} ഏകദേശം ${dist} മീറ്ററിൽ ${name} ഉണ്ട്.` : `${z} ${dist} മീറ്ററിൽ ${name} ഉണ്ട്.`;
+      return useCaution ? `ശ്രദ്ധിക്കുക! ${z} ഏകദേശം ${dist} മീറ്ററിൽ ${name} ഉണ്ട്.` : `${z} ${dist} മീറ്ററിൽ ${name} ഉണ്ട്.`;
     }
 
     const z = track.zone === 'LEFT' ? 'on your left' : (track.zone === 'RIGHT' ? 'on your right' : 'directly ahead');
-    return priority === 'CRITICAL'
+    return useCaution
       ? `Caution, ${name} ${z}, approximately ${dist} meters.`
       : `${name} ${z}, approximately ${dist} meters.`;
   }
@@ -543,8 +568,23 @@ class AnnouncementManager {
     return map[lang] || map.en;
   }
 
-  getVisibilityMessage(languageCode: string): string {
+  getVisibilityMessage(languageCode: string, visibilityIssue: string | null = null): string {
     const lang = languageCode.split('-')[0].toLowerCase();
+    if (visibilityIssue === 'FOG') {
+      const fogMap: Record<string, string> = {
+        en: 'Fog detected ahead. Visibility is reduced.',
+        hi: 'आगे कोहरा है। दृश्यता कम है।',
+        mr: 'समोर धुके आहे. दृश्यमानता कमी आहे.',
+        gu: 'આગળ ધુમ્મસ છે. દૃશ્યતા ઓછી છે.',
+        pa: 'ਅੱਗੇ ਧੁੰਦ ਹੈ। ਦਿਖਾਈ ਘੱਟ ਦੇ ਰਿਹਾ ਹੈ।',
+        bn: 'সামনে কুয়াশা রয়েছে। দৃশ্যমানতা কম।',
+        ta: 'முன்னால் பனிமூட்டம் உள்ளது. பார்வை குறைந்துள்ளது.',
+        te: 'ముందు పొగమంచు ఉంది. దృశ్యమానత తక్కువగా ఉంది.',
+        kn: 'ಮುಂದೆ ಮಂಜು ಇದೆ. ಗೋಚರತೆ ಕಡಿಮೆಯಾಗಿದೆ.',
+        ml: 'മുന്നിൽ മൂടൽമഞ്ഞുണ്ട്. കാഴ്ച കുറവാണ്.',
+      };
+      return fogMap[lang] || fogMap.en;
+    }
     const map: Record<string, string> = {
       en: 'Low visibility. Lighting is too low or camera view is obscured.',
       hi: 'कम रोशनी। दृश्य स्पष्ट नहीं दिख रहा है।',
@@ -563,16 +603,33 @@ class AnnouncementManager {
   getSurfaceMessage(languageCode: string): string {
     const lang = languageCode.split('-')[0].toLowerCase();
     const map: Record<string, string> = {
-      en: 'Surface directly ahead. Possible wall or closed door. Please stop.',
-      hi: 'सामने दीवार या दरवाजा है। कृपया रुकें।',
-      mr: 'समोर भिंत किंवा दार आहे. कृपया थांबा.',
-      gu: 'સામે દીવાલ કે દરવાજો છે. કૃપા કરીને થોભો.',
-      pa: 'ਸਾਹਮਣੇ ਕੰਧ ਜਾਂ ਦਰਵਾਜ਼ਾ ਹੈ। ਕਿਰਪਾ ਕਰਕੇ ਰੁਕੋ।',
-      bn: 'সামনে দেয়াল বা দরজা আছে। অনুগ্রহ করে থামুন।',
-      ta: 'முன்னால் சுவர் அல்லது கதவு உள்ளது. தயவுசெய்து நிற்கவும்.',
-      te: 'ముందు గోడ లేదా తలుపు ఉంది. దయచేసి ఆగండి.',
-      kn: 'ಮುಂದೆ ಗೋಡೆ ಅಥವಾ ಬಾಗಿಲು ಇದೆ. ದಯವಿಟ್ಟು ನಿಲ್ಲಿ.',
-      ml: 'മുന്നിൽ ഭിത്തിയോ വാതിലോ ഉണ്ട്. ദയവായി നിൽക്കൂ.',
+      en: 'Caution, wall or door ahead. Please stop.',
+      hi: 'सावधान! सामने दीवार या दरवाजा है। कृपया रुकें।',
+      mr: 'सावधान! समोर भिंत किंवा दार आहे. कृपया थांबा.',
+      gu: 'સાવધાન! સામે દીવાલ કે દરવાજો છે. કૃપા કરીને થોભો.',
+      pa: 'ਧਿਆਨ ਦਿਓ! ਸਾਹਮਣੇ ਕੰਧ ਜਾਂ ਦਰਵਾਜ਼ा ਹੈ। ਕਿਰਪਾ ਕਰਕੇ ਰੁਕੋ।',
+      bn: 'সাবধান! সামনে দেয়াল বা দরজা আছে। অনুগ্রহ করে থামুন।',
+      ta: 'எச்சரிக்கை! முன்னால் சுவர் அல்லது கதவு உள்ளது. தயவுசெய்து நிற்கவும்.',
+      te: 'హెచ్చరిక! ముందు గోడ లేదా తలుపు ఉంది. దయచేసి ఆగండి.',
+      kn: 'ಎಚ್ಚರಿಕೆ! ಮುಂದೆ ಗೋಡೆ ಅಥವಾ ಬಾಗಿಲು ಇದೆ. ದಯವಿಟ್ಟು ನಿಲ್ಲಿ.',
+      ml: 'ശ്രദ്ധിക്കുക! മുന്നിൽ ഭിത്തിയോ വാതിലോ ഉണ്ട്. ദയവായി നിൽക്കൂ.',
+    };
+    return map[lang] || map.en;
+  }
+
+  getObstacleMessage(languageCode: string): string {
+    const lang = languageCode.split('-')[0].toLowerCase();
+    const map: Record<string, string> = {
+      en: 'Obstacle directly ahead.',
+      hi: 'सामने बाधा है।',
+      mr: 'समोर अडथळा आहे.',
+      gu: 'સામે અવરોધ છે.',
+      pa: 'ਸਾਹਮਣੇ ਰੁਕਾਵਟ ਹੈ।',
+      bn: 'সামনে বাধা আছে।',
+      ta: 'முன்னால் தடை உள்ளது.',
+      te: 'ముందు అడ్డంకి ఉంది.',
+      kn: 'ಮುಂದೆ ಅಡೆತಡೆ ಇದೆ.',
+      ml: 'മുന്നിൽ തടസ്സമുണ്ട്.',
     };
     return map[lang] || map.en;
   }
@@ -610,13 +667,31 @@ class SpeechQueueManager {
   private activeItem: QueuedSpeechItem | null = null;
   private pendingQueue: Map<HazardPriority, QueuedSpeechItem> = new Map();
   private isProcessing: boolean = false;
-  private playbackTimer: any = null;
+  private safetyTimer: any = null;
   private nextItemId: number = 1;
 
+  isSpeaking() {
+    return Boolean(this.activeItem);
+  }
+
+  flush() {
+    this.processNext();
+  }
+
   constructor() {
-    useNavidoorStore.subscribe((store, previousStore) => {
-      if (previousStore.voiceState === 'speaking' && store.voiceState === 'idle') {
-        this.processNext();
+    addSpeechCompletionListener((_event, speechId) => {
+      if (this.activeItem && this.activeItem.speechId !== undefined && this.activeItem.speechId !== speechId) return;
+      if (this.safetyTimer) {
+        clearTimeout(this.safetyTimer);
+        this.safetyTimer = null;
+      }
+      if (this.activeItem) {
+        this.activeItem = null;
+        this.isProcessing = false;
+      }
+      this.processNext();
+      if (!this.activeItem && useNavidoorStore.getState().voiceState === 'speaking') {
+        useNavidoorStore.setState({ voiceState: 'idle' });
       }
     });
   }
@@ -626,8 +701,16 @@ class SpeechQueueManager {
     if (!clean) return;
 
     const store = useNavidoorStore.getState();
-    if (store.voiceState === 'listening' || store.voiceState === 'thinking') {
-      return;
+    const userIsSpeaking = store.voiceState === 'listening' || store.voiceState === 'thinking';
+
+    // Recover if voiceState was externally reset to idle (e.g. voice assistant stopVoice())
+    if (this.activeItem && store.voiceState === 'idle') {
+      if (this.safetyTimer) {
+        clearTimeout(this.safetyTimer);
+        this.safetyTimer = null;
+      }
+      this.activeItem = null;
+      this.isProcessing = false;
     }
 
     if (this.activeItem && this.activeItem.text === clean) return;
@@ -649,7 +732,7 @@ class SpeechQueueManager {
     }
 
     // Do NOT cut off currently playing speech! Let the sentence finish speaking naturally.
-    if (this.activeItem || this.isProcessing || store.voiceState === 'speaking') {
+    if (userIsSpeaking || this.activeItem || this.isProcessing || store.voiceState === 'speaking') {
       this.pendingQueue.set(priority, {
         id: `spch_${this.nextItemId++}`,
         text: clean,
@@ -675,9 +758,9 @@ class SpeechQueueManager {
   }
 
   private interruptAndPlay(item: QueuedSpeechItem) {
-    if (this.playbackTimer) {
-      clearTimeout(this.playbackTimer);
-      this.playbackTimer = null;
+    if (this.safetyTimer) {
+      clearTimeout(this.safetyTimer);
+      this.safetyTimer = null;
     }
     this.activeItem = null;
     this.isProcessing = false;
@@ -699,7 +782,9 @@ class SpeechQueueManager {
       }
     }
     if (!next) return;
-    if (next.priority === 'TURN' && Date.now() - next.timestamp > 15000) {
+    const maxAgeMs = next.priority === 'TURN' ? 15000 : 12000;
+    if (Date.now() - next.timestamp > maxAgeMs) {
+      console.log('[VISION] Skipping stale queued guidance');
       this.processNext();
       return;
     }
@@ -709,8 +794,8 @@ class SpeechQueueManager {
   clearNavigationPrompts() {
     this.pendingQueue.delete('TURN');
     if (this.activeItem?.priority !== 'TURN') return;
-    if (this.playbackTimer) clearTimeout(this.playbackTimer);
-    this.playbackTimer = null;
+    if (this.safetyTimer) clearTimeout(this.safetyTimer);
+    this.safetyTimer = null;
     this.activeItem = null;
     this.isProcessing = false;
     useNavidoorStore.setState({ voiceState: 'thinking' });
@@ -731,29 +816,38 @@ class SpeechQueueManager {
       voiceState: 'speaking',
     });
 
-    speakAnnouncement(item.text, {
+    const speechRequest = speakAnnouncement(item.text, {
       rate: store.speechRate || 1.0,
       pitch: 1.0,
       interrupt: item.interrupt,
       languageCode: activeLang as any,
     });
+    item.speechId = getActiveSpeechId();
+    void speechRequest.then((speechId) => {
+      if (this.activeItem === item && speechId !== undefined) item.speechId = speechId;
+    });
 
-    const estDurationMs = Math.max(1800, item.text.length * 55 + 600);
-    this.playbackTimer = setTimeout(() => {
-      this.playbackTimer = null;
-      this.activeItem = null;
-      this.isProcessing = false;
-      if (useNavidoorStore.getState().voiceState === 'speaking') {
-        useNavidoorStore.setState({ voiceState: 'idle' });
+    if (this.safetyTimer) {
+      clearTimeout(this.safetyTimer);
+    }
+    const maxWaitMs = Math.max(5000, item.text.length * 85 + 1500);
+    this.safetyTimer = setTimeout(() => {
+      this.safetyTimer = null;
+      if (this.activeItem === item) {
+        this.activeItem = null;
+        this.isProcessing = false;
+        if (useNavidoorStore.getState().voiceState === 'speaking') {
+          useNavidoorStore.setState({ voiceState: 'idle' });
+        }
+        this.processNext();
       }
-      this.processNext();
-    }, estDurationMs);
+    }, maxWaitMs);
   }
 
   reset(stopActiveAudio: boolean = false) {
-    if (this.playbackTimer) {
-      clearTimeout(this.playbackTimer);
-      this.playbackTimer = null;
+    if (this.safetyTimer) {
+      clearTimeout(this.safetyTimer);
+      this.safetyTimer = null;
     }
     if (stopActiveAudio) {
       stopSpeech();
@@ -780,6 +874,13 @@ class ContinuousVisionManager {
   private minIntervalMs: number = 450;
   private lastFrameStartTime: number = 0;
 
+  // Bounded Continuous OCR state (Phase 2)
+  private ocrTargetIntervalMs: number = 1400; // ~0.7 FPS prevents overheating & PyTorch thrashing
+  private lastOcrFrameAt: number = 0;
+  private lastOcrSignature: string | null = null;
+  private lastOcrSkippedAt: number = 0;
+  private ocrDedup = new OcrAnnouncementTracker(9000);
+
   // Camera references
   private cameraRef: any = null;
   private videoRef: HTMLVideoElement | null = null;
@@ -792,6 +893,14 @@ class ContinuousVisionManager {
   private tracker = new TemporalTracker();
   private announcementManager = new AnnouncementManager();
   private speechQueue = new SpeechQueueManager();
+
+  isSpeakingQueuedGuidance() {
+    return this.speechQueue.isSpeaking();
+  }
+
+  flushQueuedGuidance() {
+    this.speechQueue.flush();
+  }
 
   // AppState subscription
   private appStateSubscription: any = null;
@@ -819,15 +928,84 @@ class ContinuousVisionManager {
     this.videoRef = ref;
   }
 
+  /**
+   * Captures a single JPEG base64 frame from either Web <video> or Native Expo CameraView.
+   * Used by on-demand OCR scans across Web, Android, and iOS.
+   */
+  public async captureFrameBase64(options?: {
+    quality?: number;
+    maxWidth?: number;
+  }): Promise<{ base64: string | null; uri: string | null; cleanup?: () => Promise<void> }> {
+    const quality = options?.quality ?? 0.65;
+    const maxWidth = options?.maxWidth ?? 960;
+    const store = useNavidoorStore.getState();
+
+    if (store.isSimulatedCamera) {
+      return { base64: null, uri: null };
+    }
+
+    if (Platform.OS === 'web') {
+      const video =
+        this.videoRef ||
+        (typeof document !== 'undefined' ? (document.querySelector('video') as HTMLVideoElement | null) : null);
+
+      if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) {
+        return { base64: null, uri: null };
+      }
+
+      const scale = video.videoWidth > maxWidth ? maxWidth / video.videoWidth : 1;
+      const targetW = Math.max(1, Math.round(video.videoWidth * scale));
+      const targetH = Math.max(1, Math.round(video.videoHeight * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return { base64: null, uri: null };
+
+      ctx.drawImage(video, 0, 0, targetW, targetH);
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : null;
+      return { base64, uri: dataUrl };
+    }
+
+    const cam = this.cameraRef || store.cameraRef;
+    if (!cam || typeof cam.takePictureAsync !== 'function') {
+      return { base64: null, uri: null };
+    }
+
+    try {
+      const photo = await cam.takePictureAsync({
+        base64: true,
+        quality,
+        shutterSound: false,
+        skipProcessing: false,
+      });
+      const uri = photo?.uri || null;
+      return {
+        base64: photo?.base64 || null,
+        uri,
+        cleanup: async () => {
+          if (uri && typeof FileSystem.deleteAsync === 'function') {
+            await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
+          }
+        },
+      };
+    } catch (err) {
+      console.warn('[ContinuousVisionManager] captureFrameBase64 error:', err);
+      return { base64: null, uri: null };
+    }
+  }
+
   public isPerceptionNeeded(): boolean {
     const store = useNavidoorStore.getState();
-    const isVisionMode = ['assist', 'navigate', 'read', 'medicine', 'transport'].includes(store.activeMode);
-    const isProfileOrModalActive = 
-      store.isFirstTimeUser || 
-      store.isProfileModalOpen || 
-      store.isSosModalOpen || 
-      store.isFamilyCompanionOpen || 
-      store.isDesignSystemOpen || 
+    const isVisionMode = ['assist', 'read', 'transport'].includes(store.activeMode);
+    const isProfileOrModalActive =
+      store.isFirstTimeUser ||
+      store.isProfileModalOpen ||
+      store.isSosModalOpen ||
+      store.isFamilyCompanionOpen ||
+      store.isDesignSystemOpen ||
       Boolean(store.isCapturedPhotoModalOpen) ||
       store.userRole !== 'navidoor_user';
 
@@ -886,6 +1064,9 @@ class ContinuousVisionManager {
     this.tracker.reset();
     this.announcementManager.reset();
     this.speechQueue.reset(false);
+    this.ocrDedup.reset();
+    this.lastOcrSignature = null;
+    this.lastOcrSkippedAt = 0;
   }
 
   pause() {
@@ -914,6 +1095,34 @@ class ContinuousVisionManager {
 
     const currentSession = this.sessionId;
     const now = Date.now();
+    const store = useNavidoorStore.getState();
+
+    // Branch to bounded low-FPS OCR loop when user is in READ mode
+    if (store.activeMode === 'read') {
+      const elapsedOcr = now - this.lastOcrFrameAt;
+      if (elapsedOcr < this.ocrTargetIntervalMs) {
+        this.scheduleNextFrame(this.ocrTargetIntervalMs - elapsedOcr);
+        return;
+      }
+
+      if (
+        this.isRequestInFlight ||
+        ocrVisionService.isBusy ||
+        store.isOcrScanning ||
+        store.voiceState !== 'idle'
+      ) {
+        this.scheduleNextFrame(600);
+        return;
+      }
+
+      if (!this.isPerceptionNeeded()) {
+        this.stop();
+        return;
+      }
+
+      await this.runContinuousOcrTick(currentSession);
+      return;
+    }
 
     const elapsedSinceLast = now - this.lastFrameStartTime;
     if (elapsedSinceLast < this.minIntervalMs) {
@@ -932,8 +1141,6 @@ class ContinuousVisionManager {
       this.stop();
       return;
     }
-
-    const store = useNavidoorStore.getState();
 
     this.isRequestInFlight = true;
     this.lastFrameStartTime = Date.now();
@@ -963,10 +1170,10 @@ class ContinuousVisionManager {
         if (cam && typeof cam.takePictureAsync === 'function') {
           try {
             const photo = await cam.takePictureAsync({
-              quality: 0.5,
+              quality: 0.25,
               shutterSound: false,
-              exif: true,
-              skipProcessing: false,
+              exif: false,
+              skipProcessing: true,
               base64: true,
             });
 
@@ -974,7 +1181,7 @@ class ContinuousVisionManager {
               base64Image = photo.base64;
               tempPhotoUri = photo.uri || null;
             }
-          } catch (camErr) {}
+          } catch (camErr) { }
         }
       }
 
@@ -996,19 +1203,23 @@ class ContinuousVisionManager {
         }
 
         if (yoloResult && yoloResult.success) {
+          if (this.consecutiveErrors > 0) console.log(`[VISION LOOP] Detection recovered after ${this.consecutiveErrors} failed frame(s)`);
           this.consecutiveErrors = 0;
           this.handleDetectionsResult(yoloResult, false);
         } else if (yoloResult && yoloResult.busy) {
           this.consecutiveErrors = Math.min(this.consecutiveErrors + 1, 5);
         } else {
           this.consecutiveErrors = Math.min(this.consecutiveErrors + 1, 10);
+          if (this.consecutiveErrors === 1 || this.consecutiveErrors % 5 === 0) {
+            console.error(`[VISION LOOP] Frame request failed (${this.consecutiveErrors} consecutive): ${yoloResult?.error || 'unknown YOLO error'}`);
+          }
         }
       }
     } catch (err) {
       this.consecutiveErrors = Math.min(this.consecutiveErrors + 1, 10);
     } finally {
       if (tempPhotoUri && Platform.OS !== 'web' && typeof FileSystem.deleteAsync === 'function') {
-        FileSystem.deleteAsync(tempPhotoUri, { idempotent: true }).catch(() => {});
+        FileSystem.deleteAsync(tempPhotoUri, { idempotent: true }).catch(() => { });
       }
       base64Image = null;
       tempPhotoUri = null;
@@ -1029,6 +1240,123 @@ class ContinuousVisionManager {
   }
 
   /**
+   * Bounded continuous OCR tick for READ mode:
+   * - Single-flight protected
+   * - Skips stationary unchanged camera frames (up to 5s window)
+   * - Deduplicates spoken announcements across a 9s cooldown
+   */
+  private async runContinuousOcrTick(currentSession: number) {
+    const store = useNavidoorStore.getState();
+    this.isRequestInFlight = true;
+    this.lastOcrFrameAt = Date.now();
+    let cleanupFn: (() => Promise<void>) | undefined;
+
+    try {
+      const captured = await this.captureFrameBase64({ quality: 0.45, maxWidth: 960 });
+      cleanupFn = captured?.cleanup;
+      const base64 = captured?.base64;
+
+      if (!this.isRunning || this.sessionId !== currentSession) {
+        return;
+      }
+
+      if (base64) {
+        const nextSig = computeFrameSignature(base64);
+        const changed = isFrameSignificantlyDifferent(this.lastOcrSignature, nextSig);
+        const sinceSkip = Date.now() - this.lastOcrSkippedAt;
+
+        if (!changed && sinceSkip < 5000) {
+          return;
+        }
+
+        this.lastOcrSignature = nextSig;
+        this.lastOcrSkippedAt = Date.now();
+        this.abortController = new AbortController();
+
+        const ocrResult = await ocrVisionService.analyzeFrame(
+          base64,
+          store.activeLanguageCode || 'en',
+          'glance',
+          undefined,
+          false,
+          this.abortController.signal,
+          true // fastGlance: skip slow LLM call on background loop
+        );
+
+        if (!this.isRunning || this.sessionId !== currentSession) {
+          return;
+        }
+
+        if (ocrResult?.busy) {
+          return;
+        }
+
+        if (ocrResult && ocrResult.success) {
+          this.consecutiveErrors = 0;
+          if (ocrResult.text) {
+            const announcement = ocrResult.spokenSummary || ocrResult.text;
+            const shouldSpeak = this.ocrDedup.shouldAnnounce(
+              ocrResult.text,
+              announcement,
+              Date.now()
+            );
+
+            const sentences = splitIntoReadableChunks(ocrResult.text, ocrResult.lines || []);
+            useNavidoorStore.setState({
+              ocrLines: ocrResult.lines || [],
+              ocrSentences: sentences.length > 0 ? sentences : [announcement],
+              ocrSentenceIndex: 0,
+              detectedOcrCategory: ocrResult.category,
+              ocrStructuredData: ocrResult.structuredData,
+              ocrLanguageInfo: ocrResult.languageInfo || null,
+              activeReadText: ocrResult.text,
+              ...(shouldSpeak
+                ? {
+                    lastAnnouncement: announcement,
+                    currentInsight: {
+                      id: `ocr-live-${Date.now()}`,
+                      text: announcement,
+                      type: 'info',
+                    },
+                  }
+                : {}),
+            });
+
+            if (shouldSpeak && useNavidoorStore.getState().voiceState === 'idle') {
+              try {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              } catch (e) {}
+              useNavidoorStore.getState().speak(announcement, false);
+            }
+          } else {
+            useNavidoorStore.setState({ ocrLines: [] });
+          }
+        } else {
+          this.consecutiveErrors = Math.min(this.consecutiveErrors + 1, 10);
+        }
+      }
+    } catch {
+      this.consecutiveErrors = Math.min(this.consecutiveErrors + 1, 10);
+    } finally {
+      if (cleanupFn) {
+        await cleanupFn().catch(() => {});
+      }
+      this.isRequestInFlight = false;
+      this.abortController = null;
+
+      const elapsed = Date.now() - this.lastOcrFrameAt;
+      let nextDelay = Math.max(this.ocrTargetIntervalMs - elapsed, 250);
+      if (this.consecutiveErrors > 2) {
+        nextDelay = Math.min(nextDelay * 2, 4000);
+      }
+
+      if (this.isRunning) {
+        this.scheduleNextFrame(nextDelay);
+      }
+    }
+  }
+
+  /**
    * Handles detection response: updates temporal tracker, UI objects, and coordinates speech
    */
   private handleDetectionsResult(result: YoloAnalysisResult, isForcedScan: boolean = false) {
@@ -1039,8 +1367,10 @@ class ContinuousVisionManager {
     const activeTracks = this.tracker.update(rawDetections, now);
     const confirmedTracks = this.tracker.getConfirmedTracks();
 
-    // 2. Map tracks to UI objects with stable IDs and smoothed coordinates
-    const mappedObjects = activeTracks.map((t: TrackedObject) => ({
+    // 2. Map only the single highest-focus confirmed track to UI objects
+    const prioritizedTracks = this.announcementManager.sortByFocusAndRisk(confirmedTracks);
+
+    const mappedObjects = prioritizedTracks.slice(0, 1).map((t: TrackedObject) => ({
       id: t.trackId,
       classId: t.classId,
       label: t.classLabel,
@@ -1057,9 +1387,25 @@ class ContinuousVisionManager {
     }));
 
     // 3. Always update store visual indicators
-    useNavidoorStore.setState({
-      detectedObjects: mappedObjects,
-    });
+    const visionSnapshot = {
+      capturedAt: now,
+      objects: rawDetections.map((detection: any) => {
+        const bbox = detection.normalized_bbox || detection.bbox || [0, 0, 1, 1];
+        const centerX = (Number(bbox[0]) + Number(bbox[2])) / 2;
+        return {
+          label: detection.class || detection.label || 'object',
+          confidence: Number(detection.confidence) || 0,
+          bbox,
+          position: centerX < 0.4 ? 'left' : centerX > 0.6 ? 'right' : 'center',
+          distanceMeters: Number(detection.distance_meters ?? detection.distanceMeters) || null,
+        };
+      }),
+      guidance: result.voice_guidance || '',
+      pathState: result.safe_path?.path_state || 'UNKNOWN',
+      visibilityIssue: result.safe_path?.scene_metrics?.visibility_issue || null,
+    };
+    console.log(`[VISION] Latest snapshot updated: objects=${visionSnapshot.objects.length} labels=${visionSnapshot.objects.map((o: any) => o.label).join(',') || '<none>'} path=${visionSnapshot.pathState}`);
+    useNavidoorStore.setState({ detectedObjects: mappedObjects, visionSnapshot });
 
     // 4. Centralized Announcement & Prioritized Speech Coordination
     this.coordinateVisionSpeech(confirmedTracks, result, isForcedScan, now);
@@ -1076,12 +1422,9 @@ class ContinuousVisionManager {
   ) {
     const store = useNavidoorStore.getState();
 
-    // Suppress vision speech while user interacts with mic
-    if (store.voiceState === 'listening' || store.voiceState === 'thinking') {
-      return;
-    }
-
     const pathState = rawResult.safe_path?.path_state || 'UNKNOWN';
+    const isFlatSurface = Boolean(rawResult.safe_path?.scene_metrics?.is_flat_surface);
+    const visibilityIssue = rawResult.safe_path?.scene_metrics?.visibility_issue || null;
 
     // Forced scan on demand
     if (isForcedScan) {
@@ -1090,9 +1433,11 @@ class ContinuousVisionManager {
         const primary = confirmedTracks[0];
         scanText = this.announcementManager.formatGuidance(primary, 'INFO', store.activeLanguageCode || 'en');
       } else if (pathState === 'PATH_OBSTRUCTED') {
-        scanText = this.announcementManager.getSurfaceMessage(store.activeLanguageCode || 'en');
+        scanText = isFlatSurface
+          ? this.announcementManager.getSurfaceMessage(store.activeLanguageCode || 'en')
+          : this.announcementManager.getObstacleMessage(store.activeLanguageCode || 'en');
       } else if (pathState === 'VISIBILITY_REDUCED') {
-        scanText = this.announcementManager.getVisibilityMessage(store.activeLanguageCode || 'en');
+        scanText = this.announcementManager.getVisibilityMessage(store.activeLanguageCode || 'en', visibilityIssue);
       } else if (pathState === 'PATH_CLEAR') {
         scanText = this.announcementManager.getClearPathMessage(store.activeLanguageCode || 'en');
       } else {
@@ -1107,7 +1452,9 @@ class ContinuousVisionManager {
       confirmedTracks,
       store.activeLanguageCode || 'en',
       now,
-      pathState
+      pathState,
+      isFlatSurface,
+      visibilityIssue
     );
 
     if (!decision.shouldAnnounce || !decision.text) {
@@ -1118,12 +1465,12 @@ class ContinuousVisionManager {
     if (decision.priority === 'CRITICAL') {
       if (now - this.lastBeepTime > 800) {
         this.lastBeepTime = now;
-        try { playObstacleBeep(880, 120); } catch (e) {}
+        try { playObstacleBeep(880, 120); } catch (e) { }
       }
     } else if (decision.priority === 'WARNING') {
       if (now - this.lastBeepTime > 1500) {
         this.lastBeepTime = now;
-        try { playObstacleBeep(600, 100); } catch (e) {}
+        try { playObstacleBeep(600, 100); } catch (e) { }
       }
     }
 
@@ -1146,6 +1493,11 @@ class ContinuousVisionManager {
     }
     if (!this.isRunning) {
       this.start();
+    }
+    if (store.activeMode === 'read') {
+      this.lastOcrSignature = null;
+      this.ocrDedup.reset();
+      this.lastOcrFrameAt = 0;
     }
     this.processSingleTick();
   }

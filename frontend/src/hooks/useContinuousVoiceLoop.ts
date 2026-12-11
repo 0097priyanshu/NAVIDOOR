@@ -1,14 +1,11 @@
 import { useEffect, useRef } from 'react';
-import { setSpeechCompletionHandler } from '../utils/speechUtils';
+import { addSpeechCompletionListener } from '../utils/speechUtils';
 import { useNavidoorStore } from '../store/useNavidoorStore';
 import { continuousVisionManager } from '../services/continuousVisionManager';
 
 export type ContinuousVoiceState = 'IDLE' | 'LISTENING' | 'PROCESSING' | 'SPEAKING';
 
-/**
- * Keeps the existing voice pipeline hands-free. RecordingService owns the
- * metered VAD and invokes the store callback after its silence window.
- */
+/** Hands-free listening/reply loop, enabled by default for the NAVIDOOR user screen. */
 export function useContinuousVoiceLoop(enabled: boolean): ContinuousVoiceState {
   const stateRef = useRef<ContinuousVoiceState>('IDLE');
   const enabledRef = useRef(enabled);
@@ -18,25 +15,40 @@ export function useContinuousVoiceLoop(enabled: boolean): ContinuousVoiceState {
 
   useEffect(() => {
     let disposed = false;
+    let restartTimer: ReturnType<typeof setTimeout> | null = null;
+    let previousVoiceState = useNavidoorStore.getState().voiceState;
+
+    const scheduleListening = (delayMs: number) => {
+      if (restartTimer) clearTimeout(restartTimer);
+      console.log(`[VOICE LOOP] Restart listening scheduled in ${delayMs}ms`);
+      restartTimer = setTimeout(() => {
+        restartTimer = null;
+        void startListening();
+      }, delayMs);
+    };
 
     const startListening = async (oneShot = false) => {
       if (disposed || (!enabledRef.current && !oneShot) || startInFlightRef.current) return;
       const store = useNavidoorStore.getState();
-      if (store.voiceState !== 'idle') return;
+      if (store.voiceState !== 'idle' || store.isFirstTimeUser || store.userRole !== 'navidoor_user') return;
 
       startInFlightRef.current = true;
-      stateRef.current = 'LISTENING';
+      console.log('[VOICE LOOP] Restarting listening');
       try {
         await store.startVoiceListening();
       } catch (error) {
-        console.error('[ContinuousVoiceLoop] Unable to start microphone:', error);
-        stateRef.current = 'IDLE';
+        console.error('[VOICE LOOP] Microphone start failed:', error);
+        useNavidoorStore.setState({ voiceState: 'idle' });
       } finally {
         startInFlightRef.current = false;
+        if (enabledRef.current && useNavidoorStore.getState().voiceState === 'idle') {
+          scheduleListening(1500);
+        }
       }
     };
 
-    setSpeechCompletionHandler((event) => {
+    const removeCompletionListener = addSpeechCompletionListener((event) => {
+      console.log(`[VOICE LOOP] TTS completion: ${event}`);
       if (disposed) return;
 
       const store = useNavidoorStore.getState();
@@ -47,10 +59,13 @@ export function useContinuousVoiceLoop(enabled: boolean): ContinuousVoiceState {
         return;
       }
 
-      // stopVoice() changes the store state before stopping speech, so an
-      // explicit stop/exit can never be mistaken for natural TTS completion.
       if (store.voiceState !== 'speaking') {
         stateRef.current = 'IDLE';
+        return;
+      }
+
+      // If queued vision/navigation guidance is actively speaking, wait for its completion event.
+      if (continuousVisionManager.isSpeakingQueuedGuidance()) {
         return;
       }
 
@@ -65,54 +80,60 @@ export function useContinuousVoiceLoop(enabled: boolean): ContinuousVoiceState {
         console.warn('[ContinuousVoiceLoop] TTS ended with an error; restarting listening.');
       }
       store.setVoiceState('idle');
-      stateRef.current = 'LISTENING';
-      void startListening(listenOnce);
+      if (listenOnce) {
+        stateRef.current = 'LISTENING';
+        void startListening(true);
+      } else {
+        scheduleListening(400);
+      }
     });
 
     const unsubscribe = useNavidoorStore.subscribe((store) => {
+      if (store.voiceState !== previousVoiceState) {
+        console.log(`[VOICE LOOP] ${previousVoiceState} -> ${store.voiceState}`);
+        previousVoiceState = store.voiceState;
+      }
       if (store.voiceState === 'listening') stateRef.current = 'LISTENING';
       else if (store.voiceState === 'thinking') stateRef.current = 'PROCESSING';
       else if (store.voiceState === 'speaking') stateRef.current = 'SPEAKING';
-      else if (store.voiceState === 'idle' && !enabledRef.current) stateRef.current = 'IDLE';
+      else {
+        stateRef.current = 'IDLE';
+        if (enabledRef.current) {
+          continuousVisionManager.flushQueuedGuidance();
+          scheduleListening(600);
+        }
+      }
     });
 
-    void startListening();
+    if (enabledRef.current) scheduleListening(0);
 
     return () => {
       disposed = true;
-      setSpeechCompletionHandler(null);
+      removeCompletionListener();
       unsubscribe();
+      if (restartTimer) clearTimeout(restartTimer);
+      restartTimer = null;
       stateRef.current = 'IDLE';
-      const store = useNavidoorStore.getState();
-      const cleanup = store.voiceState === 'listening'
-        ? store.stopVoiceListening()
-        : Promise.resolve();
-      store.stopVoice();
-      void cleanup.catch((error) => {
-        console.warn('[ContinuousVoiceLoop] Microphone cleanup failed:', error);
-      });
     };
   }, []);
 
   useEffect(() => {
     if (enabled) {
-      const store = useNavidoorStore.getState();
-      if (store.voiceState === 'idle' && !startInFlightRef.current) {
-        startInFlightRef.current = true;
-        void store.startVoiceListening().finally(() => {
-          startInFlightRef.current = false;
-        });
+      if (useNavidoorStore.getState().voiceState === 'idle') {
+        // The state subscription above restarts after this change.
+        useNavidoorStore.setState({ voiceState: 'idle' });
       }
-    } else {
-      stateRef.current = 'IDLE';
-      const store = useNavidoorStore.getState();
-      continuousVisionManager.clearNavigationPrompts();
-      const cleanup = store.voiceState === 'listening'
-        ? store.stopVoiceListening()
-        : Promise.resolve();
-      store.stopVoice();
-      void cleanup;
+      return;
     }
+
+    stateRef.current = 'IDLE';
+    const store = useNavidoorStore.getState();
+    continuousVisionManager.clearNavigationPrompts();
+    const cleanup = store.voiceState === 'listening'
+      ? store.stopVoiceListening()
+      : Promise.resolve();
+    store.stopVoice();
+    void cleanup;
   }, [enabled]);
 
   return stateRef.current;

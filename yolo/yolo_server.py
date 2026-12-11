@@ -36,11 +36,12 @@ app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
 
 PORT = int(os.environ.get("YOLO_PORT", 5003))
 
-# Initialize YOLO Detector once at startup (confidence 0.28 for balanced precision & recall)
-detector = YOLODetector(model_name="yolo11n.pt", confidence_threshold=0.28)
+# Initialize YOLO Detector once at startup (confidence 0.50 to suppress indoor false positives)
+detector = YOLODetector(model_name="yolo11n.pt", confidence_threshold=0.50)
 
 # Single-flight concurrency lock to prevent overlapping inference on the same model
 inference_lock = threading.Lock()
+processed_frame_count = 0
 
 @app.errorhandler(413)
 def request_too_large(_error):
@@ -65,6 +66,7 @@ def _process_frame_request(filter_type=None):
     - Validates payload size and image dimensions
     - Explicitly cleans up image buffers to prevent Python memory bloat
     """
+    global processed_frame_count
     acquired = inference_lock.acquire(blocking=False)
     if not acquired:
         return jsonify({
@@ -122,7 +124,10 @@ def _process_frame_request(filter_type=None):
             return jsonify({"success": False, "error": "Image dimensions exceed the 20 megapixel limit"}), 413
 
         # Ask JPEG decoders to downsample before allocating the full-resolution image.
-        pil_img.draft("RGB", (1280, 1280))
+        try:
+            pil_img.draft("RGB", (640, 640))
+        except Exception:
+            pass
 
         # Correct camera sensor orientation via EXIF metadata (crucial for portrait mobile captures)
         try:
@@ -134,19 +139,23 @@ def _process_frame_request(filter_type=None):
         req_orientation = None
         if request.is_json and data:
             req_orientation = data.get("orientation")
+        elif request.form:
+            req_orientation = request.form.get("orientation")
         if req_orientation == "portrait" and pil_img.width > pil_img.height:
             # Rotated landscape sensor buffer from mobile camera
             pil_img = pil_img.rotate(270, expand=True)
 
         # Validate decoded image dimensions (support any smartphone resolution up to 8K)
         width, height = pil_img.size
+        original_dimensions = (width, height)
         if width < 16 or height < 16 or width > 8192 or height > 8192:
             print(f"[YOLO 400] Invalid frame dimensions: {width}x{height}")
             return jsonify({"success": False, "error": f"Invalid frame dimensions: {width}x{height}"}), 400
 
-        # Downscale before converting to RGB to avoid a full-size three-channel copy.
-        if width > 1280 or height > 1280:
-            pil_img.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
+        # Downscale large mobile images to max 640px before RGB conversion to save RAM and accelerate inference
+        if width > 640 or height > 640:
+            pil_img.thumbnail((640, 640), Image.Resampling.BILINEAR)
+            print(f"[VISION FRAME] Downscaled for inference: {original_dimensions[0]}x{original_dimensions[1]} -> {pil_img.width}x{pil_img.height}; no brightness adjustment")
         if pil_img.mode != "RGB":
             rgb_image = pil_img.convert("RGB")
             pil_img.close()
@@ -175,6 +184,8 @@ def _process_frame_request(filter_type=None):
         return jsonify(result)
 
     except Exception as e:
+        import traceback
+        print(f"[YOLO ERROR] Frame request failed: {e}\n{traceback.format_exc()}", flush=True)
         return jsonify({"success": False, "error": str(e)}), 500
 
     finally:
@@ -192,6 +203,10 @@ def _process_frame_request(filter_type=None):
         except Exception:
             pass
         inference_lock.release()
+        processed_frame_count += 1
+        if processed_frame_count % 60 == 0:
+            collected = gc.collect()
+            print(f"[YOLO HEALTH] Processed {processed_frame_count} frames; garbage-collected {collected} objects", flush=True)
 
 @app.route("/detect", methods=["POST"])
 def detect_objects():

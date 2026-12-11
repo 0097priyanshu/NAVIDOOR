@@ -84,6 +84,7 @@ class SceneAnalyzer:
                     image_stats = ImageStat.Stat(gray)
                     mean_brightness = float(image_stats.mean[0])
                     contrast_std = float(image_stats.stddev[0])
+                    print(f"[VISION LIGHTING] brightness={mean_brightness:.1f} threshold_dark={self.min_brightness:.1f} threshold_bright={self.max_brightness:.1f} contrast={contrast_std:.1f} frame={gray.width}x{gray.height}")
 
                     # Analyze central walking corridor texture (middle 50% vertical, middle 40% horizontal)
                     h, w = gray.height, gray.width

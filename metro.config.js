@@ -18,6 +18,8 @@ const SINGLETON_PACKAGES = [
 
 const config = getDefaultConfig(projectRoot);
 
+// Ensure singleton dependencies resolve to frontend/node_modules so no duplicate react/react-native exists.
+config.resolver.disableHierarchicalLookup = true;
 config.resolver.nodeModulesPaths = [frontendNodeModules, rootNodeModules];
 
 config.resolver.extraNodeModules = {

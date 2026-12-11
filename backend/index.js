@@ -30,6 +30,15 @@ const { createRouteHandler, createRoutesHandler, routeService } = require('./ser
 
 const app = express();
 const PORT = process.env.PORT || 5001;
+const latestVisionBySession = new Map();
+const VISION_SNAPSHOT_MAX_AGE_MS = 3000;
+
+const snapshotAgeMs = (snapshot) => {
+  const capturedAt = Number(snapshot?.capturedAt);
+  if (!Number.isFinite(capturedAt)) return Infinity;
+  const age = Date.now() - capturedAt;
+  return age >= 0 ? age : Infinity;
+};
 
 // Setup temp directory for real microphone recording files
 const tempDir = path.join(__dirname, 'temp');
@@ -109,10 +118,29 @@ app.post(['/api/vision/detect', '/api/yolo/detect'], async (req, res) => {
       return res.status(400).json({ success: false, error: 'Image base64 payload is required.' });
     }
     const result = await yoloClientService.detectFrame(image, language);
+    if (result?.success && req.body.sessionId) {
+      latestVisionBySession.set(String(req.body.sessionId), { ...result, capturedAt: Date.now() });
+    }
     res.json(result);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
+});
+
+app.post('/api/vision/snapshot', (req, res) => {
+  const { sessionId, snapshot } = req.body || {};
+  if (typeof sessionId !== 'string' || !sessionId || !snapshot || !Array.isArray(snapshot.objects)) {
+    console.warn('[VISION CACHE] Rejected invalid snapshot payload');
+    return res.status(400).json({ success: false, error: 'sessionId and snapshot.objects are required.' });
+  }
+  latestVisionBySession.set(sessionId, snapshot);
+  const now = Date.now();
+  for (const [id, cached] of latestVisionBySession.entries()) {
+    if (snapshotAgeMs(cached) > VISION_SNAPSHOT_MAX_AGE_MS) latestVisionBySession.delete(id);
+  }
+  if (latestVisionBySession.size > 100) latestVisionBySession.delete(latestVisionBySession.keys().next().value);
+  console.log(`[VISION CACHE] Updated session=${sessionId} objects=${snapshot.objects.length} ageMs=${now - Number(snapshot.capturedAt || now)}`);
+  res.json({ success: true });
 });
 
 app.post(['/api/vision/detect-bus', '/api/yolo/bus'], async (req, res) => {
@@ -147,18 +175,70 @@ app.get('/api/ocr/health', async (req, res) => {
   res.json(status);
 });
 
+const desiredServices = { yolo: false, ocr: false };
+const serviceStopTimers = { yolo: null, ocr: null };
+
+app.post('/api/services/mode', async (req, res) => {
+  const { yolo = false, ocr = false, mode = 'unknown' } = req.body || {};
+  desiredServices.yolo = Boolean(yolo);
+  desiredServices.ocr = Boolean(ocr);
+
+  if (serviceStopTimers.yolo) { clearTimeout(serviceStopTimers.yolo); serviceStopTimers.yolo = null; }
+  if (serviceStopTimers.ocr) { clearTimeout(serviceStopTimers.ocr); serviceStopTimers.ocr = null; }
+
+  console.log(`[ServiceLifecycle] mode="${mode}" -> yolo=${desiredServices.yolo}, ocr=${desiredServices.ocr}`);
+
+  if (desiredServices.yolo) {
+    yoloClientService.ensureServerRunning(500);
+  } else {
+    serviceStopTimers.yolo = setTimeout(() => {
+      if (!desiredServices.yolo) yoloClientService.stopServer();
+    }, 1500);
+  }
+
+  if (desiredServices.ocr) {
+    ocrClientService.ensureServerRunning(500);
+  } else {
+    serviceStopTimers.ocr = setTimeout(() => {
+      if (!desiredServices.ocr) ocrClientService.stopServer();
+    }, 1500);
+  }
+
+  res.json({ success: true, desired: { ...desiredServices } });
+});
+
 app.post('/api/ocr/analyze', async (req, res) => {
   try {
-    const { image, language = 'en', mode = 'glance', categoryHint = null, generateAudio = false, userPhone = null, uid = null } = req.body;
+    const {
+      image,
+      language = 'en',
+      mode = 'glance',
+      categoryHint = null,
+      generateAudio = false,
+      fastGlance = false,
+      userPhone = null,
+      uid = null,
+    } = req.body;
     if (!image) {
       return res.status(400).json({ success: false, error: 'Image base64 payload is required.' });
     }
 
+    await ocrClientService.ensureServerRunning(25000);
     // Step 1: Run OCR through Python microservice (Port 5004)
-    const rawOcr = await ocrClientService.readFrame(image, mode, categoryHint);
+    const rawOcr = await ocrClientService.readFrame(image, mode, categoryHint, language);
+
+    if (rawOcr?.busy) {
+      return res.status(429).json({
+        success: false,
+        busy: true,
+        error: rawOcr.error || 'OCR engine busy processing previous frame.',
+      });
+    }
 
     // Step 2: Semantic LLM entity extraction & accessible announcement formulation
-    const semanticResult = await ocrSemanticService.processSemanticResult(rawOcr, language);
+    const semanticResult = await ocrSemanticService.processSemanticResult(rawOcr, language, {
+      skipLlm: Boolean(fastGlance),
+    });
 
     // Step 3: Optional Neural Speech Synthesis via IndicF5
     let audioUrl = null;
@@ -176,15 +256,17 @@ app.post('/api/ocr/analyze', async (req, res) => {
     }
 
     // Broadcast reading event to family companion / caregiver portal in real time
-    io.emit('ocr_reading_event', {
-      category: semanticResult.category,
-      spokenSummary: semanticResult.spokenSummary,
-      text: semanticResult.rawText,
-      timestamp: Date.now()
-    });
+    if (!fastGlance) {
+      io.emit('ocr_reading_event', {
+        category: semanticResult.category,
+        spokenSummary: semanticResult.spokenSummary,
+        text: semanticResult.rawText,
+        timestamp: Date.now()
+      });
+    }
 
-    // Non-blocking async persistence to Neon Postgres
-    if (semanticResult.rawText) {
+    // Non-blocking async persistence to Neon Postgres (manual/deep scans only, never continuous ticks)
+    if (semanticResult.rawText && !fastGlance) {
       databaseService.logOcrScan({
         phone: userPhone,
         uid,
@@ -204,6 +286,7 @@ app.post('/api/ocr/analyze', async (req, res) => {
       structuredData: semanticResult.structuredData,
       spokenSummary: semanticResult.spokenSummary,
       quality: semanticResult.quality,
+      languageInfo: rawOcr?.language_info || null,
       inferenceTimeMs: semanticResult.inferenceTimeMs,
       audioBase64,
       audioUrl
@@ -216,12 +299,20 @@ app.post('/api/ocr/analyze', async (req, res) => {
 
 app.post('/api/ocr/glance', async (req, res) => {
   try {
-    const { image, language = 'en' } = req.body;
+    const { image, language = 'en', categoryHint = null } = req.body;
     if (!image) {
       return res.status(400).json({ success: false, error: 'Image base64 payload is required.' });
     }
-    const rawOcr = await ocrClientService.glanceScan(image);
-    const result = await ocrSemanticService.processSemanticResult(rawOcr, language);
+    await ocrClientService.ensureServerRunning(25000);
+    const rawOcr = await ocrClientService.glanceScan(image, categoryHint, language);
+    if (rawOcr?.busy) {
+      return res.status(429).json({
+        success: false,
+        busy: true,
+        error: rawOcr.error || 'OCR engine busy processing previous frame.',
+      });
+    }
+    const result = await ocrSemanticService.processSemanticResult(rawOcr, language, { skipLlm: true });
     res.json(result);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -264,10 +355,27 @@ app.post('/api/translate', async (req, res) => {
 // 4. AI Assistant Query Endpoint (Local Ollama LLM Reasoning Engine)
 app.post('/api/chat', async (req, res) => {
   try {
-    const { query, language = 'en', context = {}, sessionId = 'default' } = req.body;
+    const { query, language = 'en', context: requestContext = {}, sessionId: requestedSessionId = 'default' } = req.body;
+    const sessionId = String(requestedSessionId || 'default').slice(0, 128);
     if (!query) {
       return res.status(400).json({ success: false, error: 'Query parameter is required.' });
     }
+
+    const attachedSnapshot = requestContext?.visionSnapshot;
+    const cachedSnapshot = latestVisionBySession.get(sessionId);
+    const attachedAgeMs = snapshotAgeMs(attachedSnapshot);
+    const cachedAgeMs = snapshotAgeMs(cachedSnapshot);
+    const attachedFresh = attachedAgeMs <= VISION_SNAPSHOT_MAX_AGE_MS;
+    const cachedFresh = cachedAgeMs <= VISION_SNAPSHOT_MAX_AGE_MS;
+    const visionSnapshot = attachedFresh && (!cachedFresh || attachedAgeMs <= cachedAgeMs)
+      ? attachedSnapshot : (cachedFresh ? cachedSnapshot : null);
+    const usedObjects = visionSnapshot?.objects || visionSnapshot?.detections || [];
+    const attachedObjects = attachedSnapshot?.objects || attachedSnapshot?.detections || [];
+    const cachedObjects = cachedSnapshot?.objects || cachedSnapshot?.detections || [];
+    const labels = usedObjects.map((object) => object.label || object.class || 'object');
+    console.log(`[VISION CONTEXT] session=${sessionId} attachedCount=${attachedObjects.length} attachedLabels=${attachedObjects.map((o) => o.label || o.class).join(',') || '<none>'} attachedAgeMs=${Number.isFinite(attachedAgeMs) ? attachedAgeMs : 'unknown'} attachedFresh=${attachedFresh} cachedCount=${cachedObjects.length} cachedAgeMs=${Number.isFinite(cachedAgeMs) ? cachedAgeMs : 'unknown'} used=${visionSnapshot ? (visionSnapshot === attachedSnapshot ? 'attached' : 'cache') : 'none/stale'} labels=${labels.join(',') || '<none>'}`);
+    if (visionSnapshot) latestVisionBySession.set(sessionId, visionSnapshot);
+    const context = { ...requestContext, visionSnapshot };
 
     const result = await aiAssistantService.processQuery(query, language, context, sessionId);
     const answer = typeof result === 'string' ? result : (result.answer || '');
@@ -302,9 +410,13 @@ app.post('/api/stt', upload.single('audio'), async (req, res) => {
   let uploadedPath = req.file?.path;
   let convertedPath = null;
   try {
-    const languageCode = req.body.language || 'en';
+    const candidateLanguage = req.body.language;
+    const languageCode = typeof candidateLanguage === 'string' && /^[a-z]{2}$/i.test(candidateLanguage)
+      ? candidateLanguage.toLowerCase() : 'en';
     const sourceUri = req.body.sourceUri || 'mobile_mic';
+    console.log(`[API /api/stt] Request received: language=${languageCode} source=${sourceUri} bytes=${req.file?.size || 0}`);
     if (!req.file || !fs.existsSync(req.file.path) || req.file.size <= 0) {
+      console.warn('[API /api/stt] Early return: missing or empty audio upload');
       return res.status(400).json({ success: false, error: 'Audio upload missing or empty. Expected multipart field "audio".' });
     }
     const filePath = req.file.path;
@@ -327,6 +439,7 @@ app.post('/api/stt', upload.single('audio'), async (req, res) => {
     const result = await whisperService.transcribeAudio(filePath, languageCode);
     convertedPath = result.real16kWavPath;
     if (!result.text || !result.text.trim()) {
+      console.warn('[API /api/stt] Response: no transcript recognized');
       return res.status(422).json({
         success: false,
         error: 'No speech was recognized in the uploaded recording.',
@@ -335,6 +448,7 @@ app.post('/api/stt', upload.single('audio'), async (req, res) => {
       });
     }
 
+    console.log(`[API /api/stt] Response transcript (${result.text.trim().length} chars): "${result.text.trim()}" | language=${result.language}`);
     res.json({
       success: true,
       transcription: result.text,
@@ -746,3 +860,11 @@ app.post('/api/location', async (req, res) => {
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[NAVIDOOR Node.js + Express.js + Socket.IO Backend] Server running on http://0.0.0.0:${PORT} (LAN accessible)`);
 });
+
+const shutdownVisionServices = () => {
+  yoloClientService.stopServer();
+  ocrClientService.stopServer();
+  process.exit(0);
+};
+process.on('SIGINT', shutdownVisionServices);
+process.on('SIGTERM', shutdownVisionServices);
