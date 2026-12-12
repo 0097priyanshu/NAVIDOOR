@@ -1,10 +1,11 @@
 import React, { useRef, useEffect } from 'react';
-import { StyleSheet, PanResponder, View, Platform } from 'react-native';
+import { StyleSheet, PanResponder, View, Platform, BackHandler } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useNavidoorStore } from './src/store/useNavidoorStore';
 import { CameraViewCanvas } from './src/components/camera/CameraViewCanvas';
 import { CameraHeader } from './src/components/header/CameraHeader';
+import { HomeDashboard } from './src/components/home/HomeDashboard';
 import { RotatingAIModeWheel } from './src/components/navigation/RotatingAIModeWheel';
 import { SectionViewPanel } from './src/components/overlays/SectionViewPanel';
 import { VoiceOnboardingModal } from './src/components/onboarding/VoiceOnboardingModal';
@@ -13,19 +14,50 @@ import { FamilyCompanionModal } from './src/components/family/FamilyCompanionMod
 import { FamilyQRCodeModal } from './src/components/family/FamilyQRCodeModal';
 import { DesignSystemModal } from './src/components/designSystem/DesignSystemModal';
 import { SectionToastNotification } from './src/components/overlays/SectionToastNotification';
-import { RoleSelectionScreen } from './src/components/onboarding/RoleSelectionScreen';
 import { FamilyAuthScreen } from './src/components/family/FamilyAuthScreen';
 import { FamilyModeContainer } from './src/components/family/FamilyModeContainer';
 import { FamilyRequestReceivedModal } from './src/components/family/FamilyRequestReceivedModal';
 import { VoiceMicOverlay } from './src/components/common/VoiceMicOverlay';
 import * as Haptics from 'expo-haptics';
+import { subscribeScreenReaderStatus } from './src/utils/accessibilityUtils';
+import { useMedicineReminders } from './src/hooks/useMedicineReminders';
 
 export default function App() {
-  const { cycleNextMode, cyclePrevMode, userRole, familyUser } = useNavidoorStore();
+  const { cycleNextMode, cyclePrevMode, userRole, familyUser, activeMode } = useNavidoorStore();
+  useMedicineReminders();
 
   // Hydrate offline cache immediately and sync with Neon Postgres in background
   useEffect(() => {
     useNavidoorStore.getState().hydrateFromStorageAndBackend();
+    return subscribeScreenReaderStatus((enabled) => {
+      useNavidoorStore.getState().setScreenReaderEnabled(enabled);
+    });
+  }, []);
+
+  // Android hardware back button: return naturally from feature screens/modals before exiting
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      const store = useNavidoorStore.getState();
+      if (store.isProfileModalOpen) {
+        store.setIsProfileModalOpen(false);
+        return true;
+      }
+      if (store.isSosModalOpen) {
+        store.setSosModalOpen(false);
+        return true;
+      }
+      if (store.isFamilyCompanionOpen) {
+        store.setFamilyCompanionOpen(false);
+        return true;
+      }
+      if (store.userRole === 'navidoor_user' && store.activeMode !== 'home') {
+        store.goBackMode();
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
   }, []);
 
   // 1. Triple-Tap Anywhere on Screen Detection for Emergency SOS
@@ -91,6 +123,11 @@ export default function App() {
         return false;
       },
       onMoveShouldSetPanResponderCapture: (_, gestureState) => {
+        // Keep map pan gestures uninterrupted in Map Navigation mode;
+        // mode switching remains available via the bottom wheel dock.
+        if (useNavidoorStore.getState().activeMode === 'navigate') {
+          return false;
+        }
         // If user is swiping horizontally, cancel tap sequence so swipe isn't counted as taps
         if (Math.abs(gestureState.dx) > 15) {
           tapHistoryRef.current = [];
@@ -118,12 +155,7 @@ export default function App() {
   ).current;
 
   const renderContent = () => {
-    // 1. Role Selection Screen (App Launch)
-    if (userRole === 'undecided') {
-      return <RoleSelectionScreen />;
-    }
-
-    // 2. Family Caregiver Mode Experience
+    // 1. Family Caregiver Mode Experience (when explicitly switched to family_member)
     if (userRole === 'family_member') {
       if (!familyUser) {
         return <FamilyAuthScreen />;
@@ -131,13 +163,16 @@ export default function App() {
       return <FamilyModeContainer />;
     }
 
-    // 3. Existing NAVIDOOR User Experience (role === 'navidoor_user')
+    // 2. Default NAVIDOOR User Experience (directly opens HomeDashboard)
     return (
       <SafeAreaView style={styles.rootContainer}>
-        <StatusBar style="light" />
+        <StatusBar style={activeMode === 'home' ? 'dark' : 'light'} />
 
         {/* 1. CONTINUOUS CAMERA CANVAS / SOLID SLATE GRAY UTILITY BACKDROP */}
         <CameraViewCanvas />
+
+        {/* 1.5. OPENING HOME DASHBOARD (when activeMode === 'home') */}
+        <HomeDashboard />
 
         {/* 2. TOP STATUS HEADER (Uber SOS Emergency & User Profile) */}
         <CameraHeader />

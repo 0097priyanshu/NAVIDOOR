@@ -1,6 +1,7 @@
 // Navidoor Accessibility Assistant Core Types
 
 export type NavMode = 
+  | 'home'
   | 'assist'
   | 'navigate'
   | 'read'
@@ -36,14 +37,77 @@ export interface DetectedObject {
   isHazard?: boolean;
 }
 
+export type MedicineFrequency =
+  | 'once_daily'
+  | 'twice_daily'
+  | 'thrice_daily'
+  | 'four_times_daily'
+  | 'as_needed'
+  | 'custom';
+
+export type MedicationLogStatus = 'TAKEN' | 'SKIPPED' | 'MISSED' | 'SNOOZED';
+
+export interface MedicationLogEntry {
+  id: string;
+  medicationId: string;
+  status: MedicationLogStatus;
+  scheduledDate?: string | null;
+  scheduledTime?: string | null;
+  snoozedUntil?: string | null;
+  note?: string | null;
+  takenAt: string;
+}
+
 export interface MedicineInfo {
   id: string;
   name: string;
   dosage: string;
+  frequency?: MedicineFrequency;
+  reminderTimes?: string[];
+  durationDays?: number | null;
+  isOngoing?: boolean;
+  startDate?: string;
+  endDate?: string | null;
   instructions: string;
+  notes?: string | null;
+  voiceRemindersEnabled?: boolean;
+  isActive?: boolean;
   remainingPills: number;
   nextScheduledTime: string;
   prescribedFor: string;
+  expiryDate?: string | null;
+  sourceType?: 'manual' | 'yolo' | 'ocr' | string;
+  aiMetadata?: Record<string, any> | null;
+  logs?: MedicationLogEntry[];
+}
+
+export interface MedicineDoseSlot {
+  slotKey: string;
+  medicationId: string;
+  medicationName: string;
+  dosage: string;
+  instructions: string;
+  notes?: string | null;
+  scheduledDate: string;
+  scheduledTime: string;
+  status: 'PENDING' | MedicationLogStatus;
+  snoozedUntil: string | null;
+  voiceRemindersEnabled: boolean;
+}
+
+export interface AdherencePeriodSummary {
+  total: number;
+  taken: number;
+  skipped: number;
+  missed: number;
+  pending: number;
+  adherencePercent: number;
+}
+
+export interface MedicineAdherenceStats {
+  dateKey: string;
+  daily: AdherencePeriodSummary;
+  weekly: AdherencePeriodSummary;
 }
 
 export interface EmergencyContact {

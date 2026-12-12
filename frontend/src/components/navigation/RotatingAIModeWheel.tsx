@@ -1,330 +1,245 @@
-import React, { useState, useRef } from 'react';
-import { 
-  View, 
-  Text, 
-  StyleSheet, 
-  TouchableOpacity, 
-  PanResponder, 
-  Animated, 
-  Dimensions,
+import React from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  TouchableOpacity,
   Platform,
-  Easing 
+  useWindowDimensions,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Home, Eye, Compass, Settings } from 'lucide-react-native';
+import { triggerSelectionHaptic } from '../../utils/hapticUtils';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
-import { COLORS } from '../../theme/designSystem';
+import { COLORS, ACCESSIBILITY } from '../../theme/designSystem';
 import { NavMode } from '../../types';
-import * as Haptics from 'expo-haptics';
-import { 
-  Home, 
-  Compass, 
-  BookOpen, 
-  Pill, 
-  Bus, 
-  Users, 
-  Clock, 
-  Settings, 
-  Globe, 
-  Eye,
-  Mic,
-  Loader2,
-  Camera,
-  MapPin,
-  Phone,
-  Activity
-} from 'lucide-react-native';
 
-import { voiceRecordingService } from '../../services/voiceRecordingService';
-import { requestWhisperSTT } from '../../services/voiceAssistantBackend';
-import { UnifiedMicButton } from '../common/UnifiedMicButton';
+export const FOOTER_NAV_BASE_HEIGHT = 68;
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+type PrimaryTabId = 'home' | 'assist' | 'navigate' | 'settings';
 
-interface WheelItem {
-  id: NavMode;
+interface BottomTabItem {
+  id: PrimaryTabId;
   label: string;
-  icon: React.ReactNode;
+  accessibilityHint: string;
+  renderIcon: (active: boolean, size: number) => React.ReactNode;
 }
 
-const WHEEL_ITEMS: WheelItem[] = [
-  { id: 'assist', label: 'ASSIST', icon: <Home size={22} color="#FFFFFF" /> },
-  { id: 'navigate', label: 'NAVIGATE', icon: <Compass size={22} color="#FFFFFF" /> },
-  { id: 'read', label: 'READ', icon: <BookOpen size={22} color="#FFFFFF" /> },
-  { id: 'medicine', label: 'MEDICINE', icon: <Pill size={22} color="#FFFFFF" /> },
-  { id: 'transport', label: 'TRANSIT', icon: <Bus size={22} color="#FFFFFF" /> },
-  { id: 'location', label: 'LIVE LOC', icon: <MapPin size={22} color="#FFFFFF" /> },
-  { id: 'emergency', label: 'CALL SOS', icon: <Phone size={22} color="#FFFFFF" /> },
-  { id: 'medical', label: 'MEDICAL', icon: <Activity size={22} color="#FFFFFF" /> },
-  { id: 'family', label: 'FAMILY', icon: <Users size={22} color="#FFFFFF" /> },
-  { id: 'history', label: 'HISTORY', icon: <Clock size={22} color="#FFFFFF" /> },
-  { id: 'languages', label: 'LANG', icon: <Globe size={22} color="#FFFFFF" /> },
-  { id: 'settings', label: 'SETTINGS', icon: <Settings size={22} color="#FFFFFF" /> },
+const BOTTOM_TABS: BottomTabItem[] = [
+  {
+    id: 'home',
+    label: 'Home',
+    accessibilityHint: 'Opens the main Navidoor Home screen',
+    renderIcon: (active, size) => (
+      <Home size={size} color={active ? '#FFFFFF' : '#495E55'} strokeWidth={active ? 2.4 : 2} />
+    ),
+  },
+  {
+    id: 'assist',
+    label: 'Vision',
+    accessibilityHint: 'Opens Vision assistance including indoor guide, OCR reading, and medicine scanner',
+    renderIcon: (active, size) => (
+      <Eye size={size} color={active ? '#FFFFFF' : '#495E55'} strokeWidth={active ? 2.4 : 2} />
+    ),
+  },
+  {
+    id: 'navigate',
+    label: 'Navigate',
+    accessibilityHint: 'Opens outdoor navigation map and transport assistance',
+    renderIcon: (active, size) => (
+      <Compass size={size} color={active ? '#FFFFFF' : '#495E55'} strokeWidth={active ? 2.4 : 2} />
+    ),
+  },
+  {
+    id: 'settings',
+    label: 'Settings',
+    accessibilityHint: 'Opens app, voice, accessibility, and language settings',
+    renderIcon: (active, size) => (
+      <Settings size={size} color={active ? '#FFFFFF' : '#495E55'} strokeWidth={active ? 2.4 : 2} />
+    ),
+  },
 ];
 
+export function getActiveBottomTab(activeMode: NavMode): PrimaryTabId | null {
+  if (activeMode === 'home') return 'home';
+  if (activeMode === 'assist' || activeMode === 'read' || activeMode === 'medicine') return 'assist';
+  if (activeMode === 'navigate' || activeMode === 'transport' || activeMode === 'location') return 'navigate';
+  if (activeMode === 'settings' || activeMode === 'languages') return 'settings';
+  return null;
+}
+
 export const RotatingAIModeWheel: React.FC = () => {
-  const { 
-    activeMode, 
-    rotateWheelToMode, 
-    cycleNextMode,
-    cyclePrevMode,
-    voiceState, 
-    setVoiceState, 
-    speak, 
-    stopVoice, 
-    startVoiceListening,
-    stopVoiceListening,
-    capturePhotoAndAnalyze,
-    isProfileModalOpen,
-    isFirstTimeUser,
-    activeLanguageCode,
-    processVoiceInput
-  } = useNavidoorStore();
-
-  const [activeIndex, setActiveIndex] = useState(
-    Math.max(0, WHEEL_ITEMS.findIndex((item) => item.id === activeMode))
-  );
-
-  const activeIndexRef = useRef(activeIndex);
-  activeIndexRef.current = activeIndex;
-
-  React.useEffect(() => {
-    const idx = WHEEL_ITEMS.findIndex((item) => item.id === activeMode);
-    if (idx !== -1) {
-      setActiveIndex(idx);
-      activeIndexRef.current = idx;
-    }
-  }, [activeMode]);
-
-  const lastStepDx = useRef(0);
-
-  const spinAnim = useRef(new Animated.Value(0)).current;
-
-  React.useEffect(() => {
-    if (voiceState === 'thinking') {
-      spinAnim.setValue(0);
-      const animation = Animated.loop(
-        Animated.timing(spinAnim, {
-          toValue: 1,
-          duration: 900,
-          easing: Easing.linear,
-          useNativeDriver: true,
-        })
-      );
-      animation.start();
-
-      return () => animation.stop();
-    }
-  }, [voiceState]);
-
-  const spin = spinAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['0deg', '360deg'],
-  });
-
-  const panResponder = useRef(
-    PanResponder.create({
-      // Let child buttons (including TALK and the mode buttons) receive taps.
-      // This responder only owns deliberate horizontal swipes.
-      onStartShouldSetPanResponder: () => false,
-      onMoveShouldSetPanResponder: (_, gestureState) => Math.abs(gestureState.dx) > 10,
-      onPanResponderMove: (_, gestureState) => {
-        const dx = gestureState.dx;
-        const diff = dx - lastStepDx.current;
-        if (Math.abs(diff) > 28) {
-          if (diff < 0) {
-            cycleNextMode();
-          } else {
-            cyclePrevMode();
-          }
-          lastStepDx.current = dx;
-        }
-      },
-      onPanResponderRelease: (_, gestureState) => {
-        if (Math.abs(lastStepDx.current) < 10) {
-          if (gestureState.dx < -20) {
-            cycleNextMode();
-          } else if (gestureState.dx > 20) {
-            cyclePrevMode();
-          }
-        }
-        lastStepDx.current = 0;
-      },
-    })
-  ).current;
-
-  const handleItemPress = (index: number) => {
-    try {
-      Haptics.selectionAsync();
-    } catch (e) {}
-    setActiveIndex(index);
-    rotateWheelToMode(WHEEL_ITEMS[index].id);
-  };
-
-  const handlePhotoSnapPress = async () => {
-    await capturePhotoAndAnalyze();
-  };
-
-  const visibleIndices: number[] = [];
-  const total = WHEEL_ITEMS.length;
-  for (let offset = -2; offset <= 2; offset++) {
-    let idx = (activeIndex + offset) % total;
-    if (idx < 0) idx += total;
-    visibleIndices.push(idx);
-  }
+  const { activeMode, setActiveMode, isFirstTimeUser, navigationState } = useNavidoorStore();
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
 
   if (isFirstTimeUser) return null;
 
-  const isVisionMode = ['assist', 'navigate', 'read', 'medicine', 'transport'].includes(activeMode);
+  const isCompactMobile = width < 375;
+  const isWideViewport = width > 540;
+  const activeTab = getActiveBottomTab(activeMode);
+  const bottomPadding = Math.max(insets.bottom, Platform.OS === 'web' ? 6 : 8);
+  const iconSize = isCompactMobile ? 19 : 21;
+
+  const handleTabPress = (tabId: PrimaryTabId) => {
+    triggerSelectionHaptic();
+
+    if (tabId === 'navigate' && navigationState.status !== 'IDLE') {
+      setActiveMode('navigate');
+      return;
+    }
+
+    setActiveMode(tabId);
+  };
 
   return (
-    <View style={styles.wheelRootContainer} pointerEvents="box-none">
-      {/* HIGH-CLARITY GRAY AI MODE WHEEL NAVBAR DOCK */}
-      <View style={styles.bottomCurvedDock} {...panResponder.panHandlers}>
-        {visibleIndices.map((idx, posIndex) => {
-          const item = WHEEL_ITEMS[idx];
-          const offset = posIndex - 2;
-          const isActive = idx === activeIndex;
-
-          const angle = (offset * Math.PI) / 6.2;
-          const posX = Math.sin(angle) * 140;
-          const posY = (1 - Math.cos(angle)) * 16;
-
-          const scale = isActive ? 1.25 : offset === -1 || offset === 1 ? 0.95 : 0.78;
-          const opacity = isActive ? 1.0 : offset === -1 || offset === 1 ? 0.88 : 0.55;
-
-          return (
-            <Animated.View
-              key={`${item.id}-${idx}`}
-              style={[
-                styles.dockItemWrapper,
-                {
-                  transform: [
-                    { translateX: posX },
-                    { translateY: posY },
-                    { scale: scale },
-                  ],
-                  opacity: opacity,
-                  zIndex: isActive ? 15 : 5 - Math.abs(offset),
-                },
-              ]}
-            >
+    <View style={styles.barRoot} pointerEvents="box-none">
+      <View
+        style={[
+          styles.barSurface,
+          isWideViewport && styles.barSurfaceWide,
+          {
+            paddingBottom: bottomPadding,
+            paddingHorizontal: isCompactMobile ? 4 : 10,
+          },
+        ]}
+        accessibilityRole="tablist"
+      >
+        <View style={styles.tabsRow}>
+          {BOTTOM_TABS.map((tab) => {
+            const isActive = activeTab === tab.id;
+            return (
               <TouchableOpacity
-                style={[
-                  styles.dockItem,
-                  { 
-                    backgroundColor: isActive ? '#0284C7' : '#94A3B8',
-                  },
-                ]}
-                onPress={() => handleItemPress(idx)}
-                accessibilityRole="button"
-                accessibilityLabel={`${item.label} mode selected`}
+                key={tab.id}
+                style={styles.tabButton}
+                onPress={() => handleTabPress(tab.id)}
+                activeOpacity={0.8}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: isActive }}
+                accessibilityLabel={`${tab.label} tab`}
+                accessibilityHint={tab.accessibilityHint}
               >
-                {React.cloneElement(item.icon as React.ReactElement<any>, {
-                  color: isActive ? '#FFFFFF' : '#0F172A',
-                })}
+                <View
+                  style={[
+                    styles.topIndicator,
+                    isCompactMobile && styles.topIndicatorCompact,
+                    isActive && styles.topIndicatorActive,
+                  ]}
+                />
+                <View
+                  style={[
+                    styles.iconPill,
+                    isCompactMobile && styles.iconPillCompact,
+                    isActive && styles.iconPillActive,
+                  ]}
+                >
+                  {tab.renderIcon(isActive, iconSize)}
+                </View>
+                <Text
+                  style={[
+                    styles.tabLabel,
+                    isCompactMobile && styles.tabLabelCompact,
+                    isActive && styles.tabLabelActive,
+                  ]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                >
+                  {tab.label}
+                </Text>
               </TouchableOpacity>
-
-              <Text style={[
-                styles.itemLabel, 
-                { 
-                  color: isActive ? '#0284C7' : '#0F172A', 
-                  fontWeight: isActive ? '900' : '700' 
-                }
-              ]}>
-                {item.label}
-              </Text>
-            </Animated.View>
-          );
-        })}
+            );
+          })}
+        </View>
       </View>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
-  wheelRootContainer: {
+  barRoot: {
     position: 'absolute',
     bottom: 0,
     left: 0,
     right: 0,
-    height: 230,
-    // Keep the mic hit target above section panels, which can extend into
-    // the mic's vertical area on smaller devices.
     zIndex: 110,
     elevation: 110,
-    justifyContent: 'flex-end',
     alignItems: 'center',
   },
-  dualActionDockContainer: {
-    position: 'absolute',
-    bottom: 112,
-    left: 36,
-    right: 36,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    zIndex: 99,
-  },
-  actionItemCol: {
-    alignItems: 'center',
-  },
-  shutterFabUberTheme: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
-    backgroundColor: '#0284C7',
-    justifyContent: 'center',
-    alignItems: 'center',
-    shadowColor: '#0284C7',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.45,
+  barSurface: {
+    width: '100%',
+    maxWidth: 540,
+    alignSelf: 'center',
+    backgroundColor: '#FAF8F2',
+    borderTopWidth: 1,
+    borderTopColor: '#D4E0D2',
+    paddingTop: 2,
+    shadowColor: '#0F2E27',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.1,
     shadowRadius: 10,
-    elevation: 8,
+    elevation: 14,
   },
-  shutterLabelSubtext: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '900',
-    marginTop: 8,
-    letterSpacing: 1.0,
-    textAlign: 'center',
-    textShadowColor: 'rgba(0, 0, 0, 0.6)',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 3,
+  barSurfaceWide: {
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    borderColor: '#D4E0D2',
   },
-  bottomCurvedDock: {
-    width: '96%',
-    maxWidth: 600,
-    height: 92,
-    borderTopLeftRadius: 38,
-    borderTopRightRadius: 38,
-    backgroundColor: '#CBD5E1',
-    borderWidth: 1.5,
-    borderColor: '#64748B',
+  tabsRow: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  tabButton: {
+    flex: 1,
+    alignItems: 'center',
     justifyContent: 'center',
-    alignItems: 'center',
-    shadowColor: '#0284C7',
-    shadowOffset: { width: 0, height: -8 },
-    shadowOpacity: 0.15,
-    shadowRadius: 16,
-    elevation: 12,
-    paddingBottom: 6,
+    minHeight: ACCESSIBILITY.minTouchTargetSize,
+    paddingTop: 2,
+    paddingBottom: 2,
   },
-  dockItemWrapper: {
-    position: 'absolute',
-    alignItems: 'center',
+  topIndicator: {
+    width: 28,
+    height: 3,
+    borderRadius: 2,
     backgroundColor: 'transparent',
+    marginBottom: 4,
   },
-  dockItem: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    justifyContent: 'center',
+  topIndicatorCompact: {
+    width: 22,
+    marginBottom: 3,
+  },
+  topIndicatorActive: {
+    backgroundColor: COLORS.forestGreen,
+  },
+  iconPill: {
+    width: 44,
+    height: 30,
+    borderRadius: 15,
     alignItems: 'center',
-    overflow: 'hidden',
+    justifyContent: 'center',
   },
-  itemLabel: {
+  iconPillCompact: {
+    width: 38,
+    height: 28,
+    borderRadius: 14,
+  },
+  iconPillActive: {
+    backgroundColor: COLORS.forestGreen,
+  },
+  tabLabel: {
+    color: '#495E55',
     fontSize: 11.5,
-    marginTop: 3,
-    letterSpacing: 0.6,
+    fontWeight: '600',
+    marginTop: 2,
+  },
+  tabLabelCompact: {
+    fontSize: 10.5,
+  },
+  tabLabelActive: {
+    color: COLORS.forestGreen,
+    fontWeight: '800',
   },
 });

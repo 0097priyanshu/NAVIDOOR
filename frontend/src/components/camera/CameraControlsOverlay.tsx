@@ -24,7 +24,7 @@ export const CameraControlsOverlay: React.FC = () => {
     userRole,
   } = useNavidoorStore();
 
-  const isVisionMode = ['assist', 'navigate', 'read', 'medicine', 'transport'].includes(activeMode);
+  const isVisionMode = ['assist', 'read', 'medicine', 'transport'].includes(activeMode);
   const isProfileOrModalActive = 
     isFirstTimeUser || 
     isProfileModalOpen || 

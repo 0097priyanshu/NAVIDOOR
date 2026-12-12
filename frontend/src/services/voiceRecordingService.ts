@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import { stopSpeech } from '../utils/speechUtils';
+import { collectFinalSpeechTranscript, waitForSpeechRecognitionEnd } from './voiceTranscription';
 
 export interface VoiceRecordingResult {
   blob: Blob | null;
@@ -54,6 +55,7 @@ export class VoiceRecordingService {
   private recording: any = null;
   private isRecording: boolean = false;
   private speechRecognition: any = null;
+  private speechRecognitionEndPromise: Promise<void> | null = null;
   private lastLiveTranscript: string = '';
   private onAutoResultCallback: ((result: VoiceRecordingResult) => void) | null = null;
   private mobileStatusInterval: any = null;
@@ -215,7 +217,7 @@ export class VoiceRecordingService {
                   allowsRecording: true,
                   playsInSilentMode: true,
                   shouldPlayInBackground: false,
-                  shouldRouteThroughEarpiece: false,
+                  shouldRouteThroughEarpiece: true,
                 });
                 console.log('[VoiceRecordingService] Configured expo-audio setAudioModeAsync (allowsRecording: true)');
               }
@@ -277,7 +279,7 @@ export class VoiceRecordingService {
                 playsInSilentModeIOS: true,
                 staysActiveInBackground: false,
                 shouldDuckAndroid: true,
-                playThroughEarpieceAndroid: false,
+                playThroughEarpieceAndroid: true,
               });
             }
 
@@ -407,27 +409,20 @@ export class VoiceRecordingService {
             try { this.speechRecognition.abort(); } catch (e) {}
           }
           this.speechRecognition = new SpeechRecognition();
+          this.speechRecognitionEndPromise = new Promise<void>((resolve) => {
+            this.speechRecognition.onend = resolve;
+          });
           this.speechRecognition.continuous = false;
           this.speechRecognition.interimResults = true;
           this.speechRecognition.lang = LANG_BCP47_MAP[langCode] || 'en-US';
 
           this.speechRecognition.onresult = (event: any) => {
-            let transcript = '';
-            for (let i = 0; i < event.results.length; ++i) {
-              if (event.results[i] && event.results[i][0] && event.results[i][0].transcript) {
-                transcript += event.results[i][0].transcript + ' ';
-              }
-            }
-            if (transcript && transcript.trim()) {
-              this.lastLiveTranscript = transcript.trim();
+            const transcript = collectFinalSpeechTranscript(event.results);
+            if (transcript) {
+              this.lastLiveTranscript = transcript;
               this.speechDetected = true;
               console.log(`[VOICE] Speech detected: ${new Date().toISOString()} | "${this.lastLiveTranscript}"`);
             }
-          };
-
-          this.speechRecognition.onend = () => {
-            // VAD owns finalization. SpeechRecognition may end its interim
-            // session before the user's silence window has elapsed.
           };
 
           this.speechRecognition.start();
@@ -509,8 +504,6 @@ export class VoiceRecordingService {
   async stopRecording(stopReason: 'silence' | 'max-length' | 'manual' = 'manual'): Promise<VoiceRecordingResult> {
     const durationMs = this.recordingStartedAt ? Date.now() - this.recordingStartedAt : 0;
     console.log(`[VOICE] Recording stopped: reason=${stopReason} duration=${durationMs}ms speechDetected=${this.speechDetected} noiseFloor=${this.noiseFloorDb.toFixed(1)}dB threshold=${this.speechThresholdDb.toFixed(1)}dB timeSinceLastSpeech=${this.lastSpeechAt ? Date.now() - this.lastSpeechAt : 'n/a'}ms`);
-    const liveTranscript = this.lastLiveTranscript;
-    this.lastLiveTranscript = '';
     this.isRecording = false;
     this.onAutoResultCallback = null;
     if (this.autoStopTimer) clearTimeout(this.autoStopTimer);
@@ -522,9 +515,14 @@ export class VoiceRecordingService {
     }
 
     if (this.speechRecognition) {
-      try { this.speechRecognition.stop(); } catch (e) {}
+      const recognition = this.speechRecognition;
       this.speechRecognition = null;
+      try { recognition.stop(); } catch (e) {}
+      await waitForSpeechRecognitionEnd(this.speechRecognitionEndPromise);
+      this.speechRecognitionEndPromise = null;
     }
+    const liveTranscript = this.lastLiveTranscript;
+    this.lastLiveTranscript = '';
 
     let blob: Blob | null = null;
     let recordedUri: string | null = null;

@@ -27,8 +27,8 @@ export function useContinuousVoiceLoop(enabled: boolean): ContinuousVoiceState {
       }, delayMs);
     };
 
-    const startListening = async () => {
-      if (disposed || !enabledRef.current || startInFlightRef.current) return;
+    const startListening = async (oneShot = false) => {
+      if (disposed || (!enabledRef.current && !oneShot) || startInFlightRef.current) return;
       const store = useNavidoorStore.getState();
       if (store.voiceState !== 'idle' || store.isFirstTimeUser || store.userRole !== 'navidoor_user') return;
 
@@ -49,13 +49,43 @@ export function useContinuousVoiceLoop(enabled: boolean): ContinuousVoiceState {
 
     const removeCompletionListener = addSpeechCompletionListener((event) => {
       console.log(`[VOICE LOOP] TTS completion: ${event}`);
-      if (!enabledRef.current || disposed) return;
-      // The vision queue may start a queued alert from its own completion
-      // listener. Wait for that speech to finish before opening the mic.
-      if (useNavidoorStore.getState().voiceState === 'speaking' && !continuousVisionManager.isSpeakingQueuedGuidance()) {
-        useNavidoorStore.getState().setVoiceState('idle');
+      if (disposed) return;
+
+      const store = useNavidoorStore.getState();
+      if (event === 'stopped') {
+        continuousVisionManager.clearNavigationPrompts();
+        if (store.voiceState === 'speaking') store.stopVoice();
+        stateRef.current = 'IDLE';
+        return;
       }
-      scheduleListening(400);
+
+      if (store.voiceState !== 'speaking') {
+        stateRef.current = 'IDLE';
+        return;
+      }
+
+      // If queued vision/navigation guidance is actively speaking, wait for its completion event.
+      if (continuousVisionManager.isSpeakingQueuedGuidance()) {
+        return;
+      }
+
+      const listenOnce = store.consumeListenOnceAfterSpeech();
+      if (!enabledRef.current && !listenOnce) {
+        store.setVoiceState('idle');
+        stateRef.current = 'IDLE';
+        return;
+      }
+
+      if (event === 'error') {
+        console.warn('[ContinuousVoiceLoop] TTS ended with an error; restarting listening.');
+      }
+      store.setVoiceState('idle');
+      if (listenOnce) {
+        stateRef.current = 'LISTENING';
+        void startListening(true);
+      } else {
+        scheduleListening(400);
+      }
     });
 
     const unsubscribe = useNavidoorStore.subscribe((store) => {
@@ -98,12 +128,12 @@ export function useContinuousVoiceLoop(enabled: boolean): ContinuousVoiceState {
 
     stateRef.current = 'IDLE';
     const store = useNavidoorStore.getState();
-    if (store.voiceState === 'listening') {
-      void import('../services/voiceRecordingService').then(({ voiceRecordingService }) => {
-        void voiceRecordingService.stopRecording();
-      });
-    }
+    continuousVisionManager.clearNavigationPrompts();
+    const cleanup = store.voiceState === 'listening'
+      ? store.stopVoiceListening()
+      : Promise.resolve();
     store.stopVoice();
+    void cleanup;
   }, [enabled]);
 
   return stateRef.current;

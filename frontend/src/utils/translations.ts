@@ -21,15 +21,51 @@ export interface TranslationDictionary {
     visionActive: string;
     visionPaused: string;
   };
+  navigation?: {
+    noResults: string;
+    searchError: string;
+    locationPermissionDenied: string;
+    locationServicesDisabled: string;
+    locationTimeout: string;
+    locationUnavailable: string;
+    placeChoice: (number: number, name: string, area: string, distanceMeters: number) => string;
+    confirmDestination: (name: string, area: string, distanceMeters: number) => string;
+    chooseDestination: (choices: string) => string;
+    routeReady: (name: string, area: string, distanceMeters: number, durationSeconds: number) => string;
+    routeError: string;
+    routeNotFound: string;
+    routeTooLong: string;
+    unsupportedLanguage: string;
+    gpsWeak: string;
+    turnPrompt: (stage: number, instruction: string) => string;
+    nearDestination: string;
+    repeatInstruction: (instruction: string) => string;
+    remainingRouteDistance: (distanceMeters: number) => string;
+    initialDirection: (direction: string) => string;
+    initialDirectionUnreliable: string;
+    distanceUnavailable: string;
+    distanceToDestination: (name: string, distanceMeters: number) => string;
+    cancelled: string;
+    rejected: string;
+    selectPrompt: string;
+  };
 }
+
+const formatEnglishDistance = (meters: number) => meters < 1000
+  ? `${Math.round(meters / 10) * 10} meters`
+  : `${(meters / 1000).toFixed(1)} kilometers`;
+const formatHindiDistance = (meters: number) => meters < 1000
+  ? `${Math.round(meters / 10) * 10} मीटर`
+  : `${(meters / 1000).toFixed(1)} किलोमीटर`;
 
 export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> = {
   en: {
     readyAnnouncement: 'NAVIDOOR AI Vision Assist Ready.',
     languageChanged: 'Voice language set to English.',
     modes: {
+      home: { name: 'HOME', description: 'NAVIDOOR home dashboard ready.' },
       assist: { name: 'ASSIST', description: 'Path ahead is clear.' },
-      navigate: { name: 'GUIDE', description: 'Walk straight 45 meters towards MG Road.' },
+      navigate: { name: 'NAVIGATE', description: 'Map navigation ready. Search a place or ask for directions.' },
       read: { name: 'READ', description: 'Prescription text detected in view.' },
       medicine: { name: 'MEDICINE', description: 'Lisinopril bottle scanned. 14 pills left.' },
       transport: { name: 'TRANSIT', description: 'Bus 42 Northbound arriving in 3 minutes.' },
@@ -46,7 +82,7 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       read: 'Reading document text out loud: Prescription Lisinopril 10mg. Take 1 tablet daily with water after meal.',
       medicine: 'Pill bottle scanned in view: Lisinopril 10mg. 14 pills remaining in bottle.',
       transport: 'Bus stop sign detected 3 meters ahead. Bus 42 Northbound arriving in 3 minutes.',
-      navigate: 'Navigation guidance: Walk straight 45 meters towards MG Road. Doorways on your right.'
+      navigate: 'Map navigation ready. Search a place or ask for directions.'
     },
     actions: {
       flashlightOn: 'Flashlight enabled.',
@@ -57,14 +93,48 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       spatialAudioOff: 'Spatial audio off.',
       visionActive: 'AI vision enabled.',
       visionPaused: 'AI vision paused.'
+    },
+    navigation: {
+      noResults: 'No nearby place found.',
+      searchError: 'Place search failed. Please try again.',
+      locationPermissionDenied: 'Allow location access to search for nearby places.',
+      locationServicesDisabled: 'Turn on device location services and try again.',
+      locationTimeout: 'Getting your location timed out. Please try again.',
+      locationUnavailable: 'Your current location is unavailable. Please try again.',
+      placeChoice: (number, name, area, distanceMeters) =>
+        `${number}. ${name}, ${area}, approximately ${formatEnglishDistance(distanceMeters)} away in a straight line`,
+      confirmDestination: (name, area, distanceMeters) =>
+        `I found ${name} in ${area}. Its straight-line distance is approximately ${formatEnglishDistance(distanceMeters)}. Is this the place you want? Say yes or no.`,
+      chooseDestination: (choices) => `Choose a place: ${choices}. Say one, two, or three.`,
+      routeReady: (name, area, distanceMeters, durationSeconds) =>
+        `Walking route to ${name} in ${area} is ready. It is approximately ${formatEnglishDistance(distanceMeters)} and will take about ${Math.max(1, Math.round(durationSeconds / 60))} minutes. Follow the spoken instructions.`,
+      routeError: 'I could not get a walking route. Please try again.',
+      routeNotFound: 'No walking route was found for this destination.',
+      routeTooLong: 'This walking route is longer than 10 kilometers. Please choose a closer destination.',
+      unsupportedLanguage: 'Walking guidance is available in English or Hindi. Change the voice language to one of these to continue.',
+      gpsWeak: 'GPS accuracy is weak. Turn guidance is paused until your location improves.',
+      turnPrompt: (stage, instruction) => `In about ${stage} meters, ${instruction}`,
+      nearDestination: 'You are within 15 meters of your destination.',
+      repeatInstruction: (instruction) => `Current instruction: ${instruction}`,
+      remainingRouteDistance: (distanceMeters) =>
+        `The remaining walking route is approximately ${formatEnglishDistance(distanceMeters)}.`,
+      initialDirection: (direction) => `The route begins ${direction} from your current facing direction.`,
+      initialDirectionUnreliable: 'Compass heading is unreliable. I cannot give the initial relative direction.',
+      distanceUnavailable: 'A place has not been selected yet.',
+      distanceToDestination: (name, distanceMeters) =>
+        `${name} is approximately ${formatEnglishDistance(distanceMeters)} away in a straight line.`,
+      cancelled: 'Destination selection cancelled.',
+      rejected: 'Okay. Please say another destination.',
+      selectPrompt: 'Please choose a numbered place from the list.',
     }
   },
   hi: {
     readyAnnouncement: 'नेविडोर एआई विज़न असिस्टेंट तैयार है।',
     languageChanged: 'आवाज की भाषा हिंदी सेट की गई है।',
     modes: {
+      home: { name: 'होम', description: 'नेविडोर होम स्क्रीन तैयार है।' },
       assist: { name: 'सहायता', description: 'आगे का रास्ता साफ है।' },
-      navigate: { name: 'मार्गदर्शन', description: 'ओक लेन की ओर 45 मीटर सीधे चलें।' },
+      navigate: { name: 'नेविगेशन', description: 'मैप नेविगेशन तैयार है। कोई स्थान खोजें या दिशा-निर्देश मांगें।' },
       read: { name: 'पढ़ें', description: 'दवा के पर्चे का पाठ पहचाना गया।' },
       medicine: { name: 'दवा', description: 'दवा की शीशी स्कैन की गई। 14 गोलियां बची हैं।' },
       transport: { name: 'परिवहन', description: 'बस 42 उत्तर की ओर 3 मिनट में आ रही है।' },
@@ -81,7 +151,7 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       read: 'दस्तावेज पढ़ा जा रहा है: पर्चा लिसिनोप्रिल 10 मिग्रा। भोजन के बाद रोज 1 गोली पानी के साथ लें।',
       medicine: 'दवा की शीशी स्कैन की गई: लिसिनोप्रिल 10 मिग्रा। शीशी में 14 गोलियां बची हैं।',
       transport: '3 मीटर आगे बस स्टॉप का बोर्ड है। बस 42 उत्तर दिशा 3 मिनट में पहुंचेगी।',
-      navigate: 'नेविगेशन मार्गदर्शन: ओक लेन की तरफ 45 मीटर सीधे चलें। दाहिनी तरफ दरवाजे हैं।'
+      navigate: 'मैप नेविगेशन तैयार है। कोई स्थान खोजें या दिशा-निर्देश मांगें।'
     },
     actions: {
       flashlightOn: 'टॉर्च चालू की गई।',
@@ -92,14 +162,48 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       spatialAudioOff: 'स्थानिक ऑडियो बंद है।',
       visionActive: 'एआई विज़न चालू है।',
       visionPaused: 'एआई विज़न रोका गया है।'
+    },
+    navigation: {
+      noResults: 'आस-पास कोई जगह नहीं मिली।',
+      searchError: 'स्थान खोज विफल हुई। कृपया फिर से कोशिश करें।',
+      locationPermissionDenied: 'आस-पास के स्थान खोजने के लिए लोकेशन की अनुमति दें।',
+      locationServicesDisabled: 'डिवाइस की लोकेशन सेवा चालू करके फिर कोशिश करें।',
+      locationTimeout: 'आपकी लोकेशन मिलने में समय समाप्त हो गया। कृपया फिर कोशिश करें।',
+      locationUnavailable: 'आपकी वर्तमान लोकेशन उपलब्ध नहीं है। कृपया फिर कोशिश करें।',
+      placeChoice: (number, name, area, distanceMeters) =>
+        `${number}. ${name}, ${area}, सीधी रेखा में लगभग ${formatHindiDistance(distanceMeters)} दूर`,
+      confirmDestination: (name, area, distanceMeters) =>
+        `${name}, ${area} मिला। सीधी रेखा में लगभग ${formatHindiDistance(distanceMeters)} दूर है। क्या आप इसी स्थान पर जाना चाहते हैं? हाँ या नहीं कहें।`,
+      chooseDestination: (choices) => `एक स्थान चुनें: ${choices}। एक, दो या तीन कहें।`,
+      routeReady: (name, area, distanceMeters, durationSeconds) =>
+        `${name}, ${area} तक पैदल मार्ग तैयार है। दूरी लगभग ${formatHindiDistance(distanceMeters)} है और समय लगभग ${Math.max(1, Math.round(durationSeconds / 60))} मिनट है। बोले गए दिशा-निर्देशों का पालन करें।`,
+      routeError: 'पैदल मार्ग नहीं मिल सका। कृपया फिर कोशिश करें।',
+      routeNotFound: 'इस गंतव्य तक पैदल मार्ग नहीं मिला।',
+      routeTooLong: 'यह पैदल मार्ग 10 किलोमीटर से अधिक है। कृपया पास का गंतव्य चुनें।',
+      unsupportedLanguage: 'पैदल मार्गदर्शन अंग्रेज़ी या हिंदी में उपलब्ध है। जारी रखने के लिए आवाज़ की भाषा बदलें।',
+      gpsWeak: 'जीपीएस की सटीकता कम है। लोकेशन बेहतर होने तक मोड़ के निर्देश रोक दिए गए हैं।',
+      turnPrompt: (stage, instruction) => `लगभग ${stage} मीटर में ${instruction}`,
+      nearDestination: 'आप अपने गंतव्य से 15 मीटर के भीतर हैं।',
+      repeatInstruction: (instruction) => `वर्तमान निर्देश: ${instruction}`,
+      remainingRouteDistance: (distanceMeters) =>
+        `पैदल मार्ग में लगभग ${formatHindiDistance(distanceMeters)} बाकी है।`,
+      initialDirection: (direction) => `आपकी अभी की दिशा के मुकाबले मार्ग ${direction} से शुरू होता है।`,
+      initialDirectionUnreliable: 'कम्पास की दिशा भरोसेमंद नहीं है। शुरुआत की सापेक्ष दिशा नहीं बता सकता।',
+      distanceUnavailable: 'अभी कोई स्थान नहीं चुना गया है।',
+      distanceToDestination: (name, distanceMeters) =>
+        `${name} सीधी रेखा में लगभग ${formatHindiDistance(distanceMeters)} दूर है।`,
+      cancelled: 'गंतव्य चुनना रद्द किया गया।',
+      rejected: 'ठीक है। कृपया कोई दूसरा गंतव्य बताएं।',
+      selectPrompt: 'कृपया सूची में से कोई संख्या चुनें।',
     }
   },
   mr: {
     readyAnnouncement: 'नेव्हिडोअर एआय व्हिजन असिस्टंट तयार आहे.',
     languageChanged: 'आवाजाची भाषा मराठी सेट केली आहे.',
     modes: {
+      home: { name: 'होम', description: 'नेव्हिडोअर मुख्य स्क्रीन तयार आहे.' },
       assist: { name: 'मदत', description: 'पुढील रस्ता मोकळा आहे.' },
-      navigate: { name: 'मार्गदर्शन', description: 'ऑक लेनकडे ४५ मीटर सरळ चाला.' },
+      navigate: { name: 'मार्गदर्शन', description: 'पायी चालण्याचे मार्गदर्शन अद्याप उपलब्ध नाही.' },
       read: { name: 'वाचा', description: 'औषधाच्या चिठ्ठीचे लिखाण सापडले.' },
       medicine: { name: 'औषध', description: 'औषधाची बाटली स्कॅन झाली. १४ गोळ्या शिल्लक आहेत.' },
       transport: { name: 'वाहतूक', description: 'बस ४२ उत्तर दिशेने ३ मिनिटांत येत आहे.' },
@@ -116,7 +220,7 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       read: 'कागदपत्र वाचत आहे: लिसिनोप्रिल १० मिग्रॅ. जेवणानंतर रोज १ गोळी पाण्यासोबत घ्या.',
       medicine: 'गोळ्यांची बाटली स्कॅन केली: लिसिनोप्रिल १० मिग्रॅ. बाटलीत १४ गोळ्या उरल्या आहेत.',
       transport: '३ मीटरवर बस थांब्याचा फलक आहे. बस ४२ उत्तर दिशेने ३ मिनिटांत येत आहे.',
-      navigate: 'दिशा मार्गदर्शन: ऑक लेनकडे ४५ मीटर सरळ चाला. तुमच्या उजवीकडे दारे आहेत.'
+      navigate: 'पायी चालण्याचे मार्गदर्शन अद्याप उपलब्ध नाही.'
     },
     actions: {
       flashlightOn: 'टॉर्च चालू केला.',
@@ -133,8 +237,9 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
     readyAnnouncement: 'નેવિડોર એઆઈ વિઝન આસિસ્ટન્ટ તૈયાર છે.',
     languageChanged: 'અવાજની ભાષા ગુજરાતી સેટ કરવામાં આવી છે.',
     modes: {
+      home: { name: 'હોમ', description: 'નેવિડોર હોમ સ્ક્રીન તૈયાર છે.' },
       assist: { name: 'મદદ', description: 'આગળનો રસ્તો સાફ છે.' },
-      navigate: { name: 'માર્ગદર્શન', description: 'ઓક લેન તરફ 45 મીટર સીધા ચાલો.' },
+      navigate: { name: 'માર્ગદર્શન', description: 'ચાલીને જવા માટેનું માર્ગદર્શન હજી ઉપલબ્ધ નથી.' },
       read: { name: 'વાંચો', description: 'દવાના પ્રિસ્ક્રિપ્શનનું લખાણ મળ્યું.' },
       medicine: { name: 'દવા', description: 'દવાની શીશી સ્કેન થઈ. 14 ગોળીઓ બાકી છે.' },
       transport: { name: 'પરિવહન', description: 'બસ 42 ઉત્તર તરફ 3 મિનિટમાં આવી રહી છે.' },
@@ -151,7 +256,7 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       read: 'લખાણ વંચાઈ રહ્યું છે: લિસિનોપ્રિલ 10 મિલિગ્રામ. જમ્યા પછી રોજ 1 ગોળી લો.',
       medicine: 'દવાની બોટલ સ્કેન થઈ: લિસિનોપ્રિલ 10 મિલિગ્રામ. બોટલમાં 14 ગોળીઓ બાકી છે.',
       transport: '3 મીટર આગળ બસ સ્ટોપનું બોર્ડ છે. બસ 42 ઉત્તર તરફ 3 મિનિટમાં પહોંચશે.',
-      navigate: 'નેવિગેશન માર્ગદર્શન: ઓક લેન તરફ 45 મીટર સીધા ચાલો. જમણી બાજુએ દરવાજા છે.'
+      navigate: 'ચાલીને જવા માટેનું માર્ગદર્શન હજી ઉપલબ્ધ નથી.'
     },
     actions: {
       flashlightOn: 'ટોર્ચ ચાલુ કરી.',
@@ -168,8 +273,9 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
     readyAnnouncement: 'ਨੇਵੀਡੋਰ ਏਆਈ ਵਿਜ਼ਨ ਅਸਿਸਟੈਂਟ ਤਿਆਰ ਹੈ।',
     languageChanged: 'ਆਵਾਜ਼ ਦੀ ਭਾਸ਼ਾ ਪੰਜਾਬੀ ਸੈੱਟ ਕੀਤੀ ਗਈ ਹੈ।',
     modes: {
+      home: { name: 'ਹੋਮ', description: 'ਨੇਵੀਡੋਰ ਹੋਮ ਸਕ੍ਰੀਨ ਤਿਆਰ ਹੈ।' },
       assist: { name: 'ਮਦਦ', description: 'ਅੱਗੇ ਦਾ ਰਸਤਾ ਸਾਫ਼ ਹੈ।' },
-      navigate: { name: 'ਮਾਰਗਦਰਸ਼ਨ', description: 'ਓਕ ਲੇਨ ਵੱਲ 45 ਮੀਟਰ ਸਿੱਧੇ ਚੱਲੋ।' },
+      navigate: { name: 'ਮਾਰਗਦਰਸ਼ਨ', description: 'ਪੈਦਲ ਚੱਲਣ ਲਈ ਮਾਰਗਦਰਸ਼ਨ ਹਾਲੇ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।' },
       read: { name: 'ਪੜ੍ਹੋ', description: 'ਦਵਾਈ ਦੀ ਪਰਚੀ ਦਾ ਲਿਖਿਆ ਪਛਾਣਿਆ ਗਿਆ।' },
       medicine: { name: 'ਦਵਾਈ', description: 'ਦਵਾਈ ਦੀ ਬੋਤਲ ਸਕੈਨ ਕੀਤੀ ਗਈ। 14 ਗੋਲੀਆਂ ਬਾਕੀ ਹਨ।' },
       transport: { name: 'ਟਰਾਂਸਪੋਰਟ', description: 'ਬੱਸ 42 ਉੱਤਰ ਵੱਲ 3 ਮਿੰਟ ਵਿੱਚ ਆ ਰਹੀ ਹੈ।' },
@@ -186,7 +292,7 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       read: 'ਦਸਤਾਵੇਜ਼ ਪੜ੍ਹਿਆ ਜਾ ਰਹਾ ਹੈ: ਲਿਸਿਨੋਪ੍ਰਿਲ 10 ਮਿਲੀਗ੍ਰਾਮ। ਰੋਟੀ ਤੋਂ ਬਾਅਦ ਰੋਜ਼ 1 ਗੋਲੀ ਲਵੋ।',
       medicine: 'ਦਵਾਈ ਦੀ ਬੋਤਲ ਸਕੈਨ ਕੀਤੀ ਗਈ: ਲਿਸਿਨੋਪ੍ਰਿਲ 10 ਮਿਲੀਗ੍ਰਾਮ। ਬੋਤਲ ਵਿੱਚ 14 ਗੋਲੀਆਂ ਬਾਕੀ ਹਨ।',
       transport: '3 ਮੀਟਰ ਅੱਗੇ ਬੱਸ ਸਟਾਪ ਦਾ ਬੋਰਡ ਹੈ। ਬੱਸ 42 ਉੱਤਰ ਵੱਲ 3 ਮਿੰਟ ਵਿੱਚ ਪਹੁੰਚੇਗੀ।',
-      navigate: 'ਨੇਵੀਗੇਸ਼ਨ ਮਾਰਗਦਰਸ਼ਨ: ਓਕ ਲੇਨ ਵੱਲ 45 ਮੀਟਰ ਸਿੱਧੇ ਚੱਲੋ। ਸੱਜੇ ਪਾਸੇ ਦਰਵਾਜ਼ੇ ਹਨ।'
+      navigate: 'ਪੈਦਲ ਚੱਲਣ ਲਈ ਮਾਰਗਦਰਸ਼ਨ ਹਾਲੇ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।'
     },
     actions: {
       flashlightOn: 'ਟਾਰਚ ਚਾਲੂ ਕੀਤੀ ਗਈ।',
@@ -203,8 +309,9 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
     readyAnnouncement: 'ন্যাভিডোর এআই ভিশন অ্যাসিস্ট্যান্ট প্রস্তুত।',
     languageChanged: 'ভয়েসের ভাষা বাংলায় সেট করা হয়েছে।',
     modes: {
+      home: { name: 'হোম', description: 'ন্যাভিডোর হোম স্ক্রিন প্রস্তুত।' },
       assist: { name: 'সহায়তা', description: 'সামনের পথ পরিষ্কার।' },
-      navigate: { name: 'দিকনির্দেশ', description: 'ওক লেনের দিকে ৪৫ মিটার সোজা হাঁটুন।' },
+      navigate: { name: 'দিকনির্দেশ', description: 'হেঁটে যাওয়ার নির্দেশনা এখনও উপলব্ধ নয়।' },
       read: { name: 'পড়ুন', description: 'প্রেসক্রিপশনের লেখা শনাক্ত হয়েছে।' },
       medicine: { name: 'ঔষধ', description: 'ঔষধের বোতল স্ক্যান করা হয়েছে। ১৪ টি বড়ি বাকি আছে।' },
       transport: { name: 'পরিবহন', description: 'বাস ৪২ উত্তরমুখী ৩ মিনিটের মধ্যে আসছে।' },
@@ -221,7 +328,7 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       read: 'লেখা পড়া হচ্ছে: লিসিনোপ্রিল ১০ মিগ্রা। খাওয়ার পর প্রতিদিন ১ টি বড়ি পানিসহ খাবেন।',
       medicine: 'ঔষধের বোতল স্ক্যান করা হয়েছে: লিসিনোপ্রিল ১০ মিগ্রা। বোতলে ১৪ টি বড়ি অবশিষ্ট আছে।',
       transport: '৩ মিটার সামনে বাস স্টপের সাইনবোর্ড। ৪২ নম্বর বাস ৩ মিনিটে পৌঁছাবে।',
-      navigate: 'ন্যাভিগেশন নির্দেশিকা: ওক লেনের দিকে ৪৫ মিটার সোজা হাঁটুন। ডানদিকে দরজা রয়েছে।'
+      navigate: 'হেঁটে যাওয়ার নির্দেশনা এখনও উপলব্ধ নয়।'
     },
     actions: {
       flashlightOn: 'ফ্ল্যাশলাইট চালু করা হয়েছে।',
@@ -238,8 +345,9 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
     readyAnnouncement: 'நேவிடோர் ஏஐ விஷன் உதவித் தயார்.',
     languageChanged: 'குரல் மொழி தமிழில் அமைக்கப்பட்டுள்ளது.',
     modes: {
+      home: { name: 'முகப்பு', description: 'நேவிடோர் முகப்புத் திரை தயாராக உள்ளது.' },
       assist: { name: 'உதவி', description: 'முன்னால் பாதை தெளிவாக உள்ளது.' },
-      navigate: { name: 'வழிகாட்டி', description: 'ஓக் லேன் நோக்கி 45 மீட்டர் நேராக நடக்கவும்.' },
+      navigate: { name: 'வழிகாட்டி', description: 'நடந்து செல்லும் வழிகாட்டுதல் இன்னும் கிடைக்கவில்லை.' },
       read: { name: 'படிக்க', description: 'மருந்துச் சீட்டு உரை கண்டறியப்பட்டது.' },
       medicine: { name: 'மருந்து', description: 'மருந்து பாட்டில் ஸ்கேன் செய்யப்பட்டது. 14 மாத்திரைகள் உள்ளன.' },
       transport: { name: 'போக்குவரத்து', description: 'பேருந்து 42 வடக்கு நோக்கி 3 நிமிடங்களில் வருகிறது.' },
@@ -256,7 +364,7 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       read: 'உரை படிக்கப்படுகிறது: லிசினோபிரில் 10 மிகிராம். உணவுக்குப் பிறகு தினமும் 1 மாத்திரை எடுக்கவும்.',
       medicine: 'மருந்து பாட்டில் ஸ்கேன் செய்யப்பட்டது: லிசினோபிரில் 10 மிகிராம். 14 மாத்திரைகள் பாட்டிலில் உள்ளன.',
       transport: '3 மீட்டரில் பேருந்து நிறுத்தப் பலகை உள்ளது. பேருந்து 42 இன்னும் 3 நிமிடத்தில் வரும்.',
-      navigate: 'வழிசெலுத்தல் வழிகாட்டல்: ஓக் லேன் நோக்கி 45 மீட்டர் நேராக நடக்கவும். வலதுபுறம் கதவுகள் உள்ளன.'
+      navigate: 'நடந்து செல்லும் வழிகாட்டுதல் இன்னும் கிடைக்கவில்லை.'
     },
     actions: {
       flashlightOn: 'ஃபிளாஷ்லைட் இயக்கப்பட்டது.',
@@ -273,8 +381,9 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
     readyAnnouncement: 'నావిడోర్ ఏఐ విజన్ అసిస్టెంట్ సిద్ధంగా ఉంది.',
     languageChanged: 'వాయిస్ భాష తెలుగుకి మార్చబడింది.',
     modes: {
+      home: { name: 'హోమ్', description: 'నావిడోర్ హోమ్ స్క్రీన్ సిద్ధంగా ఉంది.' },
       assist: { name: 'సహాయం', description: 'ముందు దారి స్పష్టంగా ఉంది.' },
-      navigate: { name: 'మార్గదర్శనం', description: 'ఓక్ లేన్ వైపు 45 మీటర్లు తిన్నగా నడవండి.' },
+      navigate: { name: 'మార్గదర్శనం', description: 'నడక మార్గదర్శకం ఇంకా అందుబాటులో లేదు.' },
       read: { name: 'చదవండి', description: 'మందుల చీటీ పాఠం గుర్తించబడింది.' },
       medicine: { name: 'మందులు', description: 'మందుల సీసా స్కాన్ చేయబడింది. 14 మాత్రలు మిగిలి ఉన్నాయి.' },
       transport: { name: 'రవాణా', description: 'బస్సు 42 ఉత్తర దిశగా 3 నిమిషాల్లో వస్తోంది.' },
@@ -291,7 +400,7 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       read: 'పాఠం చదవబడుతోంది: లిసినోప్రిల్ 10mg. భోజనం తర్వాత రోజుకి 1 మాత్ర వేసుకోండి.',
       medicine: 'మందుల సీసా స్కాన్ చేయబడింది: లిసినోప్రిల్ 10mg. సీసాలో 14 మాత్రలు ఉన్నాయి.',
       transport: '3 మీటర్ల ముందు బస్ స్టాప్ బోర్డు ఉంది. 42వ నంబర్ బస్సు 3 నిమిషాల్లో వస్తుంది.',
-      navigate: 'నేవిగేషన్ మార్గదర్శనం: ఓక్ లేన్ వైపు 45 మీటర్లు తిన్నగా నడవండి. కుడి వైపున తలుపులు ఉన్నాయి.'
+      navigate: 'నడక మార్గదర్శకం ఇంకా అందుబాటులో లేదు.'
     },
     actions: {
       flashlightOn: 'టార్చ్ లైట్ ఆన్ చేయబడింది.',
@@ -308,8 +417,9 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
     readyAnnouncement: 'ನ್ಯಾವಿಡೋರ್ ಎಐ ವಿಷನ್ ಅಸಿಸ್ಟೆಂಟ್ ಸಿದ್ಧವಾಗಿದೆ.',
     languageChanged: 'ಧ್ವನಿ ಭಾಷೆಯನ್ನು ಕನ್ನಡಕ್ಕೆ ಹೊಂದಿಸಲಾಗಿದೆ.',
     modes: {
+      home: { name: 'ಹೋಮ್', description: 'ನ್ಯಾವಿಡೋರ್ ಹೋಮ್ ಸ್ಕ್ರೀನ್ ಸಿದ್ಧವಾಗಿದೆ.' },
       assist: { name: 'ಸಹಾಯ', description: 'ಮುಂದಿನ ಹಾದಿ ಸ್ಪಷ್ಟವಾಗಿದೆ.' },
-      navigate: { name: 'ಮಾರ್ಗದರ್ಶನ', description: 'ಓಕ್ ಲೇನ್ ಕಡೆಗೆ 45 ಮೀಟರ್ ನೇರವಾಗಿ ನಡೆಯಿರಿ.' },
+      navigate: { name: 'ಮಾರ್ಗದರ್ಶನ', description: 'ನಡಿಗೆ ಮಾರ್ಗದರ್ಶನ ಇನ್ನೂ ಲಭ್ಯವಿಲ್ಲ.' },
       read: { name: 'ಓದಿ', description: 'ಔಷಧಿ ಚೀಟಿಯ ಬರಹ ಪತ್ತೆಯಾಗಿದೆ.' },
       medicine: { name: 'ಔಷಧಿ', description: 'ಔಷಧಿ ಸೀಸೆ ಸ್ಕ್ಯಾನ್ ಆಗಿದೆ. 14 ಮಾತ್ರೆಗಳು ಬಾಕಿ ಇವೆ.' },
       transport: { name: 'ಸಾರಿಗೆ', description: 'ಬಸ್ 42 ಉತ್ತರ ದಿಕ್ಕಿಗೆ 3 ನಿಮಿಷದಲ್ಲಿ ಬರಲಿದೆ.' },
@@ -326,7 +436,7 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       read: 'ಬರಹ ಓದಲಾಗುತ್ತಿದೆ: ಲಿಸಿನೊಪ್ರಿಲ್ 10mg. ಊಟದ ನಂತರ ಪ್ರತಿದಿನ 1 ಮಾತ್ರೆ ತೆಗೆದುಕೊಳ್ಳಿ.',
       medicine: 'ಔಷಧಿ ಸೀಸೆ ಸ್ಕ್ಯಾನ್ ಆಗಿದೆ: ಲಿಸಿನೊಪ್ರಿಲ್ 10mg. ಸೀಸೆಯಲ್ಲಿ 14 ಮಾತ್ರೆಗಳು ಬಾಕಿ ಇವೆ.',
       transport: '3 ಮೀಟರ್ ಮುಂದೆ ಬಸ್ ನಿಲ್ದಾಣದ ಫಲಕವಿದೆ. 42 ನೇ ಸಂಖ್ಯೆಯ ಬಸ್ 3 ನಿಮಿಷದಲ್ಲಿ ತಲುಪಲಿದೆ.',
-      navigate: 'ನ್ಯಾವಿಗೇಷನ್ ಮಾರ್ಗದರ್ಶನ: ಓಕ್ ಲೇನ್ ಕಡೆಗೆ 45 ಮೀಟರ್ ನೇರವಾಗಿ ನಡೆಯಿರಿ. ಬಲಭಾಗದಲ್ಲಿ ಬಾಗಿಲುಗಳಿವೆ.'
+      navigate: 'ನಡಿಗೆ ಮಾರ್ಗದರ್ಶನ ಇನ್ನೂ ಲಭ್ಯವಿಲ್ಲ.'
     },
     actions: {
       flashlightOn: 'ಟಾರ್ಚ್ ಲೈಟ್ ಆನ್ ಮಾಡಲಾಗಿದೆ.',
@@ -343,8 +453,9 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
     readyAnnouncement: 'നാവിഡോർ എഐ വിഷൻ അസിസ്റ്റന്റ് സജ്ജമാണ്.',
     languageChanged: 'ശബ്ദ ഭാഷ മലയാളത്തിലേക്ക് മാറ്റി.',
     modes: {
+      home: { name: 'ഹോം', description: 'നാവിഡോർ ഹോം സ്ക്രീൻ സജ്ജമാണ്.' },
       assist: { name: 'സഹായം', description: 'മുന്നിലെ പാത വ്യക്തമാണ്.' },
-      navigate: { name: 'വഴികാട്ടി', description: 'ഓക്ക് ലെയ്നിലേക്ക് 45 മീറ്റർ നേരെ നടക്കുക.' },
+      navigate: { name: 'വഴികാട്ടി', description: 'നടക്കാനുള്ള മാർഗനിർദേശം ഇതുവരെ ലഭ്യമല്ല।' },
       read: { name: 'വായിക്കുക', description: 'മരുന്ന് കുറിപ്പിലെ വരികൾ കണ്ടെത്തി.' },
       medicine: { name: 'മരുന്ന്', description: 'മരുന്ന് കുപ്പി സ്കാൻ ചെയ്തു. 14 ഗുളികകൾ ബാക്കിയുണ്ട്.' },
       transport: { name: 'ഗതാഗതം', description: 'ബസ് 42 വടക്കോട്ട് 3 മിനിറ്റിനുള്ളിൽ എത്തും.' },
@@ -361,7 +472,7 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       read: 'രേഖ വായിക്കുന്നു: ലിസിനോപ്രിൽ 10mg. ഭക്ഷണത്തിന് ശേഷം ദിവസവും 1 ഗുളിക കഴിക്കുക.',
       medicine: 'മരുന്ന് കുപ്പി സ്കാൻ ചെയ്തു: ലിസിനോപ്രിൽ 10mg. കുപ്പിയിൽ 14 ഗുളികകൾ ബാക്കിയുണ്ട്.',
       transport: '3 മീറ്റർ മുന്നിൽ ബസ് സ്റ്റോപ്പ് ബോർഡ് ഉണ്ട്. ബസ് 42 ഇനിയും 3 മിനിറ്റിൽ എത്തും.',
-      navigate: 'വഴികാട്ടൽ നിർദ്ദേശം: ഓക്ക് ലെയ്നിലേക്ക് 45 മീറ്റർ നേരെ നടക്കുക. വലതുവശത്ത് വാതിലുകളുണ്ട്.'
+      navigate: 'നടക്കാനുള്ള മാർഗനിർദേശം ഇതുവരെ ലഭ്യമല്ല।'
     },
     actions: {
       flashlightOn: 'ടോർച്ച് ലൈറ്റ് ഓൺ ചെയ്തു.',

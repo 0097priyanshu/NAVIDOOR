@@ -28,10 +28,16 @@ const QUEUE_STORAGE_KEY = 'navidoor_sync_queue_v1';
 export interface LocalOfflineSnapshot {
   userName?: string;
   userPhone?: string;
+  userLanguage?: string;
+  userRole?: 'navidoor_user' | 'family_member';
+  familyUser?: { name: string; phone: string; email?: string; relationship?: string } | null;
+  familyConnectedUserPhone?: string | null;
+  familyConnectionStatus?: 'idle' | 'pending' | 'connected' | 'rejected';
   activeLanguageCode?: SupportedLanguageCode;
   themeMode?: ThemeMode;
   fontScale?: FontScale;
   speechRate?: number;
+  medicineVoiceRemindersEnabled?: boolean;
   medicalProfile?: MedicalProfileInfo;
   emergencyContacts?: EmergencyContact[];
   medicines?: MedicineInfo[];

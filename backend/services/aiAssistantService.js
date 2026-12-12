@@ -298,7 +298,7 @@ class AIAssistantService {
       const greetingMap = {
         mr: 'नमस्कार! मी नवीडोअर एआय असिस्टंट आहे. मी तुम्हाला कशी मदत करू शकतो?',
         hi: 'नमस्ते! मैं नवीडोर एआई असिस्टेंट हूँ। मैं आपकी क्या मदद कर सकता हूँ?',
-        en: 'Hello! I am NAVIDOOR AI Assistant. How can I help you today?'
+        en: 'Hello! I am Navidoor AI Assistant. How can I help you today?'
       };
       return {
         action: 'generalGreeting',
@@ -306,11 +306,18 @@ class AIAssistantService {
       };
     }
 
+    if (language === 'en' && /^(?:(?:hey|hi|hello)\s+)?how are you(?: doing)?(?: today)?$/.test(q)) {
+      return {
+        action: 'generalGreeting',
+        suggestedAnswer: "I'm doing well and ready to help. What can I do for you?"
+      };
+    }
+
     if (q.includes('what is navidoor') || q.includes('who are you') || q.includes('नवीडोअर काय आहे') || q.includes('नेविडोर क्या है')) {
       const navidoorAboutMap = {
         mr: 'नवीडोअर हे दृष्टिहीन वापरकर्त्यांसाठी एक प्रगत एआय व्हॉइस असिस्टंट ॲप आहे.',
         hi: 'नेविडोर दृष्टिबाधित उपयोगकर्ताओं के लिए एक उन्नत एआई वॉयस असिस्टेंट ऐप है।',
-        en: 'NAVIDOOR is an advanced AI voice assistant app for visually impaired users.'
+        en: 'Navidoor is an advanced AI voice assistant app for visually impaired users.'
       };
       return {
         action: 'aboutNavidoor',

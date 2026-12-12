@@ -1,7 +1,7 @@
 /**
  * NAVIDOOR Continuous Vision Manager & Inference Scheduler
  * 
- * Provides production-ready, bounded continuous object detection at 3-4 FPS with:
+ * Provides production-ready, bounded continuous object detection at about 2 FPS with:
  * - Strict lifecycle-aware single-flight request guard
  * - Bounded frame intervals (220-280ms) and lightweight capture (~320x240)
  * - Temporal Object Tracking (IoU matching, centroid proximity, stable track IDs)
@@ -30,11 +30,11 @@ import { addSpeechCompletionListener, getActiveSpeechId, playObstacleBeep, speak
 
 export type SpatialZone = 'LEFT' | 'CENTER' | 'RIGHT';
 export type RiskLevel = 'CRITICAL' | 'WARNING' | 'INFO' | 'FAR';
-export type HazardPriority = 'CRITICAL' | 'WARNING' | 'INFO';
+export type HazardPriority = 'CRITICAL' | 'WARNING' | 'INFO' | 'TURN';
 
 export interface ContinuousVisionOptions {
-  targetIntervalMs?: number; // Target frame interval (default 280ms ~ 3.5 FPS)
-  minIntervalMs?: number;    // Absolute minimum interval between frame captures (default 220ms)
+  targetIntervalMs?: number; // Target frame interval (default 500ms ~ 2 FPS)
+  minIntervalMs?: number;    // Absolute minimum interval between frame captures (default 450ms)
 }
 
 export interface TrackedObject {
@@ -714,6 +714,23 @@ class SpeechQueueManager {
     }
 
     if (this.activeItem && this.activeItem.text === clean) return;
+    const existing = this.pendingQueue.get(priority);
+    if (existing && existing.text === clean) return;
+
+    if (priority === 'CRITICAL' && this.activeItem?.priority === 'TURN') {
+      this.pendingQueue.delete('TURN');
+      const item: QueuedSpeechItem = {
+        id: `spch_${this.nextItemId++}`,
+        text: clean,
+        priority,
+        timestamp: Date.now(),
+        trackId: options.trackId,
+        interrupt: false,
+      };
+      this.interruptAndPlay(item);
+      return;
+    }
+
     // Do NOT cut off currently playing speech! Let the sentence finish speaking naturally.
     if (userIsSpeaking || this.activeItem || this.isProcessing || store.voiceState === 'speaking') {
       this.pendingQueue.set(priority, {
@@ -740,10 +757,24 @@ class SpeechQueueManager {
     this.processNext();
   }
 
+  private interruptAndPlay(item: QueuedSpeechItem) {
+    if (this.safetyTimer) {
+      clearTimeout(this.safetyTimer);
+      this.safetyTimer = null;
+    }
+    this.activeItem = null;
+    this.isProcessing = false;
+    useNavidoorStore.setState({ voiceState: 'thinking' });
+    stopSpeech();
+    this.executeSpeech(item);
+  }
+
   private processNext() {
     if (this.activeItem || this.isProcessing) return;
+    const voiceState = useNavidoorStore.getState().voiceState;
+    if (voiceState === 'listening' || voiceState === 'thinking' || voiceState === 'speaking') return;
     let next: QueuedSpeechItem | null = null;
-    for (const p of ['CRITICAL', 'WARNING', 'INFO'] as HazardPriority[]) {
+    for (const p of ['CRITICAL', 'WARNING', 'INFO', 'TURN'] as HazardPriority[]) {
       if (this.pendingQueue.has(p)) {
         next = this.pendingQueue.get(p)!;
         this.pendingQueue.delete(p);
@@ -751,12 +782,26 @@ class SpeechQueueManager {
       }
     }
     if (!next) return;
-    if (Date.now() - next.timestamp > 12000) {
+    const maxAgeMs = next.priority === 'TURN' ? 15000 : 12000;
+    if (Date.now() - next.timestamp > maxAgeMs) {
       console.log('[VISION] Skipping stale queued guidance');
       this.processNext();
       return;
     }
     this.executeSpeech(next);
+  }
+
+  clearNavigationPrompts() {
+    this.pendingQueue.delete('TURN');
+    if (this.activeItem?.priority !== 'TURN') return;
+    if (this.safetyTimer) clearTimeout(this.safetyTimer);
+    this.safetyTimer = null;
+    this.activeItem = null;
+    this.isProcessing = false;
+    useNavidoorStore.setState({ voiceState: 'thinking' });
+    stopSpeech();
+    useNavidoorStore.setState({ voiceState: 'idle', listenOnceAfterSpeech: false });
+    this.processNext();
   }
 
   private executeSpeech(item: QueuedSpeechItem) {
@@ -825,8 +870,8 @@ class ContinuousVisionManager {
   private consecutiveErrors: number = 0;
 
   // Frame timing
-  private targetIntervalMs: number = 280; // ~3.5 FPS
-  private minIntervalMs: number = 220;
+  private targetIntervalMs: number = 500; // ~2 FPS
+  private minIntervalMs: number = 450;
   private lastFrameStartTime: number = 0;
 
   // Bounded Continuous OCR state (Phase 2)
@@ -865,6 +910,14 @@ class ContinuousVisionManager {
     if (Platform.OS !== 'web') {
       this.appStateSubscription = AppState.addEventListener('change', this.handleAppStateChange);
     }
+  }
+
+  enqueueNavigationPrompt(text: string) {
+    this.speechQueue.enqueue(text, 'TURN');
+  }
+
+  clearNavigationPrompts() {
+    this.speechQueue.clearNavigationPrompts();
   }
 
   setCameraRef(ref: any) {
@@ -946,7 +999,7 @@ class ContinuousVisionManager {
 
   public isPerceptionNeeded(): boolean {
     const store = useNavidoorStore.getState();
-    const isVisionMode = ['assist', 'navigate', 'transport'].includes(store.activeMode);
+    const isVisionMode = ['assist', 'read', 'transport'].includes(store.activeMode);
     const isProfileOrModalActive =
       store.isFirstTimeUser ||
       store.isProfileModalOpen ||
@@ -1106,7 +1159,7 @@ class ContinuousVisionManager {
           const ctx = canvas.getContext('2d', { willReadFrequently: true });
           if (ctx) {
             ctx.drawImage(this.videoRef, 0, 0, 640, 480);
-            const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
             if (dataUrl && dataUrl.includes(',')) {
               base64Image = dataUrl.split(',')[1];
             }

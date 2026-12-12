@@ -277,6 +277,7 @@ class YOLODetector:
                     verbose=False
                 )
                 self._extract_boxes(primary_results, detections, width, height, source_tag="primary")
+                del primary_results
 
                 # 2. Unified 16-class custom detector (preferred) OR legacy individual models
                 if self.custom_model is not None:
@@ -288,6 +289,7 @@ class YOLODetector:
                         verbose=False
                     )
                     self._extract_boxes(custom_results, detections, width, height, source_tag="custom")
+                    del custom_results
                     detections = self._resolve_door_elevator_conflicts(detections)
                 else:
                     # Legacy individual specialized models
@@ -301,6 +303,7 @@ class YOLODetector:
                         )
                         stair_dets = []
                         self._extract_boxes(stair_results, stair_dets, width, height, source_tag="staircase")
+                        del stair_results
                         if stair_dets:
                             detections = [d for d in detections if d["class"] != "stairs"]
                             detections.extend(stair_dets)
@@ -315,6 +318,7 @@ class YOLODetector:
                         )
                         pothole_dets = []
                         self._extract_boxes(pothole_results, pothole_dets, width, height, source_tag="pothole")
+                        del pothole_results
                         if pothole_dets:
                             detections.extend(pothole_dets)
 
@@ -328,6 +332,7 @@ class YOLODetector:
                         )
                         crosswalk_dets = []
                         self._extract_boxes(crosswalk_results, crosswalk_dets, width, height, source_tag="crosswalk")
+                        del crosswalk_results
                         if crosswalk_dets:
                             detections.extend(crosswalk_dets)
 
@@ -341,6 +346,7 @@ class YOLODetector:
                         )
                         elevator_dets = []
                         self._extract_boxes(elevator_results, elevator_dets, width, height, source_tag="elevator")
+                        del elevator_results
                         if elevator_dets:
                             detections.extend(elevator_dets)
 
