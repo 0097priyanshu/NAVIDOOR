@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Modal, ActivityIndicator, Alert, ScrollView } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Modal, ActivityIndicator, Alert, ScrollView, useColorScheme } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { familyPairingService } from '../../services/familyPairingService';
@@ -13,8 +13,11 @@ export const FamilyQRCodeModal: React.FC = () => {
     setIsFamilyQrModalOpen, 
     userName, 
     userPhone, 
+    appearance,
     speak 
   } = useNavidoorStore();
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
 
   const [qrValue, setQrValue] = useState<string>('');
   const [token, setToken] = useState<string>('');
@@ -126,12 +129,12 @@ export const FamilyQRCodeModal: React.FC = () => {
   return (
     <Modal visible={isFamilyQrModalOpen} transparent statusBarTranslucent animationType="slide">
       <View style={styles.backdrop}>
-        <View style={styles.card}>
+        <View style={[styles.card, dark && styles.cardDark]}>
           {/* Header */}
-          <View style={styles.header}>
+          <View style={[styles.header, dark && { borderBottomColor: '#36423D' }]}>
             <View style={styles.headerTitleGroup}>
-              <QrCode size={24} color="#0284C7" />
-              <Text style={styles.headerTitle}>PAIR FAMILY COMPANION</Text>
+              <QrCode size={24} color={dark ? '#34D399' : '#153E35'} />
+              <Text style={[styles.headerTitle, dark && styles.textDark]}>PAIR FAMILY COMPANION</Text>
             </View>
             <TouchableOpacity 
               onPress={() => setIsFamilyQrModalOpen(false)} 
@@ -139,7 +142,7 @@ export const FamilyQRCodeModal: React.FC = () => {
               accessibilityLabel="Close pairing QR screen"
               accessibilityRole="button"
             >
-              <X size={24} color="#0F172A" />
+              <X size={24} color={dark ? '#F1F1ED' : '#0F2E27'} />
             </TouchableOpacity>
           </View>
 
@@ -153,12 +156,12 @@ export const FamilyQRCodeModal: React.FC = () => {
             <View style={styles.qrWrapper}>
               {loading ? (
                 <View style={styles.loadingBox}>
-                  <ActivityIndicator size="large" color="#0284C7" />
+                  <ActivityIndicator size="large" color="#153E35" />
                   <Text style={styles.loadingText}>Generating secure pairing code...</Text>
                 </View>
               ) : isClaimed ? (
                 <View style={styles.claimedBox}>
-                  <CheckCircle2 size={56} color="#10B981" />
+                  <CheckCircle2 size={56} color="#2E7D63" />
                   <Text style={styles.claimedTitle}>SCANNED BY COMPANION</Text>
                   <Text style={styles.claimedSub}>{claimedByInfo || 'Connection request waiting for your approval.'}</Text>
                   <TouchableOpacity 
@@ -177,7 +180,7 @@ export const FamilyQRCodeModal: React.FC = () => {
                     <QRCode
                       value={qrValue}
                       size={220}
-                      color="#0F172A"
+                      color="#0F2E27"
                       backgroundColor="#FFFFFF"
                     />
                   ) : null}
@@ -204,7 +207,7 @@ export const FamilyQRCodeModal: React.FC = () => {
             {/* 5-Minute Timer Display */}
             {!isClaimed && (
               <View style={[styles.timerBadge, isExpired && styles.timerBadgeExpired]}>
-                <Clock size={18} color={isExpired ? '#E11D48' : '#0284C7'} />
+                <Clock size={18} color={isExpired ? '#E11D48' : '#153E35'} />
                 <Text style={[styles.timerText, isExpired && styles.timerTextExpired]}>
                   {isExpired ? 'EXPIRED' : `Expires in: ${timeFormatted}`}
                 </Text>
@@ -213,7 +216,7 @@ export const FamilyQRCodeModal: React.FC = () => {
 
             {/* Security Notice */}
             <View style={styles.securityBox}>
-              <ShieldCheck size={18} color="#0284C7" />
+              <ShieldCheck size={18} color="#153E35" />
               <Text style={styles.securityText}>
                 End-to-end encrypted with single-use token verification. No personal credentials exposed.
               </Text>
@@ -251,7 +254,7 @@ export const FamilyQRCodeModal: React.FC = () => {
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: '#64748B',
+    backgroundColor: 'rgba(15, 46, 39, 0.72)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 16,
@@ -259,15 +262,15 @@ const styles = StyleSheet.create({
   card: {
     width: '100%',
     maxWidth: 420,
-    backgroundColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
     borderRadius: 24,
     borderWidth: 2,
-    borderColor: '#0284C7',
+    borderColor: '#153E35',
     padding: 20,
     maxHeight: '90%',
-    shadowColor: '#000000',
+    shadowColor: '#0F2E27',
     shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.25,
+    shadowOpacity: 0.2,
     shadowRadius: 16,
     elevation: 12,
   },
@@ -278,7 +281,7 @@ const styles = StyleSheet.create({
     marginBottom: 14,
     paddingBottom: 8,
     borderBottomWidth: 1.5,
-    borderBottomColor: '#94A3B8',
+    borderBottomColor: '#C7D6C4',
   },
   headerTitleGroup: {
     flexDirection: 'row',
@@ -286,7 +289,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   headerTitle: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 15,
     fontWeight: '900',
     letterSpacing: 1,
@@ -299,7 +302,7 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
   },
   instruction: {
-    color: '#0F172A',
+    color: '#475D53',
     fontSize: 14,
     lineHeight: 20,
     fontWeight: '700',
@@ -316,10 +319,10 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderRadius: 20,
     borderWidth: 3,
-    borderColor: '#0284C7',
-    shadowColor: '#0284C7',
+    borderColor: '#153E35',
+    shadowColor: '#0F2E27',
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
+    shadowOpacity: 0.16,
     shadowRadius: 10,
     elevation: 6,
   },
@@ -345,7 +348,7 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
   expiredSub: {
-    color: '#334155',
+    color: '#475D53',
     fontSize: 12,
     fontWeight: '700',
     textAlign: 'center',
@@ -358,7 +361,7 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   loadingText: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 13,
     fontWeight: '700',
   },
@@ -367,21 +370,21 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     padding: 16,
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#E4ECE2',
     borderRadius: 20,
     borderWidth: 2,
-    borderColor: '#10B981',
+    borderColor: '#2E7D63',
     gap: 8,
   },
   claimedTitle: {
-    color: '#10B981',
+    color: '#153E35',
     fontSize: 16,
     fontWeight: '900',
     letterSpacing: 1,
     marginTop: 6,
   },
   claimedSub: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 13,
     fontWeight: '700',
     textAlign: 'center',
@@ -390,7 +393,7 @@ const styles = StyleSheet.create({
   reviewRequestBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#10B981',
+    backgroundColor: '#153E35',
     paddingVertical: 12,
     paddingHorizontal: 18,
     borderRadius: 14,
@@ -404,24 +407,24 @@ const styles = StyleSheet.create({
   },
   codeBox: {
     width: '100%',
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#F7F5EE',
     borderRadius: 12,
     paddingVertical: 10,
     paddingHorizontal: 14,
     alignItems: 'center',
     marginVertical: 8,
     borderWidth: 1,
-    borderColor: '#94A3B8',
+    borderColor: '#C7D6C4',
   },
   codeBoxLabel: {
-    color: '#64748B',
+    color: '#475D53',
     fontSize: 11,
     fontWeight: '800',
     letterSpacing: 0.5,
     marginBottom: 4,
   },
   codeBoxValue: {
-    color: '#0284C7',
+    color: '#153E35',
     fontSize: 14,
     fontWeight: '900',
     letterSpacing: 1,
@@ -429,12 +432,12 @@ const styles = StyleSheet.create({
   timerBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#E4ECE2',
     paddingVertical: 8,
     paddingHorizontal: 16,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#0284C7',
+    borderColor: '#153E35',
     gap: 8,
     marginVertical: 12,
   },
@@ -443,7 +446,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFE4E6',
   },
   timerText: {
-    color: '#0284C7',
+    color: '#153E35',
     fontSize: 14,
     fontWeight: '800',
     letterSpacing: 0.5,
@@ -454,7 +457,7 @@ const styles = StyleSheet.create({
   securityBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#94A3B8',
+    backgroundColor: '#E4ECE2',
     paddingVertical: 10,
     paddingHorizontal: 14,
     borderRadius: 14,
@@ -463,7 +466,7 @@ const styles = StyleSheet.create({
   },
   securityText: {
     flex: 1,
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 11,
     lineHeight: 16,
     fontWeight: '700',
@@ -478,7 +481,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: '#0284C7',
+    backgroundColor: '#153E35',
     paddingVertical: 14,
     borderRadius: ACCESSIBILITY.borderRadiusButton,
     gap: 8,
@@ -493,7 +496,7 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: '#64748B',
+    backgroundColor: '#475D53',
     paddingVertical: 14,
     borderRadius: ACCESSIBILITY.borderRadiusButton,
     minHeight: ACCESSIBILITY.minTouchTargetSize,
@@ -502,5 +505,12 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 14,
     fontWeight: '800',
+  },
+  cardDark: {
+    backgroundColor: '#282E2B',
+    borderColor: '#36423D',
+  },
+  textDark: {
+    color: '#F1F1ED',
   },
 });

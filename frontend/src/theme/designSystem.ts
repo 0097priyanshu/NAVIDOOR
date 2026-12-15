@@ -1,8 +1,8 @@
 import { FontScale, ThemeMode } from '../types';
 
-// Prominent Slate Light Gray + Electric Cyan Palette
+// Consistent Forest Green & White Accessibility Palette
 export const COLORS = {
-  // Forest Green & Warm Off-White Accessibility Theme
+  // Forest Green & White Accessibility Theme
   forestGreen: '#153E35',
   forestGreenDark: '#0F2E27',
   forestGreenMid: '#1F5649',
@@ -13,60 +13,60 @@ export const COLORS = {
   coralSos: '#D9533F',
   oliveMuted: '#52655D',
 
-  // Electric Cyan Core Palette
-  cyanPrimary: '#0284C7',
-  cyanLight: '#38BDF8',
-  cyanDark: '#0369A1',
-  cyanGlow: 'rgba(2, 132, 199, 0.25)',
+  // Primary Green Accent Palette (mapped from legacy cyan tokens)
+  cyanPrimary: '#153E35',
+  cyanLight: '#2E7D63',
+  cyanDark: '#0F2E27',
+  cyanGlow: 'rgba(21, 62, 53, 0.22)',
 
-  // Unmistakable Prominent Slate Gray Backgrounds & Cards
-  lightGrayBg: '#64748B',      // Distinct Slate Gray Background
-  lightGrayCard: '#94A3B8',    // Prominent Slate Gray Card
-  lightGrayBorder: '#475569',  // Darker Slate Border
+  // Clean White & Soft Sage Surfaces
+  lightGrayBg: '#F7F5EE',
+  lightGrayCard: '#FFFFFF',
+  lightGrayBorder: '#C7D6C4',
   pureWhite: '#FFFFFF',
   
   // High-Contrast Typography
-  darkText: '#0F172A',
-  mutedText: '#334155',
-  darkGray: '#1E293B',
+  darkText: '#0F2E27',
+  mutedText: '#475D53',
+  darkGray: '#153E35',
 
   // Status & Safety
-  uberSafetyRed: '#E11D48',
-  uberSafetyGreen: '#0284C7',
-  uberWarningAmber: '#F59E0B',
+  uberSafetyRed: '#D9533F',
+  uberSafetyGreen: '#153E35',
+  uberWarningAmber: '#D97706',
 
-  // Mic Button Accents (Cyan Buttons)
-  micIdleBg: '#0284C7',
-  micActiveBg: '#38BDF8',
-  micActiveBorder: '#0284C7',
-  micActiveGlow: 'rgba(56, 189, 248, 0.45)',
+  // Mic Button Accents (Forest Green)
+  micIdleBg: '#153E35',
+  micActiveBg: '#2E7D63',
+  micActiveBorder: '#0F2E27',
+  micActiveGlow: 'rgba(46, 125, 99, 0.38)',
 
-  // Legacy Aliases
-  primaryBlue: '#0284C7',
-  softGreen: '#38BDF8',
-  safetyCoral: '#E11D48',
+  // Legacy Aliases (Unified to Green & White)
+  primaryBlue: '#153E35',
+  softGreen: '#2E7D63',
+  safetyCoral: '#D9533F',
   highContrastYellow: '#FACC15',
-  mutedGray: '#475569',
-  uberBlack: '#0F172A',
+  mutedGray: '#52655D',
+  uberBlack: '#0F2E27',
   uberWhite: '#FFFFFF',
-  uberDarkCard: '#94A3B8',
-  uberDarkHeader: '#64748B',
+  uberDarkCard: '#FFFFFF',
+  uberDarkHeader: '#153E35',
 };
 
 export const getThemeColors = (mode: ThemeMode) => {
   switch (mode) {
     case 'highContrastDark':
       return {
-        bgCard: '#000000',
-        bgHeader: '#000000',
+        bgCard: '#0B1A16',
+        bgHeader: '#0B1A16',
         textPrimary: '#FFFFFF',
-        textSecondary: '#FACC15',
-        accent: '#38BDF8',
-        border: 'transparent',
-        buttonPrimary: '#0284C7',
+        textSecondary: '#A7F3D0',
+        accent: '#34D399',
+        border: '#1F5649',
+        buttonPrimary: '#153E35',
         buttonText: '#FFFFFF',
-        activeTab: '#38BDF8',
-        hazardBg: '#FF0000',
+        activeTab: '#34D399',
+        hazardBg: '#D9533F',
         hazardText: '#FFFFFF',
       };
     case 'highContrastAmber':
@@ -86,16 +86,16 @@ export const getThemeColors = (mode: ThemeMode) => {
     case 'standard':
     default:
       return {
-        bgCard: '#64748B',
-        bgHeader: '#64748B',
-        textPrimary: '#0F172A',
-        textSecondary: '#334155',
-        accent: '#0284C7',
-        border: '#475569',
-        buttonPrimary: '#0284C7',
+        bgCard: '#FFFFFF',
+        bgHeader: '#FFFFFF',
+        textPrimary: '#0F2E27',
+        textSecondary: '#475D53',
+        accent: '#153E35',
+        border: '#C7D6C4',
+        buttonPrimary: '#153E35',
         buttonText: '#FFFFFF',
-        activeTab: '#0284C7',
-        hazardBg: '#E11D48',
+        activeTab: '#153E35',
+        hazardBg: '#D9533F',
         hazardText: '#FFFFFF',
       };
   }

@@ -1,12 +1,14 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Linking, Modal } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Linking, Modal, useColorScheme } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Phone, ShieldAlert, Mic } from 'lucide-react-native';
 import { useNavidoorStore } from '../../../store/useNavidoorStore';
 import { voiceRecordingService } from '../../../services/voiceRecordingService';
 
 export const EmergencyPanel = () => {
-  const { emergencyContacts, speak, setVoiceState, activeLanguageCode } = useNavidoorStore();
+  const { emergencyContacts, speak, setVoiceState, activeLanguageCode, appearance } = useNavidoorStore();
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
   const [callingContact, setCallingContact] = React.useState<{ name: string, phone: string } | null>(null);
   const [activeCall, setActiveCall] = React.useState<{ name: string, phone: string } | null>(null);
 
@@ -66,10 +68,10 @@ export const EmergencyPanel = () => {
   };
 
   return (
-    <View style={styles.card}>
+    <View style={[styles.card, dark && styles.cardDark]}>
       <View style={styles.header}>
         <ShieldAlert size={18} color="#E11D48" />
-        <Text style={styles.title}>EMERGENCY CONTACT CALLING</Text>
+        <Text style={[styles.title, dark && styles.textDark]}>EMERGENCY CONTACT CALLING</Text>
       </View>
       <TouchableOpacity 
         style={styles.voiceCommandBtn}
@@ -152,11 +154,11 @@ export const EmergencyPanel = () => {
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
     borderRadius: 24,
     padding: 18,
     borderWidth: 1.5,
-    borderColor: '#475569',
+    borderColor: '#C7D6C4',
     marginBottom: 16,
   },
   header: {
@@ -207,7 +209,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#0284C7',
+    backgroundColor: '#153E35',
     padding: 16,
     borderRadius: 16,
     marginBottom: 16,
@@ -221,7 +223,7 @@ const styles = StyleSheet.create({
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.75)',
+    backgroundColor: 'rgba(15, 46, 39, 0.72)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 24,
@@ -232,14 +234,14 @@ const styles = StyleSheet.create({
     padding: 32,
     alignItems: 'center',
     width: '100%',
-    shadowColor: '#0284C7',
+    shadowColor: '#0F2E27',
     shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.35,
+    shadowOpacity: 0.25,
     shadowRadius: 16,
     elevation: 12,
   },
   modalTitle: {
-    color: '#0284C7',
+    color: '#153E35',
     fontSize: 18,
     fontWeight: '900',
     letterSpacing: 1.5,
@@ -264,11 +266,11 @@ const styles = StyleSheet.create({
     flex: 1,
     padding: 16,
     borderRadius: 12,
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#E4ECE2',
     alignItems: 'center',
   },
   modalBtnNoText: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontWeight: '900',
     fontSize: 14,
   },
@@ -276,7 +278,7 @@ const styles = StyleSheet.create({
     flex: 1,
     padding: 16,
     borderRadius: 12,
-    backgroundColor: '#0284C7',
+    backgroundColor: '#153E35',
     alignItems: 'center',
   },
   modalBtnYesText: {
@@ -336,5 +338,12 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.5,
     shadowRadius: 16,
     elevation: 12,
-  }
+  },
+  cardDark: {
+    backgroundColor: '#282E2B',
+    borderColor: '#36423D',
+  },
+  textDark: {
+    color: '#F1F1ED',
+  },
 });

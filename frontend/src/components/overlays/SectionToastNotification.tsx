@@ -1,16 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { View, Text, StyleSheet, Animated, Easing } from 'react-native';
+import { View, Text, StyleSheet, Animated, Easing, useColorScheme } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
-import { 
-  Home, 
-  Compass, 
-  BookOpen, 
-  Pill, 
-  Bus, 
-  Users, 
-  Clock, 
-  Settings, 
-  Globe, 
+import {
+  Home,
+  Compass,
+  BookOpen,
+  Pill,
+  Bus,
+  Users,
+  Clock,
+  Settings,
+  Globe,
   ShieldAlert
 } from 'lucide-react-native';
 import { NavMode } from '../../types';
@@ -76,10 +76,12 @@ const SECTION_DETAILS: Record<NavMode, SectionMeta> = {
 };
 
 export const SectionToastNotification: React.FC = () => {
-  const { activeMode, isFirstTimeUser } = useNavidoorStore();
+  const { activeMode, isFirstTimeUser, appearance } = useNavidoorStore();
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
   const [currentMode, setCurrentMode] = useState<NavMode>(activeMode);
   const prevModeRef = useRef<NavMode | null>(null);
-  
+
   const opacityAnim = useRef(new Animated.Value(0)).current;
   const scaleAnim = useRef(new Animated.Value(0.75)).current;
 
@@ -140,19 +142,19 @@ export const SectionToastNotification: React.FC = () => {
   const info = SECTION_DETAILS[currentMode] || SECTION_DETAILS.assist;
 
   return (
-    <Animated.View 
+    <Animated.View
       style={[
-        styles.centerOverlayContainer, 
-        { 
+        styles.centerOverlayContainer,
+        {
           opacity: opacityAnim,
         }
-      ]} 
+      ]}
       pointerEvents="none"
     >
-      <Animated.View 
+      <Animated.View
         style={[
-          styles.circularBadgeWrapper, 
-          { 
+          styles.circularBadgeWrapper,
+          {
             transform: [{ scale: scaleAnim }],
           }
         ]}
@@ -163,8 +165,8 @@ export const SectionToastNotification: React.FC = () => {
         </View>
 
         {/* SECTION TITLE TAG BELOW CIRCULAR ICON */}
-        <View style={styles.sectionTitleCard}>
-          <Text style={styles.sectionTitleText}>{info.title}</Text>
+        <View style={[styles.sectionTitleCard, dark && styles.sectionTitleCardDark]}>
+          <Text style={[styles.sectionTitleText, dark && styles.sectionTitleTextDark]}>{info.title}</Text>
         </View>
       </Animated.View>
     </Animated.View>
@@ -178,7 +180,7 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     right: 0,
-    backgroundColor: 'rgba(15, 23, 42, 0.95)',
+    backgroundColor: 'rgba(15, 46, 39, 0.88)',
     justifyContent: 'center',
     alignItems: 'center',
     zIndex: 90,
@@ -191,36 +193,43 @@ const styles = StyleSheet.create({
     width: 96,
     height: 96,
     borderRadius: 48,
-    backgroundColor: '#0284C7',
+    backgroundColor: '#153E35',
     borderWidth: 3,
     borderColor: '#FFFFFF',
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: '#0284C7',
+    shadowColor: '#0F2E27',
     shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.45,
+    shadowOpacity: 0.4,
     shadowRadius: 18,
     elevation: 16,
   },
   sectionTitleCard: {
-    backgroundColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
     borderWidth: 1.5,
-    borderColor: '#64748B',
+    borderColor: '#C7D6C4',
     paddingHorizontal: 18,
     paddingVertical: 8,
     borderRadius: 18,
     marginTop: 14,
-    shadowColor: '#000000',
+    shadowColor: '#0F2E27',
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
+    shadowOpacity: 0.2,
     shadowRadius: 8,
     elevation: 8,
   },
   sectionTitleText: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 15,
     fontWeight: '900',
     letterSpacing: 1.2,
     textAlign: 'center',
+  },
+  sectionTitleCardDark: {
+    backgroundColor: '#282E2B',
+    borderColor: '#36423D',
+  },
+  sectionTitleTextDark: {
+    color: '#F1F1ED',
   },
 });
