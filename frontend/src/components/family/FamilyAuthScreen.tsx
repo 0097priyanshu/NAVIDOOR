@@ -9,7 +9,7 @@ import { Heart, User, Phone, Mail, Lock, ChevronDown } from 'lucide-react-native
 import * as Haptics from 'expo-haptics';
 
 export const FamilyAuthScreen: React.FC = () => {
-  const { setFamilyUser, setFamilyConnectionStatus, setFamilyConnectedUserPhone, setUserRole } = useNavidoorStore();
+  const { setFamilyUser, setFamilyConnectionStatus, setFamilyConnectedUserPhone, setUserRole, setActiveMode } = useNavidoorStore();
   const [isLogin, setIsLogin] = useState(true);
   const [loading, setLoading] = useState(false);
   const [showDropdown, setShowDropdown] = useState(false);
@@ -255,15 +255,18 @@ export const FamilyAuthScreen: React.FC = () => {
             </TouchableOpacity>
           </View>
 
-          {/* Back to Role Selection */}
+          {/* Back to NAVIDOOR Home Screen */}
           <TouchableOpacity 
             style={styles.backRoleBtn} 
             onPress={() => {
               triggerHapticFeedback();
-              setUserRole('undecided');
+              setUserRole('navidoor_user');
+              setActiveMode('home');
             }}
+            accessibilityLabel="Back to NAVIDOOR Home"
+            accessibilityRole="button"
           >
-            <Text style={styles.backRoleText}>← Change App Role</Text>
+            <Text style={styles.backRoleText}>← Back to NAVIDOOR Home</Text>
           </TouchableOpacity>
         </ScrollView>
       </SafeAreaView>

@@ -75,6 +75,7 @@ export const FamilyHomeTab: React.FC = () => {
 
     if (socket) {
       handleResponse = (data: any) => {
+        if (data.connectionId && data.connectionId !== useNavidoorStore.getState().activePairingConnection?.id) return;
         if (data.approved) {
           try {
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -91,7 +92,8 @@ export const FamilyHomeTab: React.FC = () => {
         }
       };
 
-      handleRevoked = () => {
+      handleRevoked = (data: any) => {
+        if (data?.connectionId && data.connectionId !== useNavidoorStore.getState().activePairingConnection?.id) return;
         try {
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
         } catch (e) {}

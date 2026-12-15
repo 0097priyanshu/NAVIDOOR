@@ -4,9 +4,19 @@
  * OCR History, SOS Alerts, and Location Snapshots.
  */
 
+const { createHash, randomBytes } = require('node:crypto');
 const bcrypt = require('bcryptjs');
 const { getPrismaClient } = require('../lib/prisma');
 const { normalizePhone } = require('../lib/phoneUtils');
+const {
+  MedicationValidationError,
+  VALID_LOG_STATUSES,
+  buildScheduleForDate,
+  getLocalDateKey,
+  getLocalTimeKey,
+  normalizeTimeString,
+  validateMedicationPayload,
+} = require('./medicationScheduleService');
 
 const DEFAULT_USER_PHONE = '+919812345678';
 
@@ -151,7 +161,7 @@ class DatabaseService {
           emergencyContacts: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }] },
           medications: {
             orderBy: { createdAt: 'desc' },
-            include: { logs: { orderBy: { takenAt: 'desc' }, take: 3 } },
+            include: { logs: { orderBy: { takenAt: 'desc' }, take: 50 } },
           },
           ocrScans: { orderBy: { createdAt: 'desc' }, take: 20 },
           assistedLinks: {
@@ -376,7 +386,12 @@ class DatabaseService {
     const navidoorUid = tokenData?.navidoorUid || 'navidoor_default_user';
     const navidoorName = tokenData?.navidoorName || 'NAVIDOOR User';
     const navidoorPhone = tokenData?.navidoorPhone || DEFAULT_USER_PHONE;
+    // Only the device claiming a registered QR token gets the location viewing key.
+    // Keep just its digest on the connection. A new claim invalidates the old key.
+    const locationKey = tokenData && tokenData.navidoorPhone && companionPhone
+      ? randomBytes(32).toString('hex') : undefined;
     const defaultPerms = {
+      ...(locationKey ? { locationKeyHash: createHash('sha256').update(locationKey).digest('hex') } : {}),
       canViewLocation: true,
       canViewActivity: true,
       canReceiveSOSAlerts: true,
@@ -400,7 +415,7 @@ class DatabaseService {
         updatedAt: Date.now(),
       };
       memoryStore.connections.push(conn);
-      return { success: true, connection: conn };
+      return { success: true, connection: conn, locationKey };
     }
 
     try {
@@ -431,7 +446,7 @@ class DatabaseService {
         include: { caregiver: true, assistedUser: true },
       });
 
-      return { success: true, connection: formatConnection(conn) };
+      return { success: true, connection: formatConnection(conn), locationKey };
     } catch (err) {
       console.warn('[DatabaseService.claimPairingToken] DB error:', err.message);
       return { success: false, statusCode: 500, error: err.message };
@@ -673,7 +688,7 @@ class DatabaseService {
     return user?.emergencyContacts || [];
   }
 
-  async addEmergencyContact({ phone, uid, name, relation, contactPhone, isPrimary = false }) {
+  async addEmergencyContact({ phone, uid, name, relation, contactPhone, clientId, isPrimary = false }) {
     const db = this.db;
     if (!db) {
       return { id: `ec_${Date.now()}`, name, relation, phone: contactPhone, isPrimary };
@@ -683,6 +698,8 @@ class DatabaseService {
       data: {
         userId: user.id,
         name,
+        // Keep the same ID for an offline add followed by a queued removal.
+        ...(/^ec-\d+-[a-z0-9]+$/.test(clientId) ? { id: clientId } : {}),
         relation: relation || 'Family',
         phone: normalizePhone(contactPhone) || contactPhone,
         isPrimary: Boolean(isPrimary),
@@ -700,60 +717,249 @@ class DatabaseService {
   // -------------------- MEDICATIONS & ADHERENCE --------------------
 
   async listMedications(phone) {
+    const cleanPhone = normalizePhone(phone) || normalizePhone(DEFAULT_USER_PHONE);
     const db = this.db;
-    if (!db) return [];
-    const user = await db.user.findUnique({
-      where: { phone: normalizePhone(phone) || normalizePhone(DEFAULT_USER_PHONE) },
-      include: {
-        medications: {
-          orderBy: { createdAt: 'desc' },
-          include: { logs: { orderBy: { takenAt: 'desc' }, take: 5 } },
-        },
-      },
-    });
-    return user?.medications || [];
-  }
-
-  async addMedication({ phone, uid, name, dosage, instructions, remainingPills, nextScheduledTime, prescribedFor, expiryDate }) {
-    const db = this.db;
-    if (!db) {
-      return { id: `med_${Date.now()}`, name, dosage, instructions, remainingPills, nextScheduledTime, prescribedFor, expiryDate };
+    if (db) {
+      try {
+        const user = await db.user.findUnique({
+          where: { phone: cleanPhone },
+          include: {
+            medications: {
+              orderBy: { createdAt: 'desc' },
+              include: { logs: { orderBy: { takenAt: 'desc' }, take: 50 } },
+            },
+          },
+        });
+        return user?.medications || [];
+      } catch (err) {
+        console.warn('[DatabaseService.listMedications] Fallback:', err.message);
+      }
     }
-    const user = await this.ensureUser({ phone, uid, role: 'NAVIDOOR_USER' });
-    return await db.medication.create({
-      data: {
-        userId: user.id,
-        name,
-        dosage: dosage || '1 Pill',
-        instructions: instructions || 'Take daily as prescribed',
-        remainingPills: typeof remainingPills === 'number' ? remainingPills : 20,
-        nextScheduledTime: nextScheduledTime || '8:00 AM Today',
-        prescribedFor: prescribedFor || 'General Health',
-        expiryDate: expiryDate || null,
-      },
-    });
+    return memoryStore.medications.get(cleanPhone) || [];
   }
 
-  async confirmMedicationTaken({ medicationId, status = 'TAKEN' }) {
+  async addMedication(payload = {}) {
+    const { phone, uid, id } = payload;
+    const cleanPhone = normalizePhone(phone) || normalizePhone(DEFAULT_USER_PHONE);
+    const data = validateMedicationPayload(payload, { isUpdate: false });
+    const clientMedId = typeof id === 'string' && /^med[-_][a-zA-Z0-9_-]{4,64}$/.test(id.trim())
+      ? id.trim()
+      : null;
     const db = this.db;
-    if (!db) return { success: true };
 
-    const med = await db.medication.findUnique({ where: { id: medicationId } });
-    if (!med) return null;
+    if (db) {
+      try {
+        const user = await this.ensureUser({ phone, uid, role: 'NAVIDOOR_USER' });
+        return await db.medication.create({
+          data: {
+            ...(clientMedId ? { id: clientMedId } : {}),
+            userId: user.id,
+            ...data,
+          },
+          include: { logs: true },
+        });
+      } catch (err) {
+        console.warn('[DatabaseService.addMedication] Fallback:', err.message);
+      }
+    }
 
-    const nextCount = status === 'TAKEN' ? Math.max(0, med.remainingPills - 1) : med.remainingPills;
-    const [updatedMed, log] = await db.$transaction([
-      db.medication.update({ where: { id: medicationId }, data: { remainingPills: nextCount } }),
-      db.medicationLog.create({ data: { medicationId, status } }),
-    ]);
+    const med = {
+      id: clientMedId || `med_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      userId: `mem_${cleanPhone}`,
+      ...data,
+      logs: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const existingList = memoryStore.medications.get(cleanPhone) || [];
+    memoryStore.medications.set(cleanPhone, [med, ...existingList]);
+    return med;
+  }
 
-    return { medication: updatedMed, log };
+  async updateMedication(id, payload = {}) {
+    if (!id) throw new MedicationValidationError('Medication id is required.');
+    const validated = validateMedicationPayload(payload, { isUpdate: true });
+    const db = this.db;
+
+    if (db) {
+      try {
+        const existing = await db.medication.findUnique({ where: { id } });
+        if (existing) {
+          return await db.medication.update({
+            where: { id },
+            data: {
+              ...validated,
+              aiMetadata: validated.aiMetadata ?? existing.aiMetadata ?? undefined,
+            },
+            include: { logs: { orderBy: { takenAt: 'desc' }, take: 50 } },
+          });
+        }
+      } catch (err) {
+        console.warn('[DatabaseService.updateMedication] Fallback:', err.message);
+      }
+    }
+
+    for (const [phoneKey, list] of memoryStore.medications.entries()) {
+      const idx = list.findIndex((m) => m.id === id);
+      if (idx >= 0) {
+        const updated = {
+          ...list[idx],
+          ...validated,
+          updatedAt: new Date().toISOString(),
+        };
+        list[idx] = updated;
+        memoryStore.medications.set(phoneKey, list);
+        return updated;
+      }
+    }
+    return null;
+  }
+
+  async confirmMedicationTaken({
+    medicationId,
+    status = 'TAKEN',
+    scheduledDate,
+    scheduledTime,
+    snoozeMinutes = 15,
+    note = null,
+  }) {
+    const normalizedStatus = String(status || 'TAKEN').toUpperCase();
+    if (!VALID_LOG_STATUSES.has(normalizedStatus)) {
+      throw new MedicationValidationError('Status must be TAKEN, SKIPPED, MISSED, or SNOOZED.');
+    }
+
+    const targetDate = scheduledDate && /^\d{4}-\d{2}-\d{2}$/.test(scheduledDate)
+      ? scheduledDate
+      : getLocalDateKey();
+    const targetTime = (scheduledTime && normalizeTimeString(scheduledTime)) || getLocalTimeKey();
+    const snoozedUntil = normalizedStatus === 'SNOOZED'
+      ? new Date(Date.now() + Math.max(5, Math.min(180, Number(snoozeMinutes) || 15)) * 60000).toISOString()
+      : null;
+
+    const db = this.db;
+    if (db) {
+      try {
+        const med = await db.medication.findUnique({ where: { id: medicationId } });
+        if (med) {
+          const existingLog = await db.medicationLog.findFirst({
+            where: {
+              medicationId,
+              scheduledDate: targetDate,
+              scheduledTime: targetTime,
+            },
+            orderBy: { takenAt: 'desc' },
+          });
+
+          const alreadyTaken = existingLog?.status === 'TAKEN';
+          const nextCount = normalizedStatus === 'TAKEN' && !alreadyTaken
+            ? Math.max(0, med.remainingPills - 1)
+            : med.remainingPills;
+
+          const logMutation = existingLog
+            ? db.medicationLog.update({
+                where: { id: existingLog.id },
+                data: {
+                  status: normalizedStatus,
+                  snoozedUntil,
+                  note,
+                  takenAt: new Date(),
+                },
+              })
+            : db.medicationLog.create({
+                data: {
+                  medicationId,
+                  status: normalizedStatus,
+                  scheduledDate: targetDate,
+                  scheduledTime: targetTime,
+                  snoozedUntil,
+                  note,
+                },
+              });
+
+          const [updatedMed, log] = await db.$transaction([
+            db.medication.update({
+              where: { id: medicationId },
+              data: { remainingPills: nextCount },
+              include: { logs: { orderBy: { takenAt: 'desc' }, take: 50 } },
+            }),
+            logMutation,
+          ]);
+
+          return { medication: updatedMed, log };
+        }
+      } catch (err) {
+        console.warn('[DatabaseService.confirmMedicationTaken] Fallback:', err.message);
+      }
+    }
+
+    for (const [phoneKey, list] of memoryStore.medications.entries()) {
+      const idx = list.findIndex((m) => m.id === medicationId);
+      if (idx >= 0) {
+        const med = list[idx];
+        const logs = Array.isArray(med.logs) ? [...med.logs] : [];
+        const existingLogIdx = logs.findIndex(
+          (l) => l.scheduledDate === targetDate && l.scheduledTime === targetTime,
+        );
+        const alreadyTaken = existingLogIdx >= 0 && logs[existingLogIdx].status === 'TAKEN';
+        const logEntry = {
+          id: existingLogIdx >= 0 ? logs[existingLogIdx].id : `log_${Date.now()}`,
+          medicationId,
+          status: normalizedStatus,
+          scheduledDate: targetDate,
+          scheduledTime: targetTime,
+          snoozedUntil,
+          note,
+          takenAt: new Date().toISOString(),
+        };
+        if (existingLogIdx >= 0) logs[existingLogIdx] = logEntry;
+        else logs.unshift(logEntry);
+
+        const nextCount = normalizedStatus === 'TAKEN' && !alreadyTaken
+          ? Math.max(0, (med.remainingPills ?? 0) - 1)
+          : (med.remainingPills ?? 0);
+        const updatedMed = { ...med, remainingPills: nextCount, logs };
+        list[idx] = updatedMed;
+        memoryStore.medications.set(phoneKey, list);
+        return { medication: updatedMed, log: logEntry };
+      }
+    }
+    return null;
+  }
+
+  async syncMissedDoses({ phone, dateKey = getLocalDateKey() }) {
+    const meds = await this.listMedications(phone);
+    const todaySlots = buildScheduleForDate(meds, dateKey, new Date());
+    const createdOrUpdated = [];
+    for (const slot of todaySlots) {
+      if (slot.status !== 'MISSED') continue;
+      const med = meds.find((m) => m.id === slot.medicationId);
+      const hasLoggedMissed = (med?.logs || []).some(
+        (l) => l.scheduledDate === slot.scheduledDate && l.scheduledTime === slot.scheduledTime && l.status === 'MISSED',
+      );
+      if (hasLoggedMissed) continue;
+      const res = await this.confirmMedicationTaken({
+        medicationId: slot.medicationId,
+        status: 'MISSED',
+        scheduledDate: slot.scheduledDate,
+        scheduledTime: slot.scheduledTime,
+      });
+      if (res?.log) createdOrUpdated.push(res.log);
+    }
+    return { syncedCount: createdOrUpdated.length, logs: createdOrUpdated };
   }
 
   async deleteMedication(id) {
     const db = this.db;
-    if (!db) return { deleted: true };
-    await db.medication.delete({ where: { id } }).catch(() => {});
+    if (db) {
+      await db.medication.delete({ where: { id } }).catch(() => {});
+    }
+    for (const [phoneKey, list] of memoryStore.medications.entries()) {
+      const next = list.filter((m) => m.id !== id);
+      if (next.length !== list.length) {
+        memoryStore.medications.set(phoneKey, next);
+        break;
+      }
+    }
     return { deleted: true };
   }
 
@@ -847,6 +1053,24 @@ class DatabaseService {
       where: { id },
       data: { status: 'RESOLVED', resolvedAt: new Date() },
     });
+  }
+
+  async locationRecipient(connectionId, sender) {
+    if (!connectionId || !sender) return null;
+    const db = this.db;
+    const row = db ? await db.caregiverConnection.findUnique({
+      where: { id: connectionId },
+      include: { caregiver: true, assistedUser: true },
+    }) : null;
+    // UI defaults must never grant access to a live location.
+    if (row && row.permissions?.canViewLocation !== true) return null;
+    const connection = row ? formatConnection(row) :
+      !db ? memoryStore.connections.find(c => c.id === connectionId) : null;
+    if (connection?.status !== 'connected' || connection.permissions?.canViewLocation !== true ||
+        normalizePhone(connection.navidoorPhone) !== sender) return null;
+    const phone = normalizePhone(connection.companionPhone);
+    const keyHash = connection.permissions.locationKeyHash;
+    return phone && keyHash ? { phone, keyHash } : null;
   }
 
   async logLocationSnapshot({ phone, uid, latitude, longitude, address, speed, batteryPct }) {

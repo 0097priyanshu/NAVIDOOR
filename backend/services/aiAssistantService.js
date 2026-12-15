@@ -20,30 +20,57 @@ class AIAssistantService {
     this.sessionHistory = new Map();
   }
 
-  async getAvailableModel() {
-    if (this.modelName) return this.modelName;
-
-    try {
-      const res = await fetch(`${this.baseUrl}/api/tags`);
-      if (res.ok) {
-        const data = await res.json();
-        const models = data.models || [];
-        if (models.length > 0) {
-          const llamaModel = models.find(m => m.name.toLowerCase().includes('llama'));
-          const generalModel = llamaModel || models.find(m => 
-            !m.name.toLowerCase().includes('coder') && 
-            (m.name.toLowerCase().includes('mistral') || m.name.toLowerCase().includes('gemma') || m.name.toLowerCase().includes('phi') || m.name.toLowerCase().includes('qwen'))
-          );
-          
-          this.modelName = generalModel ? generalModel.name : models[0].name;
-          console.log(`[AIAssistantService] Auto-selected local Ollama model: "${this.modelName}"`);
-          return this.modelName;
-        }
-      }
-    } catch (err) {
-      console.warn('[AIAssistantService] Failed to query local Ollama /api/tags:', err.message);
+  async generateReply(systemPrompt, messages) {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    const geminiModel = process.env.GEMINI_MODEL?.trim() || 'gemini-3.1-flash-lite';
+    const providers = [];
+    if (apiKey && /^[a-zA-Z0-9._-]+$/.test(geminiModel)) {
+      providers.push({
+        source: 'gemini',
+        model: geminiModel,
+        url: `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent`,
+        headers: { 'x-goog-api-key': apiKey },
+        body: {
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: messages.map(({ role, content }) => ({
+            role: role === 'assistant' ? 'model' : 'user', parts: [{ text: content }],
+          })),
+          generationConfig: { maxOutputTokens: 512, temperature: 0.2 },
+        },
+        extract: data => data.candidates?.[0]?.content?.parts
+          ?.filter(part => !part.thought).map(part => part.text).join(' '),
+      });
     }
-    return 'llama3.2';
+    providers.push({
+      source: 'ollama',
+      model: this.modelName,
+      url: `${this.baseUrl}/api/chat`,
+      body: {
+        model: this.modelName, messages: [{ role: 'system', content: systemPrompt }, ...messages],
+        stream: false, think: false, options: { num_predict: 100, temperature: 0.1 },
+      },
+      extract: data => data.message?.content,
+    });
+
+    for (const provider of providers) {
+      try {
+        const response = await fetch(provider.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...provider.headers },
+          body: JSON.stringify(provider.body),
+          signal: AbortSignal.timeout(5000),
+          redirect: 'error',
+        });
+        if (!response.ok) continue;
+        const text = provider.extract(await response.json());
+        if (typeof text !== 'string') continue;
+        const answer = this.cleanSpeechText(text).slice(0, 450);
+        if (answer) return { answer, model: provider.model, source: provider.source };
+      } catch {
+        // Provider errors may contain sensitive request data. Try the next provider silently.
+      }
+    }
+    return null;
   }
 
   // Pre-LLM Programmatic Validation Layer (Rule 7)
@@ -101,20 +128,12 @@ class AIAssistantService {
     return null;
   }
 
-  async processQuery(query, language = 'en', context = {}, sessionId = 'default') {
+  async processQuery(query, language = 'en', context = {}, sessionId = null) {
     const rawQuery = (query || '').trim();
     const fallbackClarify = CLARIFICATION_MAP[language] || CLARIFICATION_MAP.en;
 
-    // Structured Decision Logging (Rule 10)
-    console.log(`[VOICE] Raw transcription: "${rawQuery}"`);
-    console.log(`[VOICE] Detected language: "${language}"`);
-
     // Rule 7: Programmatic validation layer
     if (this.isUnusableGarbage(rawQuery)) {
-      console.log(`[VOICE] Normalized interpretation: null (Unusable transcription)`);
-      console.log(`[VOICE] Intent confidence: 0.0`);
-      console.log(`[VOICE] Response decision: CLARIFY`);
-      console.log(`[VOICE] Final response: "${fallbackClarify}"`);
 
       return {
         answer: fallbackClarify,
@@ -126,10 +145,6 @@ class AIAssistantService {
     // Direct Audibility / Voice Check Intent Matching
     const voiceCheckResult = this.matchVoiceCheckIntent(rawQuery, language);
     if (voiceCheckResult) {
-      console.log(`[VOICE] Normalized interpretation: "${voiceCheckResult.normalizedInterpretation}"`);
-      console.log(`[VOICE] Intent confidence: ${voiceCheckResult.confidence}`);
-      console.log(`[VOICE] Response decision: ANSWER`);
-      console.log(`[VOICE] Final response: "${voiceCheckResult.answer}"`);
 
       return {
         answer: voiceCheckResult.answer,
@@ -138,7 +153,7 @@ class AIAssistantService {
       };
     }
 
-    const isSurroundingsQuery = /\b(ahead|in front|around(?: me| us)?|what do you see|what is there|what's there|path clear|clear path|obstacle|surroundings)\b/i.test(rawQuery);
+    const isSurroundingsQuery = /(?:सामने|आसपास|आगे क्या|समोर|आजूबाजू|अडथळा|रास्ता साफ|रस्ता (?:मोकळा|साफ))/u.test(rawQuery) || /\b(ahead|in front|around(?: me| us)?|what do you see|what is there|what's there|path clear|clear path|obstacle|surroundings)\b/i.test(rawQuery);
     // Surroundings questions need the current camera snapshot; only explicit
     // scan commands should short-circuit to the UI scan action.
     const intent = isSurroundingsQuery ? null : this.extractNaturalIntent(rawQuery, language);
@@ -151,10 +166,6 @@ class AIAssistantService {
         } catch (e) {}
       }
 
-      console.log(`[VOICE] Normalized interpretation: "UI Command: ${intent.action}"`);
-      console.log(`[VOICE] Intent confidence: 0.95`);
-      console.log(`[VOICE] Response decision: ANSWER`);
-      console.log(`[VOICE] Final response: "${finalAnswer}"`);
 
       return {
         answer: finalAnswer,
@@ -162,9 +173,6 @@ class AIAssistantService {
         source: 'ui_command'
       };
     }
-
-    // Resolve local Ollama model
-    const model = await this.getAvailableModel();
 
     const snapshot = context?.visionSnapshot;
     const snapshotAgeMs = Number.isFinite(Number(snapshot?.capturedAt))
@@ -189,90 +197,40 @@ class AIAssistantService {
     const cameraContextBlock = snapshotFresh
       ? `Camera (as of ${Math.max(0, Math.round(snapshotAgeMs / 1000))}s ago): ${cameraObjects.length ? cameraObjects.map((object) => `${object.label} - ${object.position} - ${object.distance}`).join('; ') : 'nothing is detected right now'}. Visibility: ${lowVisibility ? 'low' : 'normal'}.${lowVisibility && snapshot.visibilityIssue ? ` Issue: ${snapshot.visibilityIssue}.` : ''}`
       : 'Camera: no fresh detections are available. Nothing is detected right now. Visibility: unknown.';
-    console.log(`[VISION CONTEXT] Snapshot ${snapshotFresh ? 'used' : 'stale/missing'}: count=${cameraObjects.length} labels=${cameraObjects.map((object) => object.label).join(',') || '<none>'} ageMs=${Number.isFinite(snapshotAgeMs) ? snapshotAgeMs : 'unknown'} surroundingsQuery=${isSurroundingsQuery}`);
-    console.log(`[VISION CONTEXT] LLM context block: ${cameraContextBlock}`);
 
-    const systemPrompt = `You are a voice assistant for a navigation app for visually impaired users. Reply in 1-2 short sentences, plain text, no markdown, no emojis, no lists.\nFor questions about surroundings, what is ahead or in front, what is around the user, or whether the path is clear, use ONLY the current camera data below. Never invent objects. Mention the nearest center-path obstacles first. If there are no fresh detections, say that nothing is detected right now. Mention low visibility when the camera data says visibility is low. Answer other questions normally.\n${cameraContextBlock}`;
-
-    if (!this.sessionHistory.has(sessionId)) {
-      this.sessionHistory.set(sessionId, []);
+    const target = { en: 'English', hi: 'Hindi', mr: 'Marathi' }[language] || 'English';
+    if (isSurroundingsQuery && !snapshotFresh) {
+      const unavailable = {
+        en: 'I have no recent camera view. I cannot check the path.',
+        hi: 'कैमरे की ताज़ा जानकारी नहीं है। रास्ते की जाँच नहीं हो सकती।',
+        mr: 'कॅमेऱ्याची ताजी माहिती नाही. मार्ग तपासता येत नाही.',
+      };
+      return { answer: unavailable[language] || unavailable.en, intent: null, source: 'camera_unavailable' };
     }
-    const history = this.sessionHistory.get(sessionId);
-    const prunedHistory = history.slice(-4);
-
-    // Send query directly in native language (DO NOT translate to English first!)
-    const messages = [
-      { role: 'system', content: systemPrompt },
-      ...prunedHistory,
-      { role: 'user', content: rawQuery }
-    ];
-
-    let rawAnswer = '';
-    let decision = 'ANSWER';
-    let confidence = 0.90;
-
-    const aiStartedAt = Date.now();
-    console.log(`[AI] Transcript sent: "${rawQuery}" | model=${model}`);
-    let timeout;
-    try {
-      const controller = new AbortController();
-      timeout = setTimeout(() => controller.abort(), 30000);
-      const response = await fetch(`${this.baseUrl}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model,
-          messages,
-          stream: false,
-          think: false,
-          options: {
-            num_predict: 45,
-            temperature: 0.1
-          }
-        }),
-        signal: controller.signal
-      });
-      clearTimeout(timeout);
-
-      if (!response.ok) {
-        throw new Error(`Ollama HTTP ${response.status}`);
-      }
-
-      const data = await response.json();
-      rawAnswer = data.message?.content ? data.message.content.trim() : '';
-
-      if (!rawAnswer || rawAnswer.includes('केक') || rawAnswer.includes('कुवैती') || rawAnswer.toLowerCase().includes('kuwait') || rawAnswer.toLowerCase().includes('cake')) {
-        rawAnswer = 'Sorry, I could not answer that.';
-        decision = 'CLARIFY';
-        confidence = 0.30;
-      } else {
-        history.push({ role: 'user', content: rawQuery });
-        history.push({ role: 'assistant', content: rawAnswer });
-        if (history.length > 8) history.splice(0, history.length - 8);
-      }
-
-      rawAnswer = this.cleanSpeechText(rawAnswer);
-
-    } catch (err) {
-      if (timeout) clearTimeout(timeout);
-      console.error('[AI] Ollama request failed:', err);
-      rawAnswer = 'Sorry, I could not answer that.';
-      decision = 'CLARIFY';
-      confidence = 0.0;
+    const systemPrompt = [
+      `Reply in ${target} in one or two short spoken sentences, with no formatting.`,
+      'You are the NAVIDOOR assistant. Never claim to have performed an action or confirmed a route.',
+      'Use only current camera observations for surroundings. Never infer a clear path from missing detections.',
+      'Mention poor visibility and nearest central obstacles first.',
+      isSurroundingsQuery ? cameraContextBlock : 'No camera observations supplied.',
+    ].join(' ');
+    const history = sessionId ? this.sessionHistory.get(sessionId) || [] : [];
+    const user = { role: 'user', content: rawQuery };
+    const reply = await this.generateReply(systemPrompt, [...history, user]);
+    if (!reply) {
+      const unavailable = {
+        en: 'The assistant is unavailable. Please try again.',
+        hi: 'सहायक उपलब्ध नहीं है। कृपया फिर कोशिश करें।',
+        mr: 'सहाय्यक उपलब्ध नाही. कृपया पुन्हा प्रयत्न करा.',
+      };
+      return { answer: unavailable[language] || unavailable.en, source: 'unavailable', intent: null };
     }
-
-    console.log(`[VOICE] Normalized interpretation: "${rawQuery}"`);
-    console.log(`[VOICE] Intent confidence: ${confidence}`);
-    console.log(`[VOICE] Response decision: ${decision}`);
-    console.log(`[VOICE] Final response: "${rawAnswer}"`);
-    console.log(`[AI] Reply: "${rawAnswer}" | model=${model} | responseMs=${Date.now() - aiStartedAt}`);
-
-    return {
-      answer: rawAnswer,
-      intent,
-      model,
-      source: 'ollama'
-    };
+    if (sessionId) {
+      this.sessionHistory.delete(sessionId);
+      this.sessionHistory.set(sessionId, [...history, user, { role: 'assistant', content: reply.answer }].slice(-4));
+      if (this.sessionHistory.size > 100) this.sessionHistory.delete(this.sessionHistory.keys().next().value);
+    }
+    return { ...reply, intent: null };
   }
 
   cleanSpeechText(text) {
@@ -298,7 +256,7 @@ class AIAssistantService {
       const greetingMap = {
         mr: 'नमस्कार! मी नवीडोअर एआय असिस्टंट आहे. मी तुम्हाला कशी मदत करू शकतो?',
         hi: 'नमस्ते! मैं नवीडोर एआई असिस्टेंट हूँ। मैं आपकी क्या मदद कर सकता हूँ?',
-        en: 'Hello! I am NAVIDOOR AI Assistant. How can I help you today?'
+        en: 'Hello! I am Navidoor AI Assistant. How can I help you today?'
       };
       return {
         action: 'generalGreeting',
@@ -306,11 +264,18 @@ class AIAssistantService {
       };
     }
 
+    if (language === 'en' && /^(?:(?:hey|hi|hello)\s+)?how are you(?: doing)?(?: today)?$/.test(q)) {
+      return {
+        action: 'generalGreeting',
+        suggestedAnswer: "I'm doing well and ready to help. What can I do for you?"
+      };
+    }
+
     if (q.includes('what is navidoor') || q.includes('who are you') || q.includes('नवीडोअर काय आहे') || q.includes('नेविडोर क्या है')) {
       const navidoorAboutMap = {
         mr: 'नवीडोअर हे दृष्टिहीन वापरकर्त्यांसाठी एक प्रगत एआय व्हॉइस असिस्टंट ॲप आहे.',
         hi: 'नेविडोर दृष्टिबाधित उपयोगकर्ताओं के लिए एक उन्नत एआई वॉयस असिस्टेंट ऐप है।',
-        en: 'NAVIDOOR is an advanced AI voice assistant app for visually impaired users.'
+        en: 'Navidoor is an advanced AI voice assistant app for visually impaired users.'
       };
       return {
         action: 'aboutNavidoor',
@@ -424,9 +389,6 @@ class AIAssistantService {
     // Mode Switch direct
     if (q.includes('assist mode') || q.includes('assistance mode') || q.includes('मदत मोड') || q.includes('सहायता मोड')) {
       return { action: 'switchMode', targetMode: 'assist', suggestedAnswer: 'Assist mode active.' };
-    }
-    if (q.includes('navigate mode') || q.includes('navigation mode') || q.includes('नेव्हिगेशन मोड') || q.includes('दिशा मोड')) {
-      return { action: 'switchMode', targetMode: 'navigate', suggestedAnswer: 'Navigation mode active.' };
     }
     if (q.includes('read mode') || q.includes('reading mode') || q.includes('वाचन मोड') || q.includes('पढ़ने का मोड')) {
       return { action: 'switchMode', targetMode: 'read', suggestedAnswer: 'Read mode active.' };

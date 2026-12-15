@@ -5,6 +5,7 @@ import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { AIVisionOverlay } from './AIVisionOverlay';
 import { CameraControlsOverlay } from './CameraControlsOverlay';
 import { CapturedPhotoPreviewModal } from './CapturedPhotoPreviewModal';
+import { NavigationMap } from '../navigation/NavigationMap';
 import { Camera as CameraIcon, ShieldAlert, VideoOff } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import { continuousVisionManager } from '../../services/continuousVisionManager';
@@ -21,7 +22,7 @@ export const CameraViewCanvas: React.FC = () => {
     isDetectionActive,
     userRole,
     isFirstTimeUser,
-    isProfileModalOpen,
+    isProfileOpen,
     isSosModalOpen,
     isFamilyCompanionOpen,
     isDesignSystemOpen,
@@ -36,21 +37,24 @@ export const CameraViewCanvas: React.FC = () => {
   // Hook for Native Camera permissions from expo-camera
   const [permission, requestPermission] = useCameraPermissions();
 
-  const isYoloMode = ['assist', 'navigate'].includes(activeMode);
-  const isOcrMode = ['read', 'medicine', 'transport'].includes(activeMode);
-  const isVisionMode = isYoloMode || isOcrMode;
+  // 'navigate' uses the full-screen interactive map (NavigationMap) instead of the live camera stream.
+  // 'medicine' uses MedicineAssistantPanel with on-demand OCR when triggered.
+  const isYoloMode = ['assist', 'transport'].includes(activeMode);
+  const isOcrMode = ['read', 'transport'].includes(activeMode);
+  const isCameraVisionMode = isYoloMode || isOcrMode;
 
-  // Camera & YOLO perception should NOT run during profile setup, modals, role selection, or non-vision modes
+  // Camera & YOLO perception should NOT run during profile setup, modals, role selection, map navigation, or non-vision modes
   const isProfileOrModalActive = 
     isFirstTimeUser || 
-    isProfileModalOpen || 
+    isProfileOpen ||
     isSosModalOpen || 
     isFamilyCompanionOpen || 
     isDesignSystemOpen || 
     Boolean(isCapturedPhotoModalOpen) ||
     userRole !== 'navidoor_user';
 
-  const isCameraNeeded = isVisionMode && !isProfileOrModalActive;
+  const isMapMode = activeMode === 'navigate' && !isProfileOrModalActive;
+  const isCameraNeeded = isCameraVisionMode && !isProfileOrModalActive;
   const isYoloNeeded = isYoloMode && !isProfileOrModalActive && isDetectionActive;
   const isOcrNeeded = isOcrMode && !isProfileOrModalActive;
   const isLiveReadNeeded = activeMode === 'read' && !isProfileOrModalActive && isDetectionActive;
@@ -139,6 +143,15 @@ export const CameraViewCanvas: React.FC = () => {
       continuousVisionManager.stop();
     };
   }, [isYoloNeeded, isLiveReadNeeded]);
+
+  // Release the camera services when the app switches to a standalone screen.
+  useEffect(() => () => {
+    continuousVisionManager.setCameraRef(null);
+    void fetch(`${getBackendUrl()}/api/services/mode`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ yolo: false, ocr: false, mode: 'inactive' }),
+    }).catch(() => {});
+  }, []);
 
   // Keep heavy Python services (YOLO / OCR) off when not needed by the active mode
   useEffect(() => {
@@ -261,6 +274,9 @@ export const CameraViewCanvas: React.FC = () => {
     PanResponder.create({
       onStartShouldSetPanResponder: () => false,
       onMoveShouldSetPanResponder: (_, gestureState) => {
+        if (useNavidoorStore.getState().activeMode === 'navigate') {
+          return false;
+        }
         return Math.abs(gestureState.dx) > 20 && Math.abs(gestureState.dx) > Math.abs(gestureState.dy);
       },
       onPanResponderRelease: (_, gestureState) => {
@@ -332,6 +348,9 @@ export const CameraViewCanvas: React.FC = () => {
         /* Standby slate canvas during profile setup, modal dialogs, or utility panels */
         <View style={styles.solidUtilityCanvas} />
       )}
+
+      {/* Full-screen Map Navigation (independent of hardware camera permission) */}
+      {isMapMode && <NavigationMap />}
 
       {/* Floating Quick Action Controls Overlay - only when camera is needed */}
       {isCameraNeeded && <CameraControlsOverlay />}

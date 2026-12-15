@@ -1,0 +1,12 @@
+{
+  "_comment": "Current service area covers Pune and Pimpri-Chinchwad. Update this file when adding a city.",
+  "bbox": { "south": 18.38, "west": 73.68, "north": 18.82, "east": 74.05 },
+  "center": { "lat": 18.5204, "lon": 73.8567 },
+  "defaultSearchRadiusMeters": 10000,
+  "nearbyResultCap": 25,
+  "providerTimeoutMs": 8000,
+  "clientTimeoutMs": 12000,
+  "confirmationSkipDistanceMeters": 20,
+  "maxLocationAgeMs": 15000,
+  "confirmationRepeatMs": 15000
+}

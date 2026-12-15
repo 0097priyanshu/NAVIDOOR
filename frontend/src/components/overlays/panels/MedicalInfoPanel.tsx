@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Modal, TextInput } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Modal, TextInput, useColorScheme } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Activity, Share2, Droplet, AlertTriangle, Pill, Check, Trash2, Plus, ShieldAlert, UserPlus, Phone, X } from 'lucide-react-native';
 import { useNavidoorStore } from '../../../store/useNavidoorStore';
@@ -14,7 +14,9 @@ const DUMMY_CONTACTS = [
 type FlowStep = 'idle' | 'choose_type' | 'choose_contact' | 'success';
 
 export const MedicalInfoPanel = () => {
-  const { speak, emergencyContacts, medicines, medicalProfile, addMedicine, confirmMedicineTaken, deleteMedicine } = useNavidoorStore();
+  const { speak, emergencyContacts, medicines, medicalProfile, addMedicine, confirmMedicineTaken, deleteMedicine, appearance } = useNavidoorStore();
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
   const [step, setStep] = React.useState<FlowStep>('idle');
   const [selectedContactName, setSelectedContactName] = React.useState<string | null>(null);
   
@@ -85,24 +87,24 @@ export const MedicalInfoPanel = () => {
   };
 
   return (
-    <View style={styles.card}>
+    <View style={[styles.card, dark && styles.cardDark]}>
       {/* Header */}
       <View style={styles.header}>
         <View style={styles.headerTitleGroup}>
-          <Activity size={22} color="#0284C7" />
-          <Text style={styles.title}>EMERGENCY MEDICAL ID & INFO</Text>
+          <Activity size={22} color={dark ? '#34D399' : '#153E35'} />
+          <Text style={[styles.title, dark && styles.textAccentDark]}>EMERGENCY MEDICAL ID & INFO</Text>
         </View>
       </View>
 
       {/* Vitals & Allergies Box */}
-      <View style={styles.infoBox}>
+      <View style={[styles.infoBox, dark && styles.subCardDark]}>
         <View style={styles.infoRow}>
           <View style={[styles.iconContainer, { backgroundColor: '#FFE4E6' }]}>
             <Droplet size={18} color="#E11D48" />
           </View>
           <View style={styles.textContainer}>
             <Text style={styles.infoLabel}>Blood Type</Text>
-            <Text style={styles.infoValue}>{medicalProfile?.bloodGroup || 'O Positive (O+)'}</Text>
+            <Text style={styles.infoValue}>{medicalProfile?.bloodGroup || 'Not provided'}</Text>
           </View>
         </View>
 
@@ -308,9 +310,9 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     padding: 18,
     borderWidth: 1.5,
-    borderColor: '#E2E8F0',
+    borderColor: '#C7D6C4',
     marginBottom: 16,
-    shadowColor: '#0284C7',
+    shadowColor: '#0F2E27',
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.12,
     shadowRadius: 16,
@@ -328,7 +330,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   title: {
-    color: '#0284C7',
+    color: '#153E35',
     fontSize: 13,
     fontWeight: '900',
     letterSpacing: 1.2,
@@ -401,13 +403,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: '#0284C7',
+    backgroundColor: '#153E35',
     paddingVertical: 6,
     paddingHorizontal: 12,
     borderRadius: 10,
   },
   cancelAddBtn: {
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#E4ECE2',
   },
   addMedHeaderBtnText: {
     color: '#FFFFFF',
@@ -416,7 +418,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
   cancelAddBtnText: {
-    color: '#475569',
+    color: '#153E35',
   },
   addFormContainer: {
     flexDirection: 'row',
@@ -427,7 +429,7 @@ const styles = StyleSheet.create({
     padding: 8,
     borderRadius: 12,
     borderWidth: 1.5,
-    borderColor: '#0284C7',
+    borderColor: '#153E35',
   },
   addInput: {
     flex: 1,
@@ -475,6 +477,17 @@ const styles = StyleSheet.create({
     color: '#0F172A',
     fontSize: 14,
     fontWeight: '800',
+  },
+  cardDark: {
+    backgroundColor: '#282E2B',
+    borderColor: '#36423D',
+  },
+  subCardDark: {
+    backgroundColor: '#1E2421',
+    borderColor: '#36423D',
+  },
+  textAccentDark: {
+    color: '#A7F3D0',
   },
   medSubText: {
     color: '#64748B',
@@ -541,7 +554,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#0284C7',
+    backgroundColor: '#153E35',
     padding: 16,
     borderRadius: 16,
     gap: 12,
@@ -554,7 +567,7 @@ const styles = StyleSheet.create({
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.75)',
+    backgroundColor: 'rgba(15, 46, 39, 0.72)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 24,
@@ -659,7 +672,7 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: '#0284C7',
+    backgroundColor: '#153E35',
     justifyContent: 'center',
     alignItems: 'center',
   },

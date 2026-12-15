@@ -3,12 +3,14 @@ const cors = require('cors');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
+require('dotenv').config({ path: path.join(__dirname, '.env'), quiet: true });
 const http = require('http');
 const crypto = require('crypto');
 const { Server } = require('socket.io');
 
 const { SUPPORTED_LANGUAGES } = require('./config/languages');
 const whisperService = require('./services/whisperService');
+const { transcribe, synthesize } = require('./services/voiceHandlers');
 const indicf5Service = require('./services/indicf5Service');
 const translationService = require('./services/translationService');
 const aiAssistantService = require('./services/aiAssistantService');
@@ -16,8 +18,17 @@ const yoloClientService = require('./services/yoloClientService');
 const ocrClientService = require('./services/ocrClientService');
 const ocrSemanticService = require('./services/ocrSemanticService');
 const databaseService = require('./services/databaseService');
+const {
+  MedicationValidationError,
+  buildScheduleForDate,
+  computeAdherenceStats,
+  getLocalDateKey,
+} = require('./services/medicationScheduleService');
 const { checkDatabaseHealth } = require('./lib/prisma');
 const { setupSocketIO } = require('./services/socketService');
+const { createPlaceSearchHandler, placeSearchService } = require('./services/placeSearchService');
+const { createNearbyFacilitiesHandler, nearbyFacilitiesService } = require('./services/nearbyFacilitiesService');
+const { createRouteHandler, createRoutesHandler, routeService } = require('./services/routeService');
 
 const app = express();
 const PORT = process.env.PORT || 5001;
@@ -62,9 +73,14 @@ const io = new Server(server, {
 
 setupSocketIO(io);
 
-// 1. Health check endpoint
+// 1. Health & fast ping check endpoints
+app.get('/api/ping', (_req, res) => {
+  res.json({ ok: true });
+});
+
 app.get('/api/health', async (req, res) => {
-  const [indicf5Status, yoloStatus, ocrStatus, dbStatus] = await Promise.all([
+  const [whisper, indicf5Status, yoloStatus, ocrStatus, dbStatus] = await Promise.all([
+    whisperService.readiness(),
     indicf5Service.checkStatus(),
     yoloClientService.checkHealth(),
     ocrClientService.checkHealth(),
@@ -73,10 +89,11 @@ app.get('/api/health', async (req, res) => {
   res.json({
     status: 'online',
     system: 'NAVIDOOR Backend Engine',
-    whisperEngine: 'whisper.cpp-native',
+    whisper,
+    whisperEngine: whisper.ready ? 'whisper.cpp-native' : 'unavailable',
     indicf5Engine: indicf5Status.engine,
     indicf5Online: indicf5Status.online,
-    indicf5Device: indicf5Status.device || 'CPU',
+    indicf5Device: indicf5Status.device || null,
     yoloOnline: yoloStatus.online,
     yoloEngine: yoloStatus.engine || 'offline',
     ocrOnline: ocrStatus.online,
@@ -86,6 +103,11 @@ app.get('/api/health', async (req, res) => {
     databaseProvider: dbStatus.provider,
   });
 });
+
+app.get('/api/places/search', createPlaceSearchHandler(placeSearchService));
+app.get('/api/places/nearby', createNearbyFacilitiesHandler(nearbyFacilitiesService));
+app.post('/api/navigation/route', createRouteHandler(routeService));
+app.post('/api/navigation/routes', createRoutesHandler(routeService));
 
 // 1.1 Vision AI & YOLO Detection endpoints (Supports both /api/vision and /api/yolo paths)
 app.get('/api/yolo/health', async (req, res) => {
@@ -228,9 +250,8 @@ app.post('/api/ocr/analyze', async (req, res) => {
     if (generateAudio && semanticResult.spokenSummary) {
       try {
         const ttsResult = await indicf5Service.synthesizeSpeech(semanticResult.spokenSummary, language);
-        if (ttsResult && ttsResult.audioBase64) {
-          audioBase64 = ttsResult.audioBase64;
-          audioUrl = ttsResult.audioUrl;
+        if (ttsResult?.audioBuffer) {
+          audioBase64 = ttsResult.audioBuffer.toString('base64');
         }
       } catch (ttsErr) {
         console.warn('[OCR TTS Error]:', ttsErr.message);
@@ -308,7 +329,8 @@ app.post('/api/ocr/read-aloud', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Text is required for read-aloud.' });
     }
     const ttsResult = await indicf5Service.synthesizeSpeech(text, language);
-    res.json({ success: true, text, language, ...ttsResult });
+    if (!ttsResult) return res.status(503).json({ success: false, code: 'TTS_UNAVAILABLE', fallback: 'device' });
+    res.json({ success: true, text, language, audioBase64: ttsResult.audioBuffer.toString('base64') });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -334,29 +356,24 @@ app.post('/api/translate', async (req, res) => {
   }
 });
 
-// 4. AI Assistant Query Endpoint (Local Ollama LLM Reasoning Engine)
+// 4. Voice assistant chat
 app.post('/api/chat', async (req, res) => {
   try {
-    const { query, language = 'en', context: requestContext = {}, sessionId: requestedSessionId = 'default' } = req.body;
-    const sessionId = String(requestedSessionId || 'default').slice(0, 128);
-    if (!query) {
+    const { query, language = 'en', context: requestContext = {}, sessionId: requestedSessionId } = req.body;
+    const sessionId = typeof requestedSessionId === 'string' ? requestedSessionId.trim().slice(0, 128) : '';
+    if (typeof query !== 'string' || !query.trim()) {
       return res.status(400).json({ success: false, error: 'Query parameter is required.' });
     }
 
     const attachedSnapshot = requestContext?.visionSnapshot;
-    const cachedSnapshot = latestVisionBySession.get(sessionId);
+    const cachedSnapshot = sessionId ? latestVisionBySession.get(sessionId) : null;
     const attachedAgeMs = snapshotAgeMs(attachedSnapshot);
     const cachedAgeMs = snapshotAgeMs(cachedSnapshot);
     const attachedFresh = attachedAgeMs <= VISION_SNAPSHOT_MAX_AGE_MS;
     const cachedFresh = cachedAgeMs <= VISION_SNAPSHOT_MAX_AGE_MS;
     const visionSnapshot = attachedFresh && (!cachedFresh || attachedAgeMs <= cachedAgeMs)
       ? attachedSnapshot : (cachedFresh ? cachedSnapshot : null);
-    const usedObjects = visionSnapshot?.objects || visionSnapshot?.detections || [];
-    const attachedObjects = attachedSnapshot?.objects || attachedSnapshot?.detections || [];
-    const cachedObjects = cachedSnapshot?.objects || cachedSnapshot?.detections || [];
-    const labels = usedObjects.map((object) => object.label || object.class || 'object');
-    console.log(`[VISION CONTEXT] session=${sessionId} attachedCount=${attachedObjects.length} attachedLabels=${attachedObjects.map((o) => o.label || o.class).join(',') || '<none>'} attachedAgeMs=${Number.isFinite(attachedAgeMs) ? attachedAgeMs : 'unknown'} attachedFresh=${attachedFresh} cachedCount=${cachedObjects.length} cachedAgeMs=${Number.isFinite(cachedAgeMs) ? cachedAgeMs : 'unknown'} used=${visionSnapshot ? (visionSnapshot === attachedSnapshot ? 'attached' : 'cache') : 'none/stale'} labels=${labels.join(',') || '<none>'}`);
-    if (visionSnapshot) latestVisionBySession.set(sessionId, visionSnapshot);
+    if (sessionId && visionSnapshot) latestVisionBySession.set(sessionId, visionSnapshot);
     const context = { ...requestContext, visionSnapshot };
 
     const result = await aiAssistantService.processQuery(query, language, context, sessionId);
@@ -367,124 +384,14 @@ app.post('/api/chat', async (req, res) => {
       return res.status(500).json({ success: false, error: 'Local AI LLM returned empty answer.' });
     }
 
-    io.emit('ai_response', { query, answer, intent, language, timestamp: Date.now() });
-
-    res.json({
-      success: true,
-      query,
-      answer,
-      intent,
-      language,
-      model: result.model || 'qwen2.5-coder:7b',
-      source: result.source || 'ollama'
-    });
-  } catch (err) {
-    console.error('[API /api/chat Error]:', err.message);
-    res.status(503).json({
-      success: false,
-      error: `Local LLM AI Service (Ollama) Unavailable: ${err.message}`
-    });
+    res.json({ success: true, answer, intent, language, model: result.model, source: result.source });
+  } catch {
+    res.status(503).json({ success: false, code: 'ASSISTANT_UNAVAILABLE' });
   }
 });
 
-// 5. Speech-to-Text Endpoint (Whisper.cpp on Real Microphone Audio)
-app.post('/api/stt', upload.single('audio'), async (req, res) => {
-  let uploadedPath = req.file?.path;
-  let convertedPath = null;
-  try {
-    const candidateLanguage = req.body.language;
-    const languageCode = typeof candidateLanguage === 'string' && /^[a-z]{2}$/i.test(candidateLanguage)
-      ? candidateLanguage.toLowerCase() : 'en';
-    const sourceUri = req.body.sourceUri || 'mobile_mic';
-    console.log(`[API /api/stt] Request received: language=${languageCode} source=${sourceUri} bytes=${req.file?.size || 0}`);
-    if (!req.file || !fs.existsSync(req.file.path) || req.file.size <= 0) {
-      console.warn('[API /api/stt] Early return: missing or empty audio upload');
-      return res.status(400).json({ success: false, error: 'Audio upload missing or empty. Expected multipart field "audio".' });
-    }
-    const filePath = req.file.path;
-
-    const fileExists = fs.existsSync(filePath);
-    const fileSize = fileExists ? fs.statSync(filePath).size : 0;
-
-    console.log('\n=================== REAL MICROPHONE RECORDING REPORT ===================');
-    console.log(`MIC PERMISSION: GRANTED`);
-    console.log(`RECORDING STARTED: YES`);
-    console.log(`RECORDING STOPPED: YES`);
-    console.log(`SOURCE AUDIO URI: ${sourceUri}`);
-    console.log(`SOURCE AUDIO SIZE: ${fileSize} bytes`);
-    console.log(`OUTPUT RECORDING PATH: ${filePath}`);
-    console.log(`OUTPUT RECORDING EXISTS: ${fileExists ? 'YES' : 'NO'}`);
-    console.log(`OUTPUT RECORDING SIZE: ${fileSize} bytes`);
-    console.log('=========================================================================\n');
-
-    // Run real recording through whisperService (converts M4A/AAC to 16k PCM WAV -> real_microphone_16k.wav -> main.exe)
-    const result = await whisperService.transcribeAudio(filePath, languageCode);
-    convertedPath = result.real16kWavPath;
-    if (!result.text || !result.text.trim()) {
-      console.warn('[API /api/stt] Response: no transcript recognized');
-      return res.status(422).json({
-        success: false,
-        error: 'No speech was recognized in the uploaded recording.',
-        sourceAudioSize: fileSize,
-        wavMetrics: result.wavMetrics || null,
-      });
-    }
-
-    console.log(`[API /api/stt] Response transcript (${result.text.trim().length} chars): "${result.text.trim()}" | language=${result.language}`);
-    res.json({
-      success: true,
-      transcription: result.text,
-      language: result.language,
-      confidence: result.confidence,
-      engine: result.engine,
-      realMicrophoneFile: filePath,
-      realMicrophone16kWav: result.real16kWavPath,
-      sourceAudioSize: fileSize
-    });
-  } catch (err) {
-    console.error('[API /api/stt Error]:', err);
-    res.status(500).json({ success: false, error: `Whisper.cpp STT transcription failed: ${err.message}` });
-  } finally {
-    for (const file of [uploadedPath, convertedPath]) {
-      if (file && file !== uploadedPath && fs.existsSync(file)) {
-        try { fs.unlinkSync(file); } catch (cleanupError) {
-          console.warn('[API /api/stt] Could not remove converted audio:', cleanupError.message);
-        }
-      }
-      if (file === uploadedPath && file && fs.existsSync(file)) {
-        try { fs.unlinkSync(file); } catch (cleanupError) {
-          console.warn('[API /api/stt] Could not remove uploaded audio:', cleanupError.message);
-        }
-      }
-    }
-  }
-});
-
-// 6. Text-to-Speech Endpoint (AI4Bharat IndicF5 Neural TTS)
-app.post('/api/tts', async (req, res) => {
-  try {
-    const { text, language = 'en' } = req.body;
-    if (!text) {
-      return res.status(400).json({ success: false, error: 'Text parameter is required.' });
-    }
-
-    const result = await indicf5Service.synthesizeSpeech(text, language);
-    if (!result || !result.audioBuffer) {
-      return res.status(500).json({ success: false, error: 'AI4Bharat IndicF5 synthesis failed.' });
-    }
-
-    res.set({
-      'Content-Type': result.contentType || 'audio/wav',
-      'Content-Length': result.audioBuffer.length,
-      'X-Voice-Engine': result.engine || 'indicf5-ai4bharat'
-    });
-
-    res.send(result.audioBuffer);
-  } catch (err) {
-    console.error('[API /api/tts Error]:', err);
-    res.status(500).json({ success: false, error: 'IndicF5 synthesis failed.' });
-  }
-});
+app.post('/api/stt', upload.single('audio'), transcribe);
+app.post('/api/tts', synthesize);
 
 // 7. Family Companion & User Management Endpoints (Neon Postgres via Prisma + Offline Fallback)
 app.post('/api/family/register-token', async (req, res) => {
@@ -518,7 +425,7 @@ app.post('/api/family/claim-token', async (req, res) => {
     if (!result.success) {
       return res.status(result.statusCode || 400).json({ success: false, error: result.error });
     }
-    res.json({ success: true, connection: result.connection });
+    res.json({ success: true, connection: result.connection, locationKey: result.locationKey });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -722,7 +629,12 @@ app.delete('/api/emergency-contacts/:id', async (req, res) => {
 app.get('/api/medicines', async (req, res) => {
   try {
     const medicines = await databaseService.listMedications(req.query.phone);
-    res.json({ success: true, medicines });
+    const dateKey = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
+      ? req.query.date
+      : getLocalDateKey();
+    const schedule = buildScheduleForDate(medicines, dateKey, new Date());
+    const adherence = computeAdherenceStats(medicines, new Date());
+    res.json({ success: true, medicines, schedule, adherence });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -733,17 +645,49 @@ app.post('/api/medicines', async (req, res) => {
     const medicine = await databaseService.addMedication(req.body || {});
     res.json({ success: true, medicine });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    const status = err instanceof MedicationValidationError ? err.status : 500;
+    res.status(status).json({ success: false, error: err.message, code: err.code || 'MEDICATION_CREATE_FAILED' });
   }
 });
 
-app.post('/api/medicines/:id/confirm', async (req, res) => {
+app.put('/api/medicines/:id', async (req, res) => {
+  try {
+    const medicine = await databaseService.updateMedication(req.params.id, req.body || {});
+    if (!medicine) return res.status(404).json({ success: false, error: 'Medication not found' });
+    res.json({ success: true, medicine });
+  } catch (err) {
+    const status = err instanceof MedicationValidationError ? err.status : 500;
+    res.status(status).json({ success: false, error: err.message, code: err.code || 'MEDICATION_UPDATE_FAILED' });
+  }
+});
+
+const handleDoseAction = async (req, res) => {
   try {
     const result = await databaseService.confirmMedicationTaken({
       medicationId: req.params.id,
       status: req.body?.status || 'TAKEN',
+      scheduledDate: req.body?.scheduledDate,
+      scheduledTime: req.body?.scheduledTime,
+      snoozeMinutes: req.body?.snoozeMinutes,
+      note: req.body?.note,
     });
     if (!result) return res.status(404).json({ success: false, error: 'Medication not found' });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    const status = err instanceof MedicationValidationError ? err.status : 500;
+    res.status(status).json({ success: false, error: err.message, code: err.code || 'DOSE_ACTION_FAILED' });
+  }
+};
+
+app.post('/api/medicines/:id/confirm', handleDoseAction);
+app.post('/api/medicines/:id/dose', handleDoseAction);
+
+app.post('/api/medicines/sync-missed', async (req, res) => {
+  try {
+    const result = await databaseService.syncMissedDoses({
+      phone: req.body?.phone,
+      dateKey: req.body?.dateKey,
+    });
     res.json({ success: true, ...result });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });

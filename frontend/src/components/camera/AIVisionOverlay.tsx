@@ -1,7 +1,7 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Dimensions } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Dimensions, Platform } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
-import { getThemeColors } from '../../theme/designSystem';
+import { COLORS, getThemeColors } from '../../theme/designSystem';
 import { getAccessibleFontMultiplier } from '../../services/ocrReaderHelper';
 import {
   Sparkles,
@@ -10,6 +10,10 @@ import {
   Eye,
   BookOpen,
   Camera,
+  Pill,
+  Bus,
+  MapPin,
+  Compass,
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react-native';
@@ -18,15 +22,15 @@ import * as Haptics from 'expo-haptics';
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 const CATEGORY_META: Record<string, { label: string; icon: string; color: string }> = {
-  hospital_department: { label: 'HOSPITAL DEPT', icon: '🏢', color: '#EF4444' },
-  bus_board: { label: 'BUS BOARD', icon: '🚌', color: '#F59E0B' },
-  medicine_label: { label: 'MEDICINE', icon: '💊', color: '#10B981' },
-  door_label: { label: 'DOOR SIGN', icon: '🚪', color: '#3B82F6' },
-  document: { label: 'DOCUMENT', icon: '📜', color: '#8B5CF6' },
-  notice: { label: 'NOTICE', icon: '⚠️', color: '#F97316' },
-  menu: { label: 'MENU', icon: '🍽️', color: '#EC4899' },
-  product_label: { label: 'PRODUCT', icon: '🏷️', color: '#14B8A6' },
-  signboard: { label: 'SIGNBOARD', icon: '🛑', color: '#06B6D4' },
+  hospital_department: { label: 'HOSPITAL DEPT', icon: '🏢', color: '#D9533F' },
+  bus_board: { label: 'BUS BOARD', icon: '🚌', color: '#D97706' },
+  medicine_label: { label: 'MEDICINE', icon: '💊', color: '#153E35' },
+  door_label: { label: 'DOOR SIGN', icon: '🚪', color: '#1F5649' },
+  document: { label: 'DOCUMENT', icon: '📜', color: '#2E7D63' },
+  notice: { label: 'NOTICE', icon: '⚠️', color: '#D97706' },
+  menu: { label: 'MENU', icon: '🍽️', color: '#1F5649' },
+  product_label: { label: 'PRODUCT', icon: '🏷️', color: '#2E7D63' },
+  signboard: { label: 'SIGNBOARD', icon: '🛑', color: '#153E35' },
 };
 
 export const AIVisionOverlay: React.FC = () => {
@@ -34,8 +38,9 @@ export const AIVisionOverlay: React.FC = () => {
     lastAnnouncement, 
     speak, 
     activeMode,
+    setActiveMode,
     isFirstTimeUser,
-    isProfileModalOpen,
+    isProfileOpen,
     isSosModalOpen,
     isFamilyCompanionOpen,
     isDesignSystemOpen,
@@ -63,7 +68,7 @@ export const AIVisionOverlay: React.FC = () => {
   const isVisionMode = ['assist', 'navigate', 'read', 'medicine', 'transport'].includes(activeMode);
   const isProfileOrModalActive = 
     isFirstTimeUser || 
-    isProfileModalOpen || 
+    isProfileOpen ||
     isSosModalOpen || 
     isFamilyCompanionOpen || 
     isDesignSystemOpen || 
@@ -72,6 +77,9 @@ export const AIVisionOverlay: React.FC = () => {
   if (!isVisionMode || isProfileOrModalActive) return null;
 
   const isReadMode = activeMode === 'read';
+  const isMedicineMode = activeMode === 'medicine';
+  const isTransportMode = activeMode === 'transport';
+  const isVisionSectionTab = activeMode === 'assist' || activeMode === 'read' || activeMode === 'medicine';
   const showOcrBoxes = ['read', 'medicine', 'transport'].includes(activeMode);
 
   const handleSpeechReplay = () => {
@@ -99,7 +107,7 @@ export const AIVisionOverlay: React.FC = () => {
 
   const catMeta = detectedOcrCategory && CATEGORY_META[detectedOcrCategory]
     ? CATEGORY_META[detectedOcrCategory]
-    : { label: 'READING ASSISTANT', icon: '📖', color: '#0284C7' };
+    : { label: 'READING ASSISTANT', icon: '📖', color: COLORS.forestGreen };
 
   return (
     <>
@@ -176,15 +184,41 @@ export const AIVisionOverlay: React.FC = () => {
         </View>
       )}
 
-      {/* 2. ACCESSIBLE VOICE & OCR HUD CARDS */}
-      <View style={styles.voiceHudContainer} pointerEvents="box-none">
+      {/* 2. ACCESSIBLE VOICE & OCR HUD CARDS (Navigate mode uses its own turn-by-turn HUD) */}
+      {activeMode !== 'navigate' && (
+        <View style={styles.voiceHudContainer} pointerEvents="box-none">
+        {isVisionSectionTab && (
+          <View style={styles.subModeStrip}>
+            {[
+              { id: 'assist' as const, label: 'Indoor Guide' },
+              { id: 'read' as const, label: 'Read Text' },
+              { id: 'medicine' as const, label: 'Medicine' },
+            ].map((sub) => {
+              const active = activeMode === sub.id;
+              return (
+                <TouchableOpacity
+                  key={sub.id}
+                  style={[styles.subModePill, active && styles.subModePillActive]}
+                  onPress={() => setActiveMode(sub.id)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${sub.label} mode`}
+                >
+                  <Text style={[styles.subModePillText, active && styles.subModePillTextActive]}>
+                    {sub.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
+
         {isReadMode ? (
           // DEDICATED OCR READING ASSISTANT HUD CARD
           <View
             style={[
               styles.ocrHudCard,
               themeMode === 'highContrastAmber' && { backgroundColor: '#181100', borderColor: '#FFD700' },
-              themeMode === 'highContrastDark' && { backgroundColor: '#000000', borderColor: '#38BDF8' },
+              themeMode === 'highContrastDark' && { backgroundColor: '#0B1A16', borderColor: '#34D399' },
             ]}
           >
             {/* Header row with Category Badge & Reader Open Button */}
@@ -203,11 +237,11 @@ export const AIVisionOverlay: React.FC = () => {
                     accessibilityLabel="Open full accessible document reader"
                     accessibilityRole="button"
                   >
-                    <BookOpen size={12} color={themeMode === 'highContrastAmber' ? '#FFD700' : '#38BDF8'} />
+                    <BookOpen size={12} color={themeMode === 'highContrastAmber' ? '#FFD700' : COLORS.forestGreen} />
                     <Text
                       style={[
                         styles.ocrOpenReaderText,
-                        { color: themeMode === 'highContrastAmber' ? '#FFD700' : '#38BDF8' },
+                        { color: themeMode === 'highContrastAmber' ? '#FFD700' : COLORS.forestGreen },
                       ]}
                     >
                       READER
@@ -231,7 +265,7 @@ export const AIVisionOverlay: React.FC = () => {
                   {
                     fontSize: Math.round(14 * fontMult),
                     lineHeight: Math.round(20 * fontMult),
-                    color: themeMode === 'highContrastAmber' ? '#FFD700' : '#F8FAFC',
+                    color: themeMode === 'highContrastAmber' ? '#FFD700' : COLORS.forestGreenDark,
                   },
                 ]}
                 numberOfLines={3}
@@ -250,7 +284,7 @@ export const AIVisionOverlay: React.FC = () => {
                   accessibilityLabel="Previous sentence"
                   accessibilityRole="button"
                 >
-                  <ChevronLeft size={14} color="#38BDF8" />
+                  <ChevronLeft size={14} color={COLORS.forestGreen} />
                   <Text style={styles.ocrStepChipText}>PREV</Text>
                 </TouchableOpacity>
                 <Text style={styles.ocrStepCounter}>{`${ocrSentenceIndex + 1} / ${ocrSentences.length}`}</Text>
@@ -262,7 +296,7 @@ export const AIVisionOverlay: React.FC = () => {
                   accessibilityRole="button"
                 >
                   <Text style={styles.ocrStepChipText}>NEXT</Text>
-                  <ChevronRight size={14} color="#38BDF8" />
+                  <ChevronRight size={14} color={COLORS.forestGreen} />
                 </TouchableOpacity>
               </View>
             )}
@@ -287,7 +321,7 @@ export const AIVisionOverlay: React.FC = () => {
                 accessibilityLabel="Scan text in camera view"
                 accessibilityRole="button"
               >
-                <Eye size={16} color="#0284C7" />
+                <Eye size={16} color={COLORS.forestGreen} />
                 <Text style={styles.ocrActionBtnTextSecondary}>GLANCE</Text>
               </TouchableOpacity>
 
@@ -298,32 +332,101 @@ export const AIVisionOverlay: React.FC = () => {
                 accessibilityLabel="Capture high definition document snapshot"
                 accessibilityRole="button"
               >
-                <Camera size={16} color="#0284C7" />
+                <Camera size={16} color={COLORS.forestGreen} />
                 <Text style={styles.ocrActionBtnTextSecondary}>DEEP</Text>
               </TouchableOpacity>
             </View>
           </View>
         ) : (
-          // STANDARD YOLO VISION VOICE HUD CARD
-          <TouchableOpacity 
-            style={styles.voiceHudCard}
-            onPress={handleSpeechReplay}
-            accessibilityLabel={`AI Voice Guidance: ${lastAnnouncement}`}
-            accessibilityHint="Tap to replay spatial voice description out loud"
-            accessibilityRole="button"
-          >
-            <View style={styles.voiceIconBadge}>
-              <Sparkles size={18} color="#0284C7" />
-            </View>
-            <Text style={styles.voiceHudText} numberOfLines={2}>
-              {lastAnnouncement || 'AI Vision active. Scanning surroundings...'}
-            </Text>
-            <View style={styles.replayBadge}>
-              <Volume2 size={16} color="#FFFFFF" />
-            </View>
-          </TouchableOpacity>
+          // STANDARD YOLO / MEDICINE / BUS ASSISTANCE VOICE HUD CARD
+          <View style={styles.contextualHudStack}>
+            <TouchableOpacity 
+              style={styles.voiceHudCard}
+              onPress={handleSpeechReplay}
+              accessibilityLabel={`AI Voice Guidance: ${lastAnnouncement}`}
+              accessibilityHint="Tap to replay spatial voice description out loud"
+              accessibilityRole="button"
+            >
+              <View style={styles.voiceIconBadge}>
+                {isMedicineMode ? (
+                  <Pill size={18} color="#153E35" />
+                ) : isTransportMode ? (
+                  <Bus size={18} color="#153E35" />
+                ) : (
+                  <Sparkles size={18} color={COLORS.forestGreen} />
+                )}
+              </View>
+              <Text style={styles.voiceHudText} numberOfLines={2}>
+                {lastAnnouncement ||
+                  (isMedicineMode
+                    ? 'Medicine assistant ready. Scan a label or open your prescription schedule.'
+                    : isTransportMode
+                      ? 'Public transport assistant ready. Scan a bus board or check nearby stops.'
+                      : 'AI Vision active. Scanning surroundings...')}
+              </Text>
+              <View style={styles.replayBadge}>
+                <Volume2 size={16} color="#FFFFFF" />
+              </View>
+            </TouchableOpacity>
+
+            {isMedicineMode && (
+              <View style={styles.contextActionsRow}>
+                <TouchableOpacity
+                  style={styles.contextPrimaryBtn}
+                  onPress={() => runOcrScan('glance', 'medicine_label')}
+                  accessibilityLabel="Scan medicine label"
+                  accessibilityRole="button"
+                >
+                  <Camera size={16} color="#FFFFFF" />
+                  <Text style={styles.contextPrimaryText}>Scan Label</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.contextSecondaryBtn}
+                  onPress={() => setActiveMode('medical')}
+                  accessibilityLabel="Open prescription schedule and medical ID"
+                  accessibilityRole="button"
+                >
+                  <Pill size={16} color={COLORS.forestGreen} />
+                  <Text style={styles.contextSecondaryText}>Prescriptions</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {isTransportMode && (
+              <View style={styles.contextActionsRow}>
+                <TouchableOpacity
+                  style={styles.contextPrimaryBtn}
+                  onPress={() => runOcrScan('glance', 'bus_board')}
+                  accessibilityLabel="Scan bus board or route number"
+                  accessibilityRole="button"
+                >
+                  <Bus size={16} color="#FFFFFF" />
+                  <Text style={styles.contextPrimaryText}>Scan Bus</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.contextSecondaryBtn}
+                  onPress={() => setActiveMode('location')}
+                  accessibilityLabel="Open nearby bus stops and GPS"
+                  accessibilityRole="button"
+                >
+                  <MapPin size={16} color={COLORS.forestGreen} />
+                  <Text style={styles.contextSecondaryText}>Nearby Stops</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.contextSecondaryBtn}
+                  onPress={() => setActiveMode('navigate')}
+                  accessibilityLabel="Open outdoor map navigation"
+                  accessibilityRole="button"
+                >
+                  <Compass size={16} color={COLORS.forestGreen} />
+                  <Text style={styles.contextSecondaryText}>Map</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
         )}
-      </View>
+        </View>
+      )}
     </>
   );
 };
@@ -331,26 +434,98 @@ export const AIVisionOverlay: React.FC = () => {
 const styles = StyleSheet.create({
   voiceHudContainer: {
     position: 'absolute',
-    top: 130,
+    top: Platform.OS === 'ios' ? 168 : (Platform.OS === 'android' ? 148 : 128),
     left: 16,
     right: 16,
     zIndex: 20,
     alignItems: 'center',
+    gap: 8,
+  },
+  subModeStrip: {
+    width: '100%',
+    flexDirection: 'row',
+    gap: 6,
+    backgroundColor: 'rgba(250, 248, 242, 0.94)',
+    padding: 4,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.sageBorder,
+  },
+  subModePill: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 7,
+    borderRadius: 12,
+  },
+  subModePillActive: {
+    backgroundColor: COLORS.forestGreen,
+  },
+  subModePillText: {
+    color: COLORS.forestGreenDark,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  subModePillTextActive: {
+    color: '#FFFFFF',
+  },
+  contextualHudStack: {
+    width: '100%',
+    gap: 8,
+  },
+  contextActionsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    width: '100%',
+  },
+  contextPrimaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: COLORS.forestGreen,
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+  },
+  contextPrimaryText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '900',
+  },
+  contextSecondaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(250, 248, 242, 0.96)',
+    borderWidth: 1.2,
+    borderColor: COLORS.sageBorder,
+    paddingVertical: 11,
+    paddingHorizontal: 10,
+    borderRadius: 14,
+  },
+  contextSecondaryText: {
+    color: COLORS.forestGreenDark,
+    fontSize: 12.5,
+    fontWeight: '800',
   },
   voiceHudCard: {
     width: '100%',
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#CBD5E1',
+    backgroundColor: 'rgba(255, 255, 255, 0.96)',
     borderWidth: 1.5,
-    borderColor: '#64748B',
+    borderColor: COLORS.sageBorder,
     borderRadius: 20,
     paddingVertical: 10,
     paddingHorizontal: 14,
     gap: 10,
-    shadowColor: '#0284C7',
+    shadowColor: COLORS.forestGreenDark,
     shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.25,
+    shadowOpacity: 0.16,
     shadowRadius: 10,
     elevation: 8,
   },
@@ -358,13 +533,13 @@ const styles = StyleSheet.create({
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: 'rgba(2, 132, 199, 0.18)',
+    backgroundColor: COLORS.sageCard,
     justifyContent: 'center',
     alignItems: 'center',
   },
   voiceHudText: {
     flex: 1,
-    color: '#0F172A',
+    color: COLORS.forestGreenDark,
     fontSize: 13,
     fontWeight: '700',
     lineHeight: 18,
@@ -373,7 +548,7 @@ const styles = StyleSheet.create({
     width: 28,
     height: 28,
     borderRadius: 14,
-    backgroundColor: '#0284C7',
+    backgroundColor: COLORS.forestGreen,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -407,7 +582,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     borderWidth: 2,
     borderRadius: 8,
-    backgroundColor: 'rgba(6, 182, 212, 0.15)',
+    backgroundColor: 'rgba(21, 62, 53, 0.15)',
     padding: 4,
     zIndex: 16,
   },
@@ -424,15 +599,15 @@ const styles = StyleSheet.create({
   },
   ocrHudCard: {
     width: '100%',
-    backgroundColor: 'rgba(15, 23, 42, 0.94)',
+    backgroundColor: 'rgba(255, 255, 255, 0.96)',
     borderWidth: 1.5,
-    borderColor: '#0284C7',
+    borderColor: COLORS.sageBorder,
     borderRadius: 20,
     padding: 14,
     gap: 10,
-    shadowColor: '#0284C7',
+    shadowColor: COLORS.forestGreenDark,
     shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.35,
+    shadowOpacity: 0.18,
     shadowRadius: 14,
     elevation: 10,
   },
@@ -453,7 +628,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
   ocrScanningTag: {
-    color: '#38BDF8',
+    color: COLORS.forestGreen,
     fontSize: 10,
     fontWeight: '900',
     letterSpacing: 1,
@@ -462,7 +637,7 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   ocrHudText: {
-    color: '#F8FAFC',
+    color: COLORS.forestGreenDark,
     fontSize: 14,
     fontWeight: '700',
     lineHeight: 20,
@@ -483,19 +658,19 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   ocrActionBtnPrimary: {
-    backgroundColor: '#0284C7',
+    backgroundColor: COLORS.forestGreen,
   },
   ocrActionBtnActive: {
-    backgroundColor: '#EF4444',
+    backgroundColor: COLORS.coralSos,
   },
   ocrActionBtnSecondary: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(2, 132, 199, 0.15)',
+    backgroundColor: COLORS.sageCard,
     borderWidth: 1,
-    borderColor: '#0284C7',
+    borderColor: COLORS.sageBorder,
     borderRadius: 12,
     paddingVertical: 8,
     gap: 5,
@@ -507,7 +682,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
   ocrActionBtnTextSecondary: {
-    color: '#38BDF8',
+    color: COLORS.forestGreenDark,
     fontSize: 11,
     fontWeight: '900',
     letterSpacing: 0.5,
@@ -539,15 +714,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 8,
-    backgroundColor: 'rgba(2, 132, 199, 0.16)',
+    backgroundColor: COLORS.sageCard,
   },
   ocrStepChipText: {
-    color: '#38BDF8',
+    color: COLORS.forestGreenDark,
     fontSize: 10,
     fontWeight: '900',
   },
   ocrStepCounter: {
-    color: '#94A3B8',
+    color: COLORS.oliveMuted,
     fontSize: 11,
     fontWeight: '800',
   },

@@ -5,7 +5,7 @@
  * Includes single-flight concurrency guard, timeout handling, and live performance diagnostics.
  */
 
-import { getBackendUrl, getVoiceSessionId } from './voiceAssistantBackend';
+import { discoverBackendUrl, getBackendUrl, getVoiceSessionId } from './voiceAssistantBackend';
 import { SupportedLanguageCode } from '../types';
 
 export interface YoloDetection {
@@ -115,7 +115,7 @@ class YoloVisionService {
 
   private async fetchVisionEndpoint(
     endpoint: string,
-    payload: string,
+    payload: string | FormData,
     timeoutMs: number,
     externalSignal?: AbortSignal
   ): Promise<Response> {
@@ -125,9 +125,10 @@ class YoloVisionService {
     if (externalSignal?.aborted) controller.abort();
     else externalSignal?.addEventListener('abort', abortFromSession, { once: true });
     try {
+      const headers = typeof payload === 'string' ? { 'Content-Type': 'application/json' } : undefined;
       return await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: payload,
         signal: controller.signal,
       });
@@ -174,7 +175,7 @@ class YoloVisionService {
     this.lastPayloadKb = Math.round((imageBase64.length * 0.75) / 1024);
 
     try {
-      const host = getBackendUrl();
+      const host = await discoverBackendUrl().catch(() => getBackendUrl());
       // Try the Python YOLO host exposed alongside the backend first. If port
       // 5003 is unavailable on the device network, fall back to the Node proxy.
       let directEndpoint = host.replace(/:5001(?=\/|$)/, ':5003');

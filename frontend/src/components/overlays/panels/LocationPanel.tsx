@@ -1,10 +1,11 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Modal } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Modal, Platform, useColorScheme } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import * as Location from 'expo-location';
 import { useNavidoorStore } from '../../../store/useNavidoorStore';
 import { voiceRecordingService } from '../../../services/voiceRecordingService';
 import { MapPin, ShieldAlert, UserPlus, ChevronUp, ChevronDown, Check, X, Phone } from 'lucide-react-native';
+import CurrentLocationMap from '../../navigation/CurrentLocationMap';
 
 const DUMMY_CONTACTS = [
   { id: 'c1', name: 'John Doe', phone: '+1 555-0101' },
@@ -19,8 +20,11 @@ export const LocationPanel = () => {
     emergencyContacts,
     setVoiceState,
     activeLanguageCode,
-    activeMode
+    activeMode,
+    appearance,
   } = useNavidoorStore();
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
 
   const [sharedEmergency, setSharedEmergency] = React.useState(false);
   const [sharedOther, setSharedOther] = React.useState(false);
@@ -51,28 +55,49 @@ export const LocationPanel = () => {
           if (!isMounted) return;
           
           setLiveCoords(initialLoc.coords);
-          
-          const geocode = await Location.reverseGeocodeAsync({
-            latitude: initialLoc.coords.latitude,
-            longitude: initialLoc.coords.longitude
-          });
-          
-          if (isMounted && geocode && geocode.length > 0) {
-            const g = geocode[0];
-            const name = g.name || (g.streetNumber ? `${g.streetNumber} ${g.street}` : g.street) || 'Unknown Place';
-            const city = g.city || g.subregion || g.region || g.country || '';
-            const addr = city ? `${name}, ${city}` : name;
-            setLiveAddress(addr.trim());
+
+          try {
+            if (Platform.OS !== 'web') {
+              const geocode = await Location.reverseGeocodeAsync({
+                latitude: initialLoc.coords.latitude,
+                longitude: initialLoc.coords.longitude
+              });
+
+              if (isMounted && geocode && geocode.length > 0) {
+                const g = geocode[0];
+                const name = g.name || (g.streetNumber ? `${g.streetNumber} ${g.street}` : g.street) || 'Unknown Place';
+                const city = g.city || g.subregion || g.region || g.country || '';
+                const addr = city ? `${name}, ${city}` : name;
+                setLiveAddress(addr.trim());
+              }
+            } else {
+              const res = await fetch(
+                `https://photon.komoot.io/reverse?lat=${encodeURIComponent(String(initialLoc.coords.latitude))}&lon=${encodeURIComponent(String(initialLoc.coords.longitude))}`,
+                { headers: { Accept: 'application/json' } }
+              );
+              if (res.ok && isMounted) {
+                const json = await res.json();
+                const props = json?.features?.[0]?.properties;
+                if (props) {
+                  const primary = props.name || props.street || props.district || props.suburb;
+                  const secondary = props.city || props.county || props.state || '';
+                  const formatted = [primary, secondary].filter(Boolean).join(', ');
+                  if (formatted) setLiveAddress(formatted);
+                }
+              }
+            }
+          } catch {
+            if (isMounted) setLiveAddress('Current GPS coordinates active');
           }
 
-          if (sharedEmergency || sharedOther) {
-             locationSub = await Location.watchPositionAsync(
-               { accuracy: Location.Accuracy.Highest, distanceInterval: 5, timeInterval: 4000 },
-               (newLoc) => {
-                 if (isMounted) setLiveCoords(newLoc.coords);
-               }
-             );
-          }
+          if (!isMounted) return;
+
+          locationSub = await Location.watchPositionAsync(
+            { accuracy: Location.Accuracy.High, distanceInterval: 5, timeInterval: 4000 },
+            (newLoc) => {
+              if (isMounted) setLiveCoords(newLoc.coords);
+            }
+          );
         } catch (e) {
            if (isMounted) setLiveAddress('Error acquiring location signal.');
         }
@@ -84,7 +109,7 @@ export const LocationPanel = () => {
       isMounted = false;
       if (locationSub) locationSub.remove();
     };
-  }, [activeMode, sharedEmergency, sharedOther]);
+  }, [activeMode]);
 
   const executeEmergencyShare = () => {
     const contactName = emergencyContacts[0]?.name || 'your emergency contacts';
@@ -116,7 +141,7 @@ export const LocationPanel = () => {
     setVoiceState('listening');
     useNavidoorStore.setState({ lastAnnouncement: '🎤 Listening... Who to share with?' });
     
-    await voiceRecordingService.startRecording(activeLanguageCode, async ({ liveTranscript: autoText }) => {
+    const started = await voiceRecordingService.startRecording(activeLanguageCode, async ({ liveTranscript: autoText }) => {
       if (autoText && autoText.trim()) {
         setVoiceState('thinking');
         setTimeout(() => {
@@ -136,6 +161,10 @@ export const LocationPanel = () => {
         speak('I did not catch a name. Share cancelled.');
       }
     });
+    if (!started) {
+      setVoiceState('idle');
+      speak('Microphone unavailable. Please check microphone permission or pick a contact from the list.');
+    }
   };
 
   const promptShareBoth = async (target: { type: 'emergency' | 'other', contactName?: string }) => {
@@ -144,7 +173,7 @@ export const LocationPanel = () => {
     setVoiceState('listening');
     useNavidoorStore.setState({ lastAnnouncement: '🎤 Listening... Say Yes or No' });
     
-    await voiceRecordingService.startRecording(activeLanguageCode, async ({ liveTranscript: autoText }) => {
+    const started = await voiceRecordingService.startRecording(activeLanguageCode, async ({ liveTranscript: autoText }) => {
       setVoiceState('thinking');
       const text = (autoText || '').toLowerCase().trim();
       if (text.includes('yes') || text.includes('yup') || text.includes('yeah') || text.includes('हाँ') || text.includes('हो')) {
@@ -156,6 +185,9 @@ export const LocationPanel = () => {
         speak('Okay, cancelled additional location sharing.');
       }
     });
+    if (!started) {
+      setVoiceState('idle');
+    }
   };
 
   const handlePromptBothConfirm = (target: { type: 'emergency' | 'other', contactName?: string }) => {
@@ -222,10 +254,10 @@ export const LocationPanel = () => {
 
   return (
     <View style={styles.container}>
-      <View style={styles.card}>
+      <View style={[styles.card, dark && styles.cardDark]}>
         <View style={styles.subSectionHeader}>
-          <MapPin size={18} color="#0284C7" />
-          <Text style={styles.subSectionTitle}>LIVE LOCATION SHARING</Text>
+          <MapPin size={18} color={dark ? '#34D399' : '#153E35'} />
+          <Text style={[styles.subSectionTitle, dark && styles.textAccentDark]}>LIVE LOCATION SHARING</Text>
         </View>
 
         <TouchableOpacity 
@@ -304,7 +336,7 @@ export const LocationPanel = () => {
                   <Text style={[styles.contactName, (isSelected || isCancelled) && { color: '#FFFFFF' }]}>{c.name}</Text>
                   <Text style={[styles.contactPhone, (isSelected || isCancelled) && { color: '#E2E8F0' }]}>{c.phone}</Text>
                 </View>
-                <Phone size={18} color={(isSelected || isCancelled) ? "#FFFFFF" : "#0284C7"} />
+                <Phone size={18} color={(isSelected || isCancelled) ? "#FFFFFF" : "#153E35"} />
               </TouchableOpacity>
               );
             })}
@@ -313,13 +345,20 @@ export const LocationPanel = () => {
 
         <View style={styles.currentLocationBox}>
           <View style={styles.currentLocationHeader}>
-            <MapPin size={14} color="#0284C7" />
+            <MapPin size={14} color="#153E35" />
             <Text style={styles.currentLocationTitle}>YOUR CURRENT LOCATION</Text>
           </View>
+          <CurrentLocationMap
+            coordinate={liveCoords ? {
+              latitude: liveCoords.latitude,
+              longitude: liveCoords.longitude,
+            } : null}
+            label={liveAddress}
+          />
           <Text style={styles.currentLocationAddress}>{liveAddress}</Text>
           <Text style={styles.currentLocationCoords}>
-            {liveCoords 
-              ? `Lat: ${liveCoords.latitude.toFixed(5)}° N, Lon: ${liveCoords.longitude.toFixed(5)}° W` 
+            {liveCoords
+              ? `Lat: ${Math.abs(liveCoords.latitude).toFixed(5)}° ${liveCoords.latitude >= 0 ? 'N' : 'S'}, Lon: ${Math.abs(liveCoords.longitude).toFixed(5)}° ${liveCoords.longitude >= 0 ? 'E' : 'W'}`
               : 'Acquiring GPS signal...'}
           </Text>
           <Text style={[
@@ -385,16 +424,16 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   card: {
-    backgroundColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
     borderRadius: 24,
     padding: 18,
     borderWidth: 1.5,
-    borderColor: '#475569',
-    shadowColor: '#0284C7',
+    borderColor: '#C7D6C4',
+    shadowColor: '#0F2E27',
     shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.2,
+    shadowOpacity: 0.12,
     shadowRadius: 16,
-    elevation: 8,
+    elevation: 6,
     marginBottom: 16,
   },
   subSectionHeader: {
@@ -404,10 +443,17 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   subSectionTitle: {
-    color: '#0284C7',
+    color: '#153E35',
     fontSize: 12,
     fontWeight: '900',
     letterSpacing: 1.2,
+  },
+  cardDark: {
+    backgroundColor: '#282E2B',
+    borderColor: '#36423D',
+  },
+  textAccentDark: {
+    color: '#A7F3D0',
   },
   locationShareBtnEmergency: {
     flexDirection: 'row',
@@ -477,7 +523,7 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: '#0284C7',
+    backgroundColor: '#153E35',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -514,7 +560,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   currentLocationTitle: {
-    color: '#0284C7',
+    color: '#153E35',
     fontSize: 12,
     fontWeight: '900',
     letterSpacing: 1.0,
@@ -612,14 +658,14 @@ const styles = StyleSheet.create({
     padding: 32,
     alignItems: 'center',
     width: '100%',
-    shadowColor: '#0284C7',
+    shadowColor: '#0F2E27',
     shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.35,
+    shadowOpacity: 0.25,
     shadowRadius: 16,
     elevation: 12,
   },
   promptModalTitle: {
-    color: '#0284C7',
+    color: '#153E35',
     fontSize: 18,
     fontWeight: '900',
     letterSpacing: 1.5,
@@ -637,11 +683,11 @@ const styles = StyleSheet.create({
     flex: 1,
     padding: 16,
     borderRadius: 12,
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#E4ECE2',
     alignItems: 'center',
   },
   promptBtnNoText: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontWeight: '900',
     fontSize: 14,
   },
@@ -649,7 +695,7 @@ const styles = StyleSheet.create({
     flex: 1,
     padding: 16,
     borderRadius: 12,
-    backgroundColor: '#0284C7',
+    backgroundColor: '#153E35',
     alignItems: 'center',
   },
   promptBtnYesText: {

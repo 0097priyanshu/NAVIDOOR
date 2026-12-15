@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Modal, Alert } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Modal, Alert, useColorScheme } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { ACCESSIBILITY } from '../../theme/designSystem';
 import { Users, Mic, Volume2, X, ShieldCheck, MessageSquare, QrCode, LogOut } from 'lucide-react-native';
@@ -13,8 +13,11 @@ export const FamilyCompanionModal: React.FC = () => {
     familyConnectionStatus,
     familyConnectedUserData,
     disconnectActivePairing,
+    appearance,
     speak 
   } = useNavidoorStore();
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
 
   const [isAudioConnected, setIsAudioConnected] = useState(true);
 
@@ -57,12 +60,12 @@ export const FamilyCompanionModal: React.FC = () => {
   return (
     <Modal visible={isFamilyCompanionOpen} transparent statusBarTranslucent animationType="slide">
       <View style={styles.modalBackdrop}>
-        <View style={styles.modalCard}>
+        <View style={[styles.modalCard, dark && styles.modalCardDark]}>
           {/* Header */}
-          <View style={styles.headerRow}>
+          <View style={[styles.headerRow, dark && { borderBottomColor: '#36423D' }]}>
             <View style={styles.headerTitleGroup}>
-              <Users size={24} color="#0284C7" />
-              <Text style={styles.headerTitle}>REMOTE FAMILY COMPANION</Text>
+              <Users size={24} color={dark ? '#34D399' : '#153E35'} />
+              <Text style={[styles.headerTitle, dark && styles.textDark]}>REMOTE FAMILY COMPANION</Text>
             </View>
             <TouchableOpacity 
               onPress={() => setFamilyCompanionOpen(false)} 
@@ -70,7 +73,7 @@ export const FamilyCompanionModal: React.FC = () => {
               accessibilityLabel="Close Family Companion Modal"
               accessibilityRole="button"
             >
-              <X size={24} color="#0F172A" />
+              <X size={24} color={dark ? '#F1F1ED' : '#0F2E27'} />
             </TouchableOpacity>
           </View>
 
@@ -85,7 +88,7 @@ export const FamilyCompanionModal: React.FC = () => {
               {/* Remote Caretaker Voice Note */}
               <View style={styles.voiceNoteCard}>
                 <View style={styles.noteTop}>
-                  <MessageSquare size={16} color="#0284C7" />
+                  <MessageSquare size={16} color="#153E35" />
                   <Text style={styles.noteSender}>{companionName} ({companionRelation}):</Text>
                 </View>
                 <Text style={styles.noteText}>
@@ -105,7 +108,7 @@ export const FamilyCompanionModal: React.FC = () => {
               {/* Direct Controls */}
               <View style={styles.controlsRow}>
                 <TouchableOpacity
-                  style={[styles.ctrlBtn, { backgroundColor: isAudioConnected ? '#0284C7' : '#64748B' }]}
+                  style={[styles.ctrlBtn, { backgroundColor: isAudioConnected ? '#153E35' : '#475D53' }]}
                   onPress={() => setIsAudioConnected(!isAudioConnected)}
                   accessibilityLabel={isAudioConnected ? "Mute companion microphone" : "Unmute companion microphone"}
                   accessibilityRole="button"
@@ -127,7 +130,7 @@ export const FamilyCompanionModal: React.FC = () => {
             </>
           ) : (
             <View style={styles.notConnectedBox}>
-              <Users size={48} color="#94A3B8" style={{ marginBottom: 10 }} />
+              <Users size={48} color="#475D53" style={{ marginBottom: 10 }} />
               <Text style={styles.notConnectedTitle}>No Companion Connected</Text>
               <Text style={styles.notConnectedText}>
                 Generate a temporary 5-minute QR code so your trusted caregiver can scan and connect with your device.
@@ -152,7 +155,7 @@ export const FamilyCompanionModal: React.FC = () => {
 const styles = StyleSheet.create({
   modalBackdrop: {
     flex: 1,
-    backgroundColor: '#64748B',
+    backgroundColor: 'rgba(15, 46, 39, 0.72)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 16,
@@ -160,14 +163,14 @@ const styles = StyleSheet.create({
   modalCard: {
     width: '100%',
     maxWidth: 420,
-    backgroundColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
     borderRadius: 24,
     borderWidth: 2,
-    borderColor: '#0284C7',
+    borderColor: '#153E35',
     padding: 20,
-    shadowColor: '#0284C7',
+    shadowColor: '#0F2E27',
     shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.25,
+    shadowOpacity: 0.2,
     shadowRadius: 16,
     elevation: 12,
   },
@@ -178,7 +181,7 @@ const styles = StyleSheet.create({
     marginBottom: 14,
     paddingBottom: 8,
     borderBottomWidth: 1,
-    borderBottomColor: '#94A3B8',
+    borderBottomColor: '#C7D6C4',
   },
   headerTitleGroup: {
     flexDirection: 'row',
@@ -186,7 +189,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   headerTitle: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 16,
     fontWeight: '900',
     letterSpacing: 1,
@@ -197,31 +200,31 @@ const styles = StyleSheet.create({
   statusBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#E4ECE2',
     paddingVertical: 10,
     paddingHorizontal: 14,
     borderRadius: 14,
     gap: 8,
     marginBottom: 14,
     borderWidth: 1,
-    borderColor: '#0284C7',
+    borderColor: '#153E35',
   },
   livePulseDot: {
     width: 10,
     height: 10,
     borderRadius: 5,
-    backgroundColor: '#10B981',
+    backgroundColor: '#2E7D63',
   },
   statusText: {
-    color: '#0284C7',
+    color: '#153E35',
     fontWeight: '800',
     fontSize: 13,
   },
   voiceNoteCard: {
-    backgroundColor: '#94A3B8',
+    backgroundColor: '#F7F5EE',
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: '#64748B',
+    borderColor: '#C7D6C4',
     padding: 14,
     marginBottom: 16,
   },
@@ -232,12 +235,12 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   noteSender: {
-    color: '#0284C7',
+    color: '#153E35',
     fontWeight: '900',
     fontSize: 13,
   },
   noteText: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 14,
     lineHeight: 20,
     fontWeight: '700',
@@ -246,7 +249,7 @@ const styles = StyleSheet.create({
   listenBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#0284C7',
+    backgroundColor: '#153E35',
     paddingVertical: 8,
     paddingHorizontal: 14,
     borderRadius: 12,
@@ -292,13 +295,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
   },
   notConnectedTitle: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 16,
     fontWeight: '900',
     marginBottom: 6,
   },
   notConnectedText: {
-    color: '#334155',
+    color: '#475D53',
     fontSize: 13,
     fontWeight: '600',
     lineHeight: 18,
@@ -309,7 +312,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#0284C7',
+    backgroundColor: '#153E35',
     paddingVertical: 14,
     paddingHorizontal: 20,
     borderRadius: ACCESSIBILITY.borderRadiusButton,
@@ -322,5 +325,12 @@ const styles = StyleSheet.create({
     fontWeight: '900',
     fontSize: 13,
     letterSpacing: 0.5,
+  },
+  modalCardDark: {
+    backgroundColor: '#282E2B',
+    borderColor: '#36423D',
+  },
+  textDark: {
+    color: '#F1F1ED',
   },
 });

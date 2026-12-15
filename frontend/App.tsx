@@ -1,10 +1,14 @@
 import React, { useRef, useEffect } from 'react';
-import { StyleSheet, PanResponder, View, Platform } from 'react-native';
+import { StyleSheet, PanResponder, View, Platform, BackHandler, useColorScheme } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useNavidoorStore } from './src/store/useNavidoorStore';
 import { CameraViewCanvas } from './src/components/camera/CameraViewCanvas';
+import { ProfileScreen } from './src/components/profile/ProfileScreen';
+import { RoleSelectionScreen } from './src/components/onboarding/RoleSelectionScreen';
+import { useSafetySharing } from './src/hooks/useSafetySharing';
 import { CameraHeader } from './src/components/header/CameraHeader';
+import { HomeDashboard } from './src/components/home/HomeDashboard';
 import { RotatingAIModeWheel } from './src/components/navigation/RotatingAIModeWheel';
 import { SectionViewPanel } from './src/components/overlays/SectionViewPanel';
 import { VoiceOnboardingModal } from './src/components/onboarding/VoiceOnboardingModal';
@@ -13,19 +17,54 @@ import { FamilyCompanionModal } from './src/components/family/FamilyCompanionMod
 import { FamilyQRCodeModal } from './src/components/family/FamilyQRCodeModal';
 import { DesignSystemModal } from './src/components/designSystem/DesignSystemModal';
 import { SectionToastNotification } from './src/components/overlays/SectionToastNotification';
-import { RoleSelectionScreen } from './src/components/onboarding/RoleSelectionScreen';
 import { FamilyAuthScreen } from './src/components/family/FamilyAuthScreen';
 import { FamilyModeContainer } from './src/components/family/FamilyModeContainer';
 import { FamilyRequestReceivedModal } from './src/components/family/FamilyRequestReceivedModal';
 import { VoiceMicOverlay } from './src/components/common/VoiceMicOverlay';
 import * as Haptics from 'expo-haptics';
+import { subscribeScreenReaderStatus } from './src/utils/accessibilityUtils';
+import { useMedicineReminders } from './src/hooks/useMedicineReminders';
 
 export default function App() {
-  const { cycleNextMode, cyclePrevMode, userRole, familyUser } = useNavidoorStore();
+  const { cycleNextMode, cyclePrevMode, userRole, familyUser, activeMode, isProfileOpen } = useNavidoorStore();
+  const appearance = useNavidoorStore(s => s.appearance);
+  const system = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && system === 'dark');
+  useMedicineReminders();
+  const sharingStatus = useSafetySharing();
 
   // Hydrate offline cache immediately and sync with Neon Postgres in background
   useEffect(() => {
     useNavidoorStore.getState().hydrateFromStorageAndBackend();
+    return subscribeScreenReaderStatus((enabled) => {
+      useNavidoorStore.getState().setScreenReaderEnabled(enabled);
+    });
+  }, []);
+
+  // Android hardware back button: return naturally from feature screens/modals before exiting
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      const store = useNavidoorStore.getState();
+      if (store.isProfileOpen && !store.isSosModalOpen) {
+        store.setProfileOpen(false);
+        return true;
+      }
+      if (store.isSosModalOpen) {
+        store.setSosModalOpen(false);
+        return true;
+      }
+      if (store.isFamilyCompanionOpen) {
+        store.setFamilyCompanionOpen(false);
+        return true;
+      }
+      if (store.userRole === 'navidoor_user' && store.activeMode !== 'home') {
+        store.goBackMode();
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
   }, []);
 
   // 1. Triple-Tap Anywhere on Screen Detection for Emergency SOS
@@ -52,7 +91,7 @@ export default function App() {
       console.log(`[ScreenTap] 🚨 TRIPLE TAP CONFIRMED! Triggering Emergency SOS alert...`);
       try {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-      } catch (e) {}
+      } catch (e) { }
 
       const store = useNavidoorStore.getState();
       if (!store.isSosModalOpen) {
@@ -91,6 +130,11 @@ export default function App() {
         return false;
       },
       onMoveShouldSetPanResponderCapture: (_, gestureState) => {
+        // Keep map pan gestures uninterrupted in Map Navigation mode;
+        // mode switching remains available via the bottom wheel dock.
+        if (useNavidoorStore.getState().isProfileOpen || useNavidoorStore.getState().activeMode === 'navigate') {
+          return false;
+        }
         // If user is swiping horizontally, cancel tap sequence so swipe isn't counted as taps
         if (Math.abs(gestureState.dx) > 15) {
           tapHistoryRef.current = [];
@@ -104,13 +148,13 @@ export default function App() {
           // Swiped LEFT -> Move to NEXT section
           try {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-          } catch (e) {}
+          } catch (e) { }
           cycleNextMode();
         } else if (gestureState.dx > 20) {
           // Swiped RIGHT -> Move to PREVIOUS section
           try {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-          } catch (e) {}
+          } catch (e) { }
           cyclePrevMode();
         }
       },
@@ -118,12 +162,7 @@ export default function App() {
   ).current;
 
   const renderContent = () => {
-    // 1. Role Selection Screen (App Launch)
-    if (userRole === 'undecided') {
-      return <RoleSelectionScreen />;
-    }
-
-    // 2. Family Caregiver Mode Experience
+    // 1. Family Caregiver Mode Experience (when explicitly switched to family_member)
     if (userRole === 'family_member') {
       if (!familyUser) {
         return <FamilyAuthScreen />;
@@ -131,34 +170,43 @@ export default function App() {
       return <FamilyModeContainer />;
     }
 
-    // 3. Existing NAVIDOOR User Experience (role === 'navidoor_user')
+    if (userRole === 'undecided') return <RoleSelectionScreen />;
+
+    // Keep the GPS and speech controllers mounted while changing the visible page.
     return (
-      <SafeAreaView style={styles.rootContainer}>
-        <StatusBar style="light" />
+      <SafeAreaView style={[styles.rootContainer, dark && { backgroundColor: '#161615' }]} edges={isProfileOpen ? [] : undefined}>
+        {isProfileOpen ? <ProfileScreen sharingStatus={sharingStatus} /> : (
+          <>
+            <StatusBar style={activeMode === 'home' && !dark ? 'dark' : 'light'} />
 
-        {/* 1. CONTINUOUS CAMERA CANVAS / SOLID SLATE GRAY UTILITY BACKDROP */}
-        <CameraViewCanvas />
+            {/* 1. CONTINUOUS CAMERA CANVAS / SOLID SLATE GRAY UTILITY BACKDROP */}
+            <CameraViewCanvas />
 
-        {/* 2. TOP STATUS HEADER (Uber SOS Emergency & User Profile) */}
-        <CameraHeader />
+            {/* 1.5. OPENING HOME DASHBOARD (when activeMode === 'home') */}
+            <HomeDashboard />
 
-        {/* 3. DEDICATED FULL SECTION PANELS (Settings, History, Languages, Family) */}
-        <SectionViewPanel />
+            {/* 2. TOP STATUS HEADER (Uber SOS Emergency & User Profile) */}
+            <CameraHeader />
 
-        {/* 4. SIGNATURE ROTATING AI MODE WHEEL & FIXED CENTER MIC (Voice-First Audio Guidance) */}
-        <RotatingAIModeWheel />
+            {/* 3. DEDICATED FULL SECTION PANELS (Settings, History, Languages, Family) */}
+            <SectionViewPanel />
 
-        {/* 5. SLOW FADING SECTION CHANGE TOAST NOTIFICATION POPUP */}
-        <SectionToastNotification />
+            {/* 4. SIGNATURE ROTATING AI MODE WHEEL & FIXED CENTER MIC (Voice-First Audio Guidance) */}
+            <RotatingAIModeWheel />
 
-        {/* 6. FIRST-TIME VOICE ONBOARDING SETUP MODAL */}
-        <VoiceOnboardingModal />
+            {/* 5. SLOW FADING SECTION CHANGE TOAST NOTIFICATION POPUP */}
+            <SectionToastNotification />
 
-        {/* 7. EMERGENCY SOS & REMOTE FAMILY COMPANION MODALS */}
-        <SOSModal />
-        <FamilyCompanionModal />
+            {/* 6. FIRST-TIME VOICE ONBOARDING SETUP MODAL */}
+            <VoiceOnboardingModal />
+
+            {/* 7. EMERGENCY SOS & REMOTE FAMILY COMPANION MODALS */}
+            <FamilyCompanionModal />
+            <DesignSystemModal />
+          </>
+        )}
         <FamilyQRCodeModal />
-        <DesignSystemModal />
+        <SOSModal />
 
         {/* Real-time family caregiver connection request approval popup */}
         <FamilyRequestReceivedModal />
@@ -170,7 +218,7 @@ export default function App() {
 
   return (
     <SafeAreaProvider>
-      <View style={styles.outerContainer} {...panResponder.panHandlers}>
+      <View style={[styles.outerContainer, dark && { backgroundColor: '#161615' }]} {...panResponder.panHandlers}>
         {renderContent()}
       </View>
     </SafeAreaProvider>
@@ -180,12 +228,12 @@ export default function App() {
 const styles = StyleSheet.create({
   outerContainer: {
     flex: 1,
-    backgroundColor: '#64748B',
+    backgroundColor: '#F7F5EE',
   },
   rootContainer: {
     flex: 1,
     position: 'relative',
     overflow: 'hidden',
-    backgroundColor: '#64748B',
+    backgroundColor: '#F7F5EE',
   },
 });

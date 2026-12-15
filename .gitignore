@@ -41,9 +41,11 @@ __pycache__/
 !yolo/models/yolo11n_pothole.pt
 !yolo/models/yolo11n_crosswalk.pt
 !yolo/models/yolo11n_elevator.pt
+!yolo/models/yolo11n_custom.pt
 *.pth
 
 # YOLO Training Datasets and Runs
+datasets/
 yolo/dataset/
 yolo/runs/
 
@@ -54,3 +56,6 @@ yolo/runs/
 # OS metadata
 .DS_Store
 Thumbs.db
+
+# Local scratch screenshots
+testt/

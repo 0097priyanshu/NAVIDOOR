@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Alert } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Alert, useColorScheme } from 'react-native';
 import { useNavidoorStore } from '../../../store/useNavidoorStore';
 import { QrCode, Users, ShieldAlert, Heart, Link, Check, LogOut } from 'lucide-react-native';
 import { ACCESSIBILITY } from '../../../theme/designSystem';
@@ -13,8 +13,12 @@ export const FamilyPanel: React.FC = () => {
     familyConnectedUserData,
     familyConnectedUserPhone,
     disconnectActivePairing,
+    setUserRole,
+    appearance,
     speak
   } = useNavidoorStore();
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
 
   const isConnected = familyConnectionStatus === 'connected';
 
@@ -56,20 +60,28 @@ export const FamilyPanel: React.FC = () => {
   };
 
   return (
-    <View style={styles.card}>
+    <View style={[styles.card, dark && styles.cardDark]}>
       <View style={styles.headerRow}>
-        <Users size={22} color="#0284C7" />
-        <Text style={styles.title}>FAMILY COMPANION PORTAL</Text>
+        <Users size={22} color={dark ? '#34D399' : '#153E35'} />
+        <Text style={[styles.title, dark && styles.textDark]}>FAMILY COMPANION PORTAL</Text>
       </View>
 
-      <Text style={styles.subtitle}>
+      <Text style={[styles.subtitle, dark && styles.textMutedDark]}>
         Connect your trusted family member or caregiver to monitor location, view safety status, and send remote voice notes.
       </Text>
 
       {/* Connection Status Badge */}
-      <View style={[styles.statusBadge, isConnected ? styles.statusBadgeConnected : styles.statusBadgeIdle]}>
+      <View style={[
+        styles.statusBadge,
+        isConnected
+          ? (dark ? styles.statusBadgeConnectedDark : styles.statusBadgeConnected)
+          : (dark ? styles.statusBadgeIdleDark : styles.statusBadgeIdle),
+      ]}>
         <View style={[styles.dot, { backgroundColor: isConnected ? '#10B981' : '#F59E0B' }]} />
-        <Text style={[styles.statusText, { color: isConnected ? '#065F46' : '#92400E' }]}>
+        <Text style={[
+          styles.statusText,
+          { color: isConnected ? (dark ? '#A7F3D0' : '#065F46') : (dark ? '#FDE68A' : '#92400E') },
+        ]}>
           {isConnected 
             ? `Connected: ${familyConnectedUserData?.userName || 'Sunita Sharma'} (${familyConnectedUserData?.relationship || 'Daughter'})` 
             : 'No Active Family Companion Paired'}
@@ -100,7 +112,21 @@ export const FamilyPanel: React.FC = () => {
           <Text style={styles.familyBtnText}>OPEN COMPANION CONTROLS</Text>
         </TouchableOpacity>
 
-        {/* 3. Disconnect Button if active */}
+        {/* 3. Open Family Caregiver Portal / Switch Role */}
+        <TouchableOpacity
+          style={[styles.caregiverPortalBtn, dark && styles.caregiverPortalBtnDark]}
+          onPress={() => {
+            try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); } catch (e) {}
+            setUserRole('family_member');
+          }}
+          accessibilityLabel="Open Family Member Caregiver Portal"
+          accessibilityRole="button"
+        >
+          <Users size={20} color={dark ? '#A7F3D0' : '#153E35'} />
+          <Text style={[styles.caregiverPortalBtnText, dark && { color: '#A7F3D0' }]}>SWITCH TO FAMILY CAREGIVER PORTAL</Text>
+        </TouchableOpacity>
+
+        {/* 4. Disconnect Button if active */}
         {isConnected && (
           <TouchableOpacity 
             style={styles.disconnectBtn}
@@ -119,16 +145,16 @@ export const FamilyPanel: React.FC = () => {
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
     borderRadius: 24,
     padding: 20,
     borderWidth: 2,
-    borderColor: '#0284C7',
-    shadowColor: '#000000',
+    borderColor: '#C7D6C4',
+    shadowColor: '#0F2E27',
     shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.2,
+    shadowOpacity: 0.12,
     shadowRadius: 16,
-    elevation: 8,
+    elevation: 6,
     marginBottom: 16,
   },
   headerRow: {
@@ -138,13 +164,13 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   title: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 15,
     fontWeight: '900',
     letterSpacing: 1,
   },
   subtitle: {
-    color: '#334155',
+    color: '#475D53',
     fontSize: 13,
     fontWeight: '700',
     lineHeight: 18,
@@ -182,7 +208,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   qrBtn: {
-    backgroundColor: '#0284C7',
+    backgroundColor: '#153E35',
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
@@ -198,7 +224,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
   familyBtn: {
-    backgroundColor: '#4F46E5',
+    backgroundColor: '#1F5649',
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
@@ -209,6 +235,24 @@ const styles = StyleSheet.create({
   },
   familyBtnText: {
     color: '#FFFFFF',
+    fontWeight: '900',
+    fontSize: 13,
+    letterSpacing: 0.5,
+  },
+  caregiverPortalBtn: {
+    backgroundColor: '#E4ECE2',
+    borderWidth: 1.5,
+    borderColor: '#153E35',
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingVertical: 15,
+    borderRadius: ACCESSIBILITY.borderRadiusButton,
+    gap: 10,
+    minHeight: ACCESSIBILITY.minTouchTargetSize,
+  },
+  caregiverPortalBtnText: {
+    color: '#153E35',
     fontWeight: '900',
     fontSize: 13,
     letterSpacing: 0.5,
@@ -228,5 +272,29 @@ const styles = StyleSheet.create({
     fontWeight: '900',
     fontSize: 13,
     letterSpacing: 0.5,
+  },
+  cardDark: {
+    backgroundColor: '#282E2B',
+    borderColor: '#36423D',
+  },
+  textDark: {
+    color: '#F1F1ED',
+  },
+  textMutedDark: {
+    color: '#A8B8B0',
+  },
+  statusBadgeConnectedDark: {
+    backgroundColor: 'rgba(16, 185, 129, 0.16)',
+    borderWidth: 1.5,
+    borderColor: '#34D399',
+  },
+  statusBadgeIdleDark: {
+    backgroundColor: 'rgba(245, 158, 11, 0.14)',
+    borderWidth: 1.5,
+    borderColor: '#D97706',
+  },
+  caregiverPortalBtnDark: {
+    backgroundColor: '#1E2421',
+    borderColor: '#34D399',
   },
 });

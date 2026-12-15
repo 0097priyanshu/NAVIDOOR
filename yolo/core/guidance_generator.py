@@ -32,6 +32,14 @@ class GuidanceGenerator:
         # When no recognized obstacles are present:
         if not detections:
             if path_state == "VISIBILITY_REDUCED":
+                visibility_issue = safe_path.get("scene_metrics", {}).get("visibility_issue")
+                if visibility_issue == "FOG":
+                    if lang == "hi":
+                        return "आगे कोहरा है। दृश्यता कम है।"
+                    elif lang == "mr":
+                        return "समोर धुके आहे. दृश्यमानता कमी आहे."
+                    else:
+                        return "Fog detected ahead. Visibility is reduced."
                 if lang == "hi":
                     return "कम रोशनी। रास्ता स्पष्ट नहीं दिख रहा है।"
                 elif lang == "mr":

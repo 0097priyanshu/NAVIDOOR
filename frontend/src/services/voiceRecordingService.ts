@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
-import { stopSpeech } from '../utils/speechUtils';
+import { isCriticalSpeechActive, stopSpeech } from '../utils/speechUtils';
+import { collectFinalSpeechTranscript, waitForSpeechRecognitionEnd } from './voiceTranscription';
 
 export interface VoiceRecordingResult {
   blob: Blob | null;
@@ -53,7 +54,10 @@ export function getExpoAudio(): any {
 export class VoiceRecordingService {
   private recording: any = null;
   private isRecording: boolean = false;
+  private recordingEpoch = 0;
+  private finishing: Promise<VoiceRecordingResult> | null = null;
   private speechRecognition: any = null;
+  private speechRecognitionEndPromise: Promise<void> | null = null;
   private lastLiveTranscript: string = '';
   private onAutoResultCallback: ((result: VoiceRecordingResult) => void) | null = null;
   private mobileStatusInterval: any = null;
@@ -129,7 +133,7 @@ export class VoiceRecordingService {
     }
   }
 
-  async requestMicrophonePermission(): Promise<boolean> {
+  async requestMicrophonePermission(epoch = this.recordingEpoch): Promise<boolean> {
     console.log('[VoiceRecordingService]: Requesting microphone permission...');
 
     // 1. Native Mobile (iOS & Android)
@@ -158,7 +162,7 @@ export class VoiceRecordingService {
     if (Platform.OS === 'web' && typeof window !== 'undefined' && navigator && navigator.mediaDevices) {
       try {
         if (!this.activeStream || !this.activeStream.active) {
-          this.activeStream = await navigator.mediaDevices.getUserMedia({
+          const stream = await navigator.mediaDevices.getUserMedia({
             audio: {
               echoCancellation: true,
               noiseSuppression: true,
@@ -166,6 +170,11 @@ export class VoiceRecordingService {
               channelCount: 1,
             }
           });
+          if (epoch !== this.recordingEpoch || isCriticalSpeechActive()) {
+            stream.getTracks().forEach(track => track.stop());
+            return false;
+          }
+          this.activeStream = stream;
         }
         console.log('MIC PERMISSION: GRANTED (Web MediaDevices)');
         return true;
@@ -175,13 +184,17 @@ export class VoiceRecordingService {
       }
     }
 
-    return true;
+    return false;
   }
 
   async startRecording(langCode: string = 'en', onAutoResult?: (result: VoiceRecordingResult) => void): Promise<boolean> {
+    const epoch = ++this.recordingEpoch;
+    if (this.finishing) await this.finishing.catch(() => {});
+    if (epoch !== this.recordingEpoch || isCriticalSpeechActive()) return false;
     stopSpeech();
 
-    const hasPerm = await this.requestMicrophonePermission();
+    const hasPerm = await this.requestMicrophonePermission(epoch);
+    if (epoch !== this.recordingEpoch || isCriticalSpeechActive()) return false;
     if (!hasPerm) {
       console.warn('[VoiceRecordingService] Cannot start recording: Permission denied');
       return false;
@@ -215,7 +228,7 @@ export class VoiceRecordingService {
                   allowsRecording: true,
                   playsInSilentMode: true,
                   shouldPlayInBackground: false,
-                  shouldRouteThroughEarpiece: false,
+                  shouldRouteThroughEarpiece: true,
                 });
                 console.log('[VoiceRecordingService] Configured expo-audio setAudioModeAsync (allowsRecording: true)');
               }
@@ -223,6 +236,7 @@ export class VoiceRecordingService {
               console.warn('[VoiceRecordingService] expo-audio setAudioModeAsync note:', modeErr);
             }
 
+            if (epoch !== this.recordingEpoch || isCriticalSpeechActive()) return false;
             if (!AudioRecorder) {
               throw new Error('AudioRecorder constructor unavailable on expo-audio module');
             }
@@ -246,6 +260,11 @@ export class VoiceRecordingService {
             if (typeof recorder.prepareToRecordAsync === 'function') {
               await recorder.prepareToRecordAsync();
             }
+            if (epoch !== this.recordingEpoch || isCriticalSpeechActive()) {
+              try { await recorder.stop(); } catch {}
+              recorder.release?.();
+              return false;
+            }
             recorder.record();
             this.recording = recorder;
             this.armMaxRecordingTimer();
@@ -259,7 +278,6 @@ export class VoiceRecordingService {
                 const now = Date.now();
                 const metering = typeof status?.metering === 'number' ? status.metering : null;
                 if (now - lastMeteringLogAt >= 2000) {
-                  console.log(`[VoiceRecordingService] Recorder status: recording=${Boolean(status?.isRecording)} metering=${metering ?? 'unavailable'} uri=${this.recording.uri || 'pending'}`);
                   lastMeteringLogAt = now;
                 }
                 if (this.observeMetering(metering, now)) return;
@@ -277,7 +295,7 @@ export class VoiceRecordingService {
                 playsInSilentModeIOS: true,
                 staysActiveInBackground: false,
                 shouldDuckAndroid: true,
-                playThroughEarpieceAndroid: false,
+                playThroughEarpieceAndroid: true,
               });
             }
 
@@ -311,6 +329,10 @@ export class VoiceRecordingService {
               processMobileStatus,
               100
             );
+            if (epoch !== this.recordingEpoch || isCriticalSpeechActive()) {
+              await recording.stopAndUnloadAsync();
+              return false;
+            }
             this.recording = recording;
             this.armMaxRecordingTimer();
 
@@ -324,10 +346,10 @@ export class VoiceRecordingService {
               }
             }, 120);
 
-            console.log('[VoiceRecordingService] Mobile Audio recording active with VAD metering:', this.recording.getURI());
             return true;
           }
         } catch (err) {
+          if (epoch !== this.recordingEpoch) return false;
           console.error('[VoiceRecordingService] Mobile Audio start error:', err);
           this.isRecording = false;
           return false;
@@ -342,17 +364,7 @@ export class VoiceRecordingService {
     // 2. WEB BROWSER RECORDING (HTML5 MediaRecorder & PCM WAV Generator with VAD)
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       try {
-        if (!this.activeStream || !this.activeStream.active) {
-          this.activeStream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true,
-              channelCount: 1,
-            }
-          });
-        }
-
+        if (!this.activeStream?.active) return false;
         const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioContextClass) {
           this.audioCtx = new AudioContextClass();
@@ -360,6 +372,7 @@ export class VoiceRecordingService {
           if (this.audioCtx.state === 'suspended') {
             try { await this.audioCtx.resume(); } catch (e) {}
           }
+          if (epoch !== this.recordingEpoch) return false;
           this.sourceNode = this.audioCtx.createMediaStreamSource(this.activeStream);
           this.scriptNode = this.audioCtx.createScriptProcessor(4096, 1, 1);
 
@@ -393,7 +406,6 @@ export class VoiceRecordingService {
           }
         };
         this.mediaRecorder.start(100);
-        this.armMaxRecordingTimer();
         console.log('[VoiceRecordingService] Web MediaRecorder started.');
       } catch (err) {
         console.warn('[VoiceRecordingService] Web MediaRecorder error:', err);
@@ -407,32 +419,34 @@ export class VoiceRecordingService {
             try { this.speechRecognition.abort(); } catch (e) {}
           }
           this.speechRecognition = new SpeechRecognition();
+          this.speechRecognitionEndPromise = new Promise<void>((resolve) => {
+            this.speechRecognition.onend = resolve;
+          });
           this.speechRecognition.continuous = false;
           this.speechRecognition.interimResults = true;
           this.speechRecognition.lang = LANG_BCP47_MAP[langCode] || 'en-US';
 
+          const currentRecognition = this.speechRecognition;
           this.speechRecognition.onresult = (event: any) => {
-            let transcript = '';
-            for (let i = 0; i < event.results.length; ++i) {
-              if (event.results[i] && event.results[i][0] && event.results[i][0].transcript) {
-                transcript += event.results[i][0].transcript + ' ';
-              }
-            }
-            if (transcript && transcript.trim()) {
-              this.lastLiveTranscript = transcript.trim();
+            if (this.speechRecognition && this.speechRecognition !== currentRecognition) return;
+            const transcript = collectFinalSpeechTranscript(event.results);
+            if (transcript) {
+              this.lastLiveTranscript = transcript;
               this.speechDetected = true;
-              console.log(`[VOICE] Speech detected: ${new Date().toISOString()} | "${this.lastLiveTranscript}"`);
             }
-          };
-
-          this.speechRecognition.onend = () => {
-            // VAD owns finalization. SpeechRecognition may end its interim
-            // session before the user's silence window has elapsed.
           };
 
           this.speechRecognition.start();
-        } catch (e) {}
+        } catch {
+          this.speechRecognition = null;
+          this.speechRecognitionEndPromise = null;
+        }
       }
+      if (!this.speechRecognition && !this.scriptNode && this.mediaRecorder?.state !== 'recording') {
+        await this.stopRecording();
+        return false;
+      }
+      this.armMaxRecordingTimer();
     }
     return true;
   }
@@ -507,10 +521,16 @@ export class VoiceRecordingService {
   }
 
   async stopRecording(stopReason: 'silence' | 'max-length' | 'manual' = 'manual'): Promise<VoiceRecordingResult> {
+    this.recordingEpoch++;
+    if (!this.finishing) {
+      this.finishing = this.finalizeRecording(stopReason).finally(() => { this.finishing = null; });
+    }
+    return this.finishing;
+  }
+
+  private async finalizeRecording(stopReason: string): Promise<VoiceRecordingResult> {
     const durationMs = this.recordingStartedAt ? Date.now() - this.recordingStartedAt : 0;
     console.log(`[VOICE] Recording stopped: reason=${stopReason} duration=${durationMs}ms speechDetected=${this.speechDetected} noiseFloor=${this.noiseFloorDb.toFixed(1)}dB threshold=${this.speechThresholdDb.toFixed(1)}dB timeSinceLastSpeech=${this.lastSpeechAt ? Date.now() - this.lastSpeechAt : 'n/a'}ms`);
-    const liveTranscript = this.lastLiveTranscript;
-    this.lastLiveTranscript = '';
     this.isRecording = false;
     this.onAutoResultCallback = null;
     if (this.autoStopTimer) clearTimeout(this.autoStopTimer);
@@ -522,9 +542,15 @@ export class VoiceRecordingService {
     }
 
     if (this.speechRecognition) {
-      try { this.speechRecognition.stop(); } catch (e) {}
+      const recognition = this.speechRecognition;
       this.speechRecognition = null;
+      try { recognition.stop(); } catch (e) {}
+      await waitForSpeechRecognitionEnd(this.speechRecognitionEndPromise);
+      recognition.onresult = null;
+      this.speechRecognitionEndPromise = null;
     }
+    const liveTranscript = this.lastLiveTranscript;
+    this.lastLiveTranscript = '';
 
     let blob: Blob | null = null;
     let recordedUri: string | null = null;
@@ -541,9 +567,6 @@ export class VoiceRecordingService {
           if (!recordedUri && this.recording.getURI) {
             recordedUri = this.recording.getURI();
           }
-        }
-        if (recordedUri) {
-          console.log(`SOURCE AUDIO URI: ${recordedUri}`);
         }
       } catch (err) {
         console.warn('[VoiceRecordingService] Mobile stop recording error:', err);
@@ -598,7 +621,6 @@ export class VoiceRecordingService {
     }
 
     const bytes = blob?.size || 0;
-    console.log(`[VOICE] Recording finalized: duration=${durationMs}ms bytes=${bytes} uri=${recordedUri || '<none>'}`);
 
     return {
       blob,
