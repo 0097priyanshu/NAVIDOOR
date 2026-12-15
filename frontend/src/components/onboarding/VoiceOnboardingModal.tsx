@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Modal, TextInput, Platform, ScrollView } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Modal, TextInput, Platform, ScrollView, Image } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
@@ -333,6 +333,12 @@ export const VoiceOnboardingModal: React.FC = () => {
             bounces={false}
           >
             {/* Header Branding */}
+            <Image
+              source={require('../../../assets/navidoor-logo.png')}
+              style={{ width: 54, height: 54, marginBottom: 4 }}
+              resizeMode="contain"
+              accessibilityLabel="NAVIDOOR logo"
+            />
             <View style={styles.brandRow}>
               <Text style={styles.brandTitle}>NAVIDOOR</Text>
             </View>

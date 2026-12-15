@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import Svg, { Path, Circle } from 'react-native-svg';
+import Svg, { Path } from 'react-native-svg';
 import { User, Users, ChevronRight } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
@@ -26,33 +26,12 @@ import {
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 const NavidoorEmblem: React.FC = () => (
-  <Svg width={54} height={54} viewBox="0 0 64 64" fill="none">
-    <Circle cx="32" cy="11" r="6" fill="#113C2B" />
-    <Path
-      d="M32 18C27 28 21 38 14 48"
-      stroke="#113C2B"
-      strokeWidth={5.5}
-      strokeLinecap="round"
-    />
-    <Path
-      d="M32 22L38 48"
-      stroke="#113C2B"
-      strokeWidth={5.5}
-      strokeLinecap="round"
-    />
-    <Path
-      d="M32 22L24 46"
-      stroke="#113C2B"
-      strokeWidth={5.5}
-      strokeLinecap="round"
-    />
-    <Path
-      d="M34 21C41 28 47 36 52 46"
-      stroke="#113C2B"
-      strokeWidth={4.5}
-      strokeLinecap="round"
-    />
-  </Svg>
+  <Image
+    source={require('../../../assets/navidoor-logo.png')}
+    style={{ width: 82, height: 82 }}
+    resizeMode="contain"
+    accessibilityLabel="NAVIDOOR logo"
+  />
 );
 
 export const RoleSelectionScreen: React.FC = () => {
