@@ -1,3 +1,4 @@
+import { cleanPhone, contactNumber, primaryFirst, type AppearanceChoice } from '../services/profile';
 import { create } from 'zustand';
 import { 
   NavMode, 
@@ -249,8 +250,15 @@ interface NavidoorState {
   hydrateFromStorageAndBackend: () => Promise<void>;
   refreshOcrHistory: () => Promise<void>;
 
-  isProfileModalOpen: boolean;
-  setIsProfileModalOpen: (open: boolean) => void;
+  appearance: AppearanceChoice;
+  setAppearance: (value: AppearanceChoice) => void;
+  liveLocationSharing: boolean;
+  setLiveLocationSharing: (enabled: boolean) => void;
+  savePersonalDetails: (name: string, phone: string) => void;
+  signOut: () => void;
+  confirmProfileSignOut: boolean;
+  isProfileOpen: boolean;
+  setProfileOpen: (open: boolean) => void;
 
   isSosModalOpen: boolean;
   setSosModalOpen: (open: boolean) => void;
@@ -293,15 +301,10 @@ const INITIAL_OBJECTS: DetectedObject[] = [];
 
 const INITIAL_MEDICINES: MedicineInfo[] = [];
 
-const INITIAL_EMERGENCY_CONTACTS: EmergencyContact[] = [
-  { id: 'ec-1', name: 'Sunita Sharma', relation: 'Daughter', phone: '+91 98765 43210', isPrimary: true },
-];
-
 const INITIAL_MEDICAL_PROFILE: MedicalProfileInfo = {
-  bloodGroup: 'O Positive (O+)',
-  allergies: ['Penicillin', 'Peanuts'],
+  bloodGroup: '',
+  allergies: [],
   chronicConditions: [],
-  primaryPhysician: 'Dr. Smith',
 };
 
 const LANGUAGE_DISPLAY_NAMES: Record<string, string> = {
@@ -321,7 +324,16 @@ const snapshotFromState = (s: any) => ({
   userName: s.userName,
   userPhone: s.userPhone,
   userLanguage: s.userLanguage,
-  userRole: s.userRole === 'family_member' ? 'family_member' as const : 'navidoor_user' as const,
+  userRole: s.userRole,
+  appearance: s.appearance,
+  liveLocationSharing: s.liveLocationSharing,
+  activePairingConnection: s.activePairingConnection && {
+    id: s.activePairingConnection.id,
+    locationKey: s.activePairingConnection.locationKey,
+    companionPhone: s.activePairingConnection.companionPhone,
+    companionName: s.activePairingConnection.companionName,
+    navidoorPhone: s.activePairingConnection.navidoorPhone,
+  },
   familyUser: s.familyUser || null,
   familyConnectedUserPhone: s.familyConnectedUserPhone || null,
   familyConnectionStatus: s.familyConnectionStatus || 'idle',
@@ -335,7 +347,21 @@ const snapshotFromState = (s: any) => ({
   ocrHistory: s.ocrHistory,
 });
 
-export const useNavidoorStore = create<NavidoorState>((set, get) => {
+export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
+  // Prevent a slow startup read from replacing newer edits or restoring a signed-out profile.
+  let profileRevision = 0;
+  const saveProfile = (sync = true) => {
+    profileRevision++;
+    const state = get();
+    void offlineSyncService.saveLocalSnapshot(snapshotFromState(state)).catch(() => {});
+    if (sync && cleanPhone(state.userPhone)) {
+      void offlineSyncService.sendOrQueue('PUT', '/api/user/profile', {
+        phone: state.userPhone, name: state.userName, languageCode: state.activeLanguageCode,
+        themeMode: state.themeMode, fontScale: state.fontScale, speechRate: state.speechRate,
+      }).catch(() => {});
+    }
+  };
+
   // Invalidate callbacks even when the recorder has already handed off to transcription.
   let voiceEpoch = 0;
   let navigationSpeaker: typeof import('../services/continuousVisionManager').continuousVisionManager | undefined;
@@ -592,7 +618,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   setContinuousVoiceEnabled: (enabled) => get().setVoiceLoopActive(enabled),
   lastAnnouncement: 'NAVIDOOR AI Vision Assist Ready. Tap mic or rotate wheel.',
   speechRate: 1.0,
-  setSpeechRate: (rate) => set({ speechRate: rate }),
+  setSpeechRate: (rate) => { set({ speechRate: rate }); saveProfile(); },
   isVoiceMuted: false,
   setVoiceMuted: (muted) => {
     set({ isVoiceMuted: muted });
@@ -765,21 +791,14 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
       const t = getTranslation(activeLang);
 
       if (parsed.action === 'openProfileModal') {
-        get().setIsProfileModalOpen(true);
+        get().setProfileOpen(true);
         const msg = activeLang === 'mr' ? 'प्रोफाईल आणि भाषा सेटिंग्ज उघडत आहे.' : (activeLang === 'hi' ? 'प्रोफाइल और भाषा सेटिंग्स खोली जा रही हैं।' : 'Opening Profile and Language settings.');
         get().speak(msg);
       } else if (parsed.action === 'logoutUser') {
-        get().setIsProfileModalOpen(false);
-        get().setFamilyUser(null);
-        get().setFamilyConnectedUserPhone(null);
-        get().setFamilyConnectedUserData(null);
-        get().setFamilyConnectionStatus('idle');
-        get().setUserRole('undecided');
-        get().setIsFirstTimeUser(false);
-        const msg = activeLang === 'mr' ? 'लॉग आउट झाले. सेटअप पुन्हा सुरू करत आहे.' : (activeLang === 'hi' ? 'लॉग आउट हो गए। सेटअप फिर से शुरू हो रहा है।' : 'Logged out. Returning to role selection screen.');
-        get().speak(msg);
+        get().setProfileOpen(true);
+        set({ confirmProfileSignOut: true });
       } else if (parsed.action === 'closeModal') {
-        get().setIsProfileModalOpen(false);
+        get().setProfileOpen(false);
         get().setSosModalOpen(false);
         get().setFamilyCompanionOpen(false);
         const msg = activeLang === 'mr' ? 'स्क्रीन बंद करत आहे.' : (activeLang === 'hi' ? 'स्क्रीन बंद की जा रही है।' : 'Closing screen.');
@@ -913,22 +932,17 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
 
       if (intent) {
         if (intent.action === 'logoutUser') {
-          get().setIsProfileModalOpen(false);
-          get().setFamilyUser(null);
-          get().setFamilyConnectedUserPhone(null);
-          get().setFamilyConnectedUserData(null);
-          get().setFamilyConnectionStatus('idle');
-          get().setUserRole('navidoor_user');
-          get().setActiveMode('home');
-          get().setIsFirstTimeUser(false);
+          get().setProfileOpen(true);
+          set({ confirmProfileSignOut: true });
+          return;
         } else if (intent.action === 'openProfileModal') {
-          get().setIsProfileModalOpen(true);
+          get().setProfileOpen(true);
         } else if (intent.action === 'openSosModal') {
           get().setSosModalOpen(true);
         } else if (intent.action === 'openFamilyCompanion') {
           get().setFamilyCompanionOpen(true);
         } else if (intent.action === 'closeModal') {
-          get().setIsProfileModalOpen(false);
+          get().setProfileOpen(false);
           get().setSosModalOpen(false);
           get().setFamilyCompanionOpen(false);
           get().setDesignSystemOpen(false);
@@ -1024,38 +1038,34 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   },
 
   // User Profile
-  userName: 'Rahul Kumara',
-  setUserName: (name) => {
-    set({ userName: name });
-    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
-    offlineSyncService.sendOrQueue('PUT', '/api/user/profile', {
-      phone: get().userPhone,
-      name,
-    }).catch(() => {});
+  userName: '',
+  userPhone: '',
+  savePersonalDetails: (name, phone) => {
+    const nextPhone = cleanPhone(phone);
+    const previous = cleanPhone(get().userPhone);
+    set({
+      userName: name.trim(), userPhone: nextPhone,
+      ...(previous && previous !== nextPhone ? {
+        liveLocationSharing: false, activePairingConnection: null, familyConnectionStatus: 'idle' as const,
+        familyConnectedUserPhone: null, familyConnectedUserData: null,
+      } : {}),
+    });
+    saveProfile();
   },
-  userPhone: '+91 6205903996',
+  setUserName: (name) => get().savePersonalDetails(name, get().userPhone),
   setUserPhone: (phone) => {
-    set({ userPhone: phone });
-    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
-    offlineSyncService.sendOrQueue('PUT', '/api/user/profile', {
-      phone,
-      name: get().userName,
-    }).catch(() => {});
+    if (cleanPhone(phone)) get().savePersonalDetails(get().userName, phone);
   },
   userLanguage: 'English (US)',
   activeLanguageCode: 'en',
   setUserLanguage: (lang) => {
     set({ userLanguage: lang });
-    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+    saveProfile(false);
   },
   setActiveLanguageCode: (code) => {
-    const displayName = LANGUAGE_DISPLAY_NAMES[code] || 'English (US)';
+    const displayName = LANGUAGE_DISPLAY_NAMES[code] || 'English';
     set({ activeLanguageCode: code, userLanguage: displayName });
-    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
-    offlineSyncService.sendOrQueue('PUT', '/api/user/profile', {
-      phone: get().userPhone,
-      languageCode: code,
-    }).catch(() => {});
+    saveProfile();
     const t = getTranslation(code);
     get().speak(t.languageChanged);
   },
@@ -1264,7 +1274,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     const isVisionMode = ['assist', 'navigate', 'read', 'medicine', 'transport'].includes(s.activeMode);
     const isProfileOrModalActive = 
       s.isFirstTimeUser || 
-      s.isProfileModalOpen || 
+      s.isProfileOpen ||
       s.isSosModalOpen || 
       s.isFamilyCompanionOpen || 
       s.isDesignSystemOpen || 
@@ -1371,7 +1381,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     const isVisionMode = ['assist', 'navigate', 'read', 'medicine', 'transport'].includes(s.activeMode);
     const isProfileOrModalActive = 
       s.isFirstTimeUser || 
-      s.isProfileModalOpen || 
+      s.isProfileOpen ||
       s.isSosModalOpen || 
       s.isFamilyCompanionOpen || 
       s.isDesignSystemOpen || 
@@ -1430,23 +1440,14 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   themeMode: 'standard',
   setThemeMode: (theme) => {
     set({ themeMode: theme });
-    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
-    offlineSyncService.sendOrQueue('PUT', '/api/user/profile', {
-      phone: get().userPhone,
-      themeMode: theme,
-    }).catch(() => {});
-    speakAnnouncement(`${theme} theme enabled.`);
+    saveProfile();
   },
+  appearance: 'light',
+  setAppearance: (appearance) => { set({ appearance }); saveProfile(false); },
+  liveLocationSharing: false,
+  setLiveLocationSharing: (liveLocationSharing) => { set({ liveLocationSharing }); saveProfile(false); },
   fontScale: 'normal',
-  setFontScale: (scale) => {
-    set({ fontScale: scale });
-    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
-    offlineSyncService.sendOrQueue('PUT', '/api/user/profile', {
-      phone: get().userPhone,
-      fontScale: scale,
-    }).catch(() => {});
-    speakAnnouncement(`Font scale set to ${scale}.`);
-  },
+  setFontScale: (fontScale) => { set({ fontScale }); saveProfile(); },
 
   navigationState: initialNavigationState,
   navigationTravelMode: 'pedestrian' as TravelMode,
@@ -2173,7 +2174,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   updateMedicalProfile: (profile) => {
     const updated = { ...get().medicalProfile, ...profile };
     set({ medicalProfile: updated });
-    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+    saveProfile(false);
+    if (!get().userPhone) return;
     offlineSyncService.sendOrQueue('PUT', '/api/medical-profile', {
       phone: get().userPhone,
       ...updated,
@@ -2185,16 +2187,19 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
 
   hydrateFromStorageAndBackend: async () => {
     // 1. Instant local cache load (0ms offline startup)
+    const revision = profileRevision;
     const cached = await offlineSyncService.loadLocalSnapshot();
+    if (profileRevision !== revision) return;
     if (cached) {
       set((state) => {
         const nextLangCode = cached.activeLanguageCode || state.activeLanguageCode;
         const nextUserLang = cached.userLanguage || LANGUAGE_DISPLAY_NAMES[nextLangCode] || state.userLanguage;
-        const restoredRole =
-          cached.userRole === 'family_member' && cached.familyUser
-            ? 'family_member'
-            : 'navidoor_user';
+        const restoredRole = cached.userRole === 'undecided' ? 'undecided' :
+          cached.userRole === 'family_member' && cached.familyUser ? 'family_member' : 'navidoor_user';
         return {
+          appearance: cached.appearance ?? state.appearance,
+          liveLocationSharing: cached.liveLocationSharing ?? false,
+          activePairingConnection: cached.activePairingConnection ?? null,
           userName: cached.userName || state.userName,
           userPhone: cached.userPhone || state.userPhone,
           activeLanguageCode: nextLangCode,
@@ -2207,7 +2212,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
           fontScale: cached.fontScale || state.fontScale,
           speechRate: typeof cached.speechRate === 'number' ? cached.speechRate : state.speechRate,
           medicalProfile: cached.medicalProfile || state.medicalProfile,
-          emergencyContacts: cached.emergencyContacts?.length ? cached.emergencyContacts : state.emergencyContacts,
+          emergencyContacts: primaryFirst(cached.emergencyContacts ?? state.emergencyContacts),
           medicines: cached.medicines?.length ? cached.medicines : state.medicines,
           ocrHistory: Array.isArray(cached.ocrHistory) ? cached.ocrHistory : state.ocrHistory,
         };
@@ -2217,34 +2222,36 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     // 2. Background sync queue flush + Neon bootstrap pull
     set({ isSyncingData: true });
     try {
-      await offlineSyncService.flushSyncQueue();
+      const { remaining } = await offlineSyncService.flushSyncQueue();
+      if (remaining || profileRevision !== revision || !get().userPhone) return;
       const phone = get().userPhone;
       const bootstrap = await offlineSyncService.fetchBootstrap(phone);
-      if (bootstrap && bootstrap.success && bootstrap.user) {
+      if (profileRevision === revision && bootstrap?.success && bootstrap.user) {
         set((state) => {
           const nextLangCode = bootstrap.user.languageCode || state.activeLanguageCode;
           return {
-            userName: bootstrap.user.name || state.userName,
+            userName: bootstrap.user.name === 'NAVIDOOR User' ? state.userName : bootstrap.user.name || state.userName,
             activeLanguageCode: nextLangCode,
             userLanguage: LANGUAGE_DISPLAY_NAMES[nextLangCode] || state.userLanguage,
             themeMode: bootstrap.user.themeMode || state.themeMode,
             fontScale: bootstrap.user.fontScale || state.fontScale,
             speechRate: typeof bootstrap.user.speechRate === 'number' ? bootstrap.user.speechRate : state.speechRate,
-          medicalProfile: bootstrap.medicalProfile
-            ? {
-                bloodGroup: bootstrap.medicalProfile.bloodGroup || state.medicalProfile.bloodGroup,
-                allergies: Array.isArray(bootstrap.medicalProfile.allergies) ? bootstrap.medicalProfile.allergies : state.medicalProfile.allergies,
-                chronicConditions: Array.isArray(bootstrap.medicalProfile.chronicConditions) ? bootstrap.medicalProfile.chronicConditions : state.medicalProfile.chronicConditions,
-                primaryPhysician: bootstrap.medicalProfile.primaryPhysician || state.medicalProfile.primaryPhysician,
-                notes: bootstrap.medicalProfile.notes || undefined,
-              }
-            : state.medicalProfile,
-          emergencyContacts: bootstrap.emergencyContacts?.length ? bootstrap.emergencyContacts : state.emergencyContacts,
-          medicines: bootstrap.medications?.length ? bootstrap.medications : state.medicines,
-          ocrHistory: Array.isArray(bootstrap.ocrScans) && bootstrap.ocrScans.length ? bootstrap.ocrScans : state.ocrHistory,
-          lastSyncedAt: Date.now(),
-        };
-      });
+            medicalProfile: bootstrap.medicalProfile
+              ? {
+                  bloodGroup: bootstrap.medicalProfile.bloodGroup ?? '',
+                  allergies: Array.isArray(bootstrap.medicalProfile.allergies) ? bootstrap.medicalProfile.allergies : state.medicalProfile.allergies,
+                  chronicConditions: Array.isArray(bootstrap.medicalProfile.chronicConditions) ? bootstrap.medicalProfile.chronicConditions : state.medicalProfile.chronicConditions,
+                  primaryPhysician: bootstrap.medicalProfile.primaryPhysician ?? '',
+                  notes: bootstrap.medicalProfile.notes || undefined,
+                }
+              : state.medicalProfile,
+            // A new account can have contacts created on-device before a phone was supplied.
+            emergencyContacts: primaryFirst(bootstrap.emergencyContacts?.length ? bootstrap.emergencyContacts : state.emergencyContacts),
+            medicines: bootstrap.medications?.length ? bootstrap.medications : state.medicines,
+            ocrHistory: Array.isArray(bootstrap.ocrScans) && bootstrap.ocrScans.length ? bootstrap.ocrScans : state.ocrHistory,
+            lastSyncedAt: Date.now(),
+          };
+        });
         await offlineSyncService.saveLocalSnapshot(snapshotFromState(get()));
       }
     } catch (err) {
@@ -2267,35 +2274,40 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     }
   },
 
-  isProfileModalOpen: false,
-  setIsProfileModalOpen: (open: boolean) => set({ isProfileModalOpen: open }),
+  isProfileOpen: false,
+  confirmProfileSignOut: false,
+  setProfileOpen: (open) => {
+    if (open) cancelVoiceInput();
+    set({ isProfileOpen: open, confirmProfileSignOut: false });
+  },
+  signOut: () => {
+    get().stopVoice();
+    if (get().navigationState.status !== 'IDLE') get().dispatchNavigation({ type: 'CANCEL' });
+    socketClient.disconnect();
+    set({ ...api.getInitialState(), userRole: 'undecided' });
+    saveProfile(false);
+  },
 
   isSosModalOpen: false,
   setSosModalOpen: (open) => set({ isSosModalOpen: open }),
-  emergencyContacts: INITIAL_EMERGENCY_CONTACTS,
+  emergencyContacts: [],
   addEmergencyContact: (contact) => {
-    const newContact: EmergencyContact = {
-      id: `ec-${Date.now()}`,
-      ...contact,
-    };
-    set((state) => ({
-      emergencyContacts: [...state.emergencyContacts, newContact],
-    }));
-    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
-    offlineSyncService.sendOrQueue('POST', '/api/emergency-contacts', {
-      phone: get().userPhone,
-      name: contact.name,
-      relation: contact.relation,
-      contactPhone: contact.phone,
-      isPrimary: contact.isPrimary,
+    const contacts = get().emergencyContacts;
+    const phone = cleanPhone(contact.phone);
+    if (!phone || !contact.name.trim() || contacts.some(c => contactNumber(c.phone) === contactNumber(phone))) return;
+    const id = `ec-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const newContact = { ...contact, phone, id, isPrimary: contacts.length === 0 };
+    set({ emergencyContacts: [...contacts, newContact] });
+    saveProfile(false);
+    if (get().userPhone) void offlineSyncService.sendOrQueue('POST', '/api/emergency-contacts', {
+      phone: get().userPhone, clientId: id, name: newContact.name, relation: newContact.relation,
+      contactPhone: phone, isPrimary: newContact.isPrimary,
     }).catch(() => {});
   },
   deleteEmergencyContact: (id) => {
-    set((state) => ({
-      emergencyContacts: state.emergencyContacts.filter((c) => c.id !== id),
-    }));
-    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
-    offlineSyncService.sendOrQueue('DELETE', `/api/emergency-contacts/${encodeURIComponent(id)}`).catch(() => {});
+    set((state) => ({ emergencyContacts: primaryFirst(state.emergencyContacts.filter(c => c.id !== id)) }));
+    saveProfile(false);
+    if (get().userPhone) void offlineSyncService.sendOrQueue('DELETE', `/api/emergency-contacts/${encodeURIComponent(id)}`).catch(() => {});
   },
   triggerSosAlert: () => {
     if (get().userRole === 'undecided') {
@@ -2310,11 +2322,11 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     }).catch(() => speakAnnouncement(message, { languageCode: get().activeLanguageCode, critical: true }));
     playObstacleBeep(1200, 400);
     try {
-      socketClient.emitEmergencySOS('Live GPS Location broadcasted via Emergency SOS');
+      socketClient.emitEmergencySOS('Emergency SOS · Location not attached');
     } catch (e) {}
     offlineSyncService.sendOrQueue('POST', '/api/sos', {
       phone: get().userPhone,
-      address: 'Live GPS Location broadcasted via Emergency SOS',
+      address: 'Emergency SOS · Location not attached',
     }).catch(() => {});
   },
 
@@ -2325,7 +2337,10 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   isFamilyScannerModalOpen: false,
   setIsFamilyScannerModalOpen: (open) => set({ isFamilyScannerModalOpen: open }),
   activePairingConnection: null,
-  setActivePairingConnection: (conn) => set({ activePairingConnection: conn }),
+  setActivePairingConnection: (conn) => {
+    set({ activePairingConnection: conn, liveLocationSharing: false });
+    saveProfile(false);
+  },
   disconnectActivePairing: async () => {
     const conn = get().activePairingConnection;
     if (conn && conn.id) {
@@ -2339,6 +2354,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
       familyConnectedUserPhone: null,
       familyConnectedUserData: null,
     });
+    get().setLiveLocationSharing(false);
     get().speak('Family companion disconnected.');
   },
 
@@ -2348,8 +2364,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   // Family Mode implementation
   userRole: 'navidoor_user',
   setUserRole: (role) => {
-    set({ userRole: role });
-    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+    set({ userRole: role, isProfileOpen: false });
+    saveProfile(false);
   },
   familyUser: null,
   setFamilyUser: (user) => {
@@ -2363,7 +2379,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   },
   familyConnectionStatus: 'idle',
   setFamilyConnectionStatus: (status) => {
-    set({ familyConnectionStatus: status });
+    set({ familyConnectionStatus: status, ...(status === 'connected' ? {} : { liveLocationSharing: false }) });
     offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
   },
   familyConnectedUserData: null,

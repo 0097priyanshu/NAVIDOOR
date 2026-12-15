@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Modal } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
+import { isFreshFix } from '../../services/profile';
 import { ACCESSIBILITY } from '../../theme/designSystem';
 import { AlertCircle, Phone, X, Check, Radio } from 'lucide-react-native';
 
 export const SOSModal: React.FC = () => {
-  const { isSosModalOpen, setSosModalOpen, emergencyContacts, speak } = useNavidoorStore();
+  const { isSosModalOpen, setSosModalOpen, emergencyContacts, speak, liveUserPosition } = useNavidoorStore();
 
   const [countdown, setCountdown] = useState(5);
   const [isBroadcastSent, setIsBroadcastSent] = useState(false);
@@ -19,7 +20,7 @@ export const SOSModal: React.FC = () => {
         }, 1000);
       } else if (countdown === 0) {
         setIsBroadcastSent(true);
-        speak('Emergency broadcast sent to Sunita Sharma and Emergency Dispatch.');
+        speak('Emergency alert active. Delivery has not been confirmed.');
       }
     }
     return () => {
@@ -37,7 +38,7 @@ export const SOSModal: React.FC = () => {
   if (!isSosModalOpen) return null;
 
   return (
-    <Modal visible={isSosModalOpen} transparent statusBarTranslucent animationType="slide">
+    <Modal visible={isSosModalOpen} onRequestClose={handleCancel} transparent statusBarTranslucent animationType="slide">
       <View style={styles.modalBackdrop}>
         <View style={styles.modalCard}>
           {/* Header */}
@@ -54,14 +55,14 @@ export const SOSModal: React.FC = () => {
           {/* Alert Content */}
           {!isBroadcastSent ? (
             <View style={styles.countdownContainer}>
-              <Text style={styles.warningText}>Broadcasting live GPS location & audio stream in:</Text>
+              <Text style={styles.warningText}>Emergency alert activated</Text>
               
               <View style={styles.timerCircle}>
                 <Text style={styles.timerNumber}>{countdown}</Text>
                 <Text style={styles.timerUnit}>SECONDS</Text>
               </View>
 
-              <Text style={styles.contactListHeader}>NOTIFYING PRIMARY CONTACTS:</Text>
+              <Text style={styles.contactListHeader}>{emergencyContacts.length ? 'EMERGENCY CONTACTS' : 'No emergency contacts saved'}</Text>
               {emergencyContacts.map((c) => (
                 <View key={c.id} style={styles.contactChip}>
                   <Phone size={18} color="#E11D48" />
@@ -82,14 +83,16 @@ export const SOSModal: React.FC = () => {
               <View style={styles.successBadge}>
                 <Check size={36} color="#FFFFFF" />
               </View>
-              <Text style={styles.sentTitle}>EMERGENCY DISTRESS BROADCAST ACTIVE</Text>
+              <Text style={styles.sentTitle}>EMERGENCY ALERT ACTIVE</Text>
               <Text style={styles.sentSub}>
-                Live video feed & GPS coordinates are being transmitted to Sunita Sharma (+91 98765 43210) and Emergency Dispatch.
+                Delivery to your contacts has not been confirmed.
               </Text>
 
               <View style={styles.gpsBox}>
                 <Radio size={18} color="#0284C7" />
-                <Text style={styles.gpsText}>GPS Broadcast: 37.7749° N, 122.4194° W</Text>
+                <Text style={styles.gpsText}>{isFreshFix(liveUserPosition)
+                  ? `GPS · ${liveUserPosition.lat.toFixed(5)}, ${liveUserPosition.lon.toFixed(5)}`
+                  : 'Current GPS location unavailable'}</Text>
               </View>
 
               <TouchableOpacity style={styles.cancelBigBtn} onPress={handleCancel}>

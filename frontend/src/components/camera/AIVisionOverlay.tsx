@@ -40,7 +40,7 @@ export const AIVisionOverlay: React.FC = () => {
     activeMode,
     setActiveMode,
     isFirstTimeUser,
-    isProfileModalOpen,
+    isProfileOpen,
     isSosModalOpen,
     isFamilyCompanionOpen,
     isDesignSystemOpen,
@@ -68,7 +68,7 @@ export const AIVisionOverlay: React.FC = () => {
   const isVisionMode = ['assist', 'navigate', 'read', 'medicine', 'transport'].includes(activeMode);
   const isProfileOrModalActive = 
     isFirstTimeUser || 
-    isProfileModalOpen || 
+    isProfileOpen ||
     isSosModalOpen || 
     isFamilyCompanionOpen || 
     isDesignSystemOpen || 

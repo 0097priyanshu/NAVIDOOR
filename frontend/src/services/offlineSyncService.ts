@@ -8,6 +8,7 @@
  *   writes are stored in a persistent retry queue and flushed automatically once online.
  */
 
+import type { AppearanceChoice } from './profile';
 import { Platform } from 'react-native';
 import { File, Paths } from 'expo-file-system';
 import { discoverBackendUrl, getBackendUrl } from './voiceAssistantBackend';
@@ -29,7 +30,10 @@ export interface LocalOfflineSnapshot {
   userName?: string;
   userPhone?: string;
   userLanguage?: string;
-  userRole?: 'navidoor_user' | 'family_member';
+  userRole?: 'navidoor_user' | 'family_member' | 'undecided';
+  appearance?: AppearanceChoice;
+  liveLocationSharing?: boolean;
+  activePairingConnection?: { id: string; locationKey?: string; companionPhone?: string; companionName?: string; navidoorPhone?: string } | null;
   familyUser?: { name: string; phone: string; email?: string; relationship?: string } | null;
   familyConnectedUserPhone?: string | null;
   familyConnectionStatus?: 'idle' | 'pending' | 'connected' | 'rejected';

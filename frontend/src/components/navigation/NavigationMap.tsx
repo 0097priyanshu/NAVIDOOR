@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -36,9 +36,8 @@ import {
 import { createInteractiveMapModel } from '../../services/navigation/mapModel';
 import { FACILITY_CATEGORIES, type NearbyFacility } from '../../services/navigation/nearbyFacilities';
 import { getDevelopmentOrigin, searchPlaces, type PlaceResult } from '../../services/navigation/placeSearch';
-import { defaultSearchRadiusMeters, maxLocationAgeMs, confirmationRepeatMs } from '../../services/navigation/puneServiceArea.json';
+import { defaultSearchRadiusMeters, maxLocationAgeMs } from '../../services/navigation/puneServiceArea.json';
 import { getTranslation } from '../../utils/translations';
-import { scheduleConfirmationRepeat } from '../../services/navigation/navMachine';
 import { ACCESSIBILITY, getThemeColors, getFontSizes } from '../../theme/designSystem';
 import { announceForScreenReader } from '../../utils/accessibilityUtils';
 import type { TravelMode } from '../../services/navigation/routeService';
@@ -168,7 +167,6 @@ export function NavigationMap() {
   const [fitRouteSignal, setFitRouteSignal] = useState(0);
   const [zoomDeltaSignal, setZoomDeltaSignal] = useState<{ nonce: number; delta: 1 | -1 }>({ nonce: 0, delta: 1 });
   const [showSteps, setShowSteps] = useState(false);
-  const repeatedConfirmation = useRef<string | null>(null);
 
   const insets = useSafeAreaInsets();
   const footerTotalHeight = FOOTER_NAV_BASE_HEIGHT + Math.max(insets.bottom, Platform.OS === 'web' ? 6 : 8);
@@ -213,12 +211,6 @@ export function NavigationMap() {
     const phrases = getTranslation(activeLanguageCode).navigation || getTranslation('en').navigation!;
     const place = navigation.selectedPlace;
     announceForScreenReader(phrases.confirmDestination(place.name, place.area, place.distanceMeters));
-    const key = `${navigation.searchId}:${place.id}`;
-    if (repeatedConfirmation.current === key) return;
-    return scheduleConfirmationRepeat(() => {
-      repeatedConfirmation.current = key;
-      dispatchNavigation({ type: 'REPEAT' });
-    }, confirmationRepeatMs);
   }, [navigation.status, navigation.searchId, navigation.selectedPlace?.id, activeLanguageCode, dispatchNavigation]);
 
   const isNavigating = navigation.status === 'NAVIGATING';

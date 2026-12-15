@@ -989,7 +989,7 @@ class ContinuousVisionManager {
     const isVisionMode = ['assist', 'read', 'transport'].includes(store.activeMode);
     const isProfileOrModalActive =
       store.isFirstTimeUser ||
-      store.isProfileModalOpen ||
+      store.isProfileOpen ||
       store.isSosModalOpen ||
       store.isFamilyCompanionOpen ||
       store.isDesignSystemOpen ||

@@ -425,7 +425,7 @@ app.post('/api/family/claim-token', async (req, res) => {
     if (!result.success) {
       return res.status(result.statusCode || 400).json({ success: false, error: result.error });
     }
-    res.json({ success: true, connection: result.connection });
+    res.json({ success: true, connection: result.connection, locationKey: result.locationKey });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }

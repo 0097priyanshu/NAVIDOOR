@@ -28,6 +28,7 @@ export interface PairingTokenData {
 }
 
 export interface ConnectionData {
+  locationKey?: string;
   id: string;
   pairingToken: string;
   navidoorUid: string;
@@ -396,7 +397,8 @@ export class FamilyPairingService {
       localConnectionsRegistry.set(connection.id, connection);
 
       this.notifyRequestThroughBackend(connection);
-      return connection;
+      // Keep the private viewer key out of notifications and the shared connection record.
+      return { ...connection, locationKey: resData.locationKey };
     } catch (backendErr: any) {
       if (backendErr.message && !backendErr.message.includes('fetch') && !backendErr.message.includes('abort')) {
         throw backendErr;
@@ -730,6 +732,7 @@ export class FamilyPairingService {
       if (socket) {
         socket.emit('family:connectionRequest', {
           connectionId: connection.id,
+          navidoorPhone: connection.navidoorPhone,
           navidoorUid: connection.navidoorUid,
           familyPhone: connection.companionPhone,
           familyName: connection.companionName,
