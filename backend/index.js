@@ -203,9 +203,10 @@ app.post('/api/services/mode', async (req, res) => {
   if (desiredServices.ocr) {
     ocrClientService.ensureServerRunning(500);
   } else {
+    // Keep OCR warm for 20s across brief modal previews before freeing RAM
     serviceStopTimers.ocr = setTimeout(() => {
       if (!desiredServices.ocr) ocrClientService.stopServer();
-    }, 1500);
+    }, 20000);
   }
 
   res.json({ success: true, desired: { ...desiredServices } });
@@ -227,7 +228,18 @@ app.post('/api/ocr/analyze', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Image base64 payload is required.' });
     }
 
-    await ocrClientService.ensureServerRunning(25000);
+    const ready = await ocrClientService.ensureServerRunning(fastGlance ? 1500 : 25000);
+    if (!ready) {
+      return res.status(503).json({
+        success: false,
+        starting: Boolean(ocrClientService.spawnedProcess),
+        error: 'OCR service not ready',
+        spokenSummary: ocrClientService.spawnedProcess
+          ? 'OCR engine is starting. Please try again shortly.'
+          : 'Text reading service is unavailable. Check the OCR server.',
+      });
+    }
+
     // Step 1: Run OCR through Python microservice (Port 5004)
     const rawOcr = await ocrClientService.readFrame(image, mode, categoryHint, language);
 
@@ -236,6 +248,15 @@ app.post('/api/ocr/analyze', async (req, res) => {
         success: false,
         busy: true,
         error: rawOcr.error || 'OCR engine busy processing previous frame.',
+      });
+    }
+
+    if (!rawOcr?.success && rawOcr?.error !== 'image_blurry') {
+      const statusCode = rawOcr?.error && String(rawOcr.error).includes('503') ? 503 : 502;
+      return res.status(statusCode).json({
+        success: false,
+        error: rawOcr?.error || 'OCR service failed.',
+        spokenSummary: rawOcr?.spoken_summary || 'Unable to scan text right now. Please try again.',
       });
     }
 
@@ -306,7 +327,9 @@ app.post('/api/ocr/glance', async (req, res) => {
     if (!image) {
       return res.status(400).json({ success: false, error: 'Image base64 payload is required.' });
     }
-    await ocrClientService.ensureServerRunning(25000);
+    if (!await ocrClientService.ensureServerRunning(25000)) {
+      return res.status(503).json({ success: false, error: 'OCR service not ready' });
+    }
     const rawOcr = await ocrClientService.glanceScan(image, categoryHint, language);
     if (rawOcr?.busy) {
       return res.status(429).json({
@@ -314,6 +337,9 @@ app.post('/api/ocr/glance', async (req, res) => {
         busy: true,
         error: rawOcr.error || 'OCR engine busy processing previous frame.',
       });
+    }
+    if (!rawOcr?.success) {
+      return res.status(502).json({ success: false, error: rawOcr?.error || 'OCR failed' });
     }
     const result = await ocrSemanticService.processSemanticResult(rawOcr, language, { skipLlm: true });
     res.json(result);

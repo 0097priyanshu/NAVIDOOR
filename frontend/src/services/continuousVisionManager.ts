@@ -999,6 +999,14 @@ class ContinuousVisionManager {
     return isVisionMode && store.isDetectionActive && !isProfileOrModalActive;
   }
 
+  // Aborting fetch does not release Python's inference lock. Let the current
+  // tick finish silently while the store blocks the next tick.
+  private liveOcr: Promise<void> | null = null;
+
+  public async waitForLiveOcr() {
+    await this.liveOcr;
+  }
+
   private handleAppStateChange(nextState: AppStateStatus) {
     if (nextState !== 'active') {
       if (this.isRunning) {
@@ -1107,7 +1115,13 @@ class ContinuousVisionManager {
         return;
       }
 
-      await this.runContinuousOcrTick(currentSession);
+      const tick = this.runContinuousOcrTick(currentSession);
+      this.liveOcr = tick;
+      try {
+        await tick;
+      } finally {
+        if (this.liveOcr === tick) this.liveOcr = null;
+      }
       return;
     }
 
@@ -1243,7 +1257,7 @@ class ContinuousVisionManager {
       cleanupFn = captured?.cleanup;
       const base64 = captured?.base64;
 
-      if (!this.isRunning || this.sessionId !== currentSession) {
+      if (!this.isRunning || this.sessionId !== currentSession || useNavidoorStore.getState().isOcrScanning) {
         return;
       }
 
@@ -1252,12 +1266,10 @@ class ContinuousVisionManager {
         const changed = isFrameSignificantlyDifferent(this.lastOcrSignature, nextSig);
         const sinceSkip = Date.now() - this.lastOcrSkippedAt;
 
-        if (!changed && sinceSkip < 5000) {
+        if (!changed && sinceSkip < 2500) {
           return;
         }
 
-        this.lastOcrSignature = nextSig;
-        this.lastOcrSkippedAt = Date.now();
         this.abortController = new AbortController();
 
         const ocrResult = await ocrVisionService.analyzeFrame(
@@ -1270,18 +1282,25 @@ class ContinuousVisionManager {
           true // fastGlance: skip slow LLM call on background loop
         );
 
-        if (!this.isRunning || this.sessionId !== currentSession) {
+        if (!this.isRunning || this.sessionId !== currentSession || useNavidoorStore.getState().isOcrScanning) {
           return;
         }
 
-        if (ocrResult?.busy) {
+        if (ocrResult?.busy || ocrResult?.cancelled) {
+          return;
+        }
+
+        if (ocrResult?.starting) {
+          this.consecutiveErrors = 1;
           return;
         }
 
         if (ocrResult && ocrResult.success) {
+          this.lastOcrSignature = nextSig;
+          this.lastOcrSkippedAt = Date.now();
           this.consecutiveErrors = 0;
           if (ocrResult.text) {
-            const announcement = ocrResult.spokenSummary || ocrResult.text;
+            const announcement = ocrResult.text;
             const shouldSpeak = this.ocrDedup.shouldAnnounce(
               ocrResult.text,
               announcement,

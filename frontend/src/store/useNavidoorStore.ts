@@ -164,6 +164,8 @@ interface NavidoorState {
   setSingleScanHandler: (fn: (() => void) | null) => void;
   frameCaptureHandler: ((opts?: { quality?: number; maxWidth?: number }) => Promise<{ base64: string | null; uri: string | null; cleanup?: () => Promise<void> }>) | null;
   setFrameCaptureHandler: (fn: ((opts?: { quality?: number; maxWidth?: number }) => Promise<{ base64: string | null; uri: string | null; cleanup?: () => Promise<void> }>) | null) => void;
+  waitForLiveOcr: (() => Promise<void>) | null;
+  setWaitForLiveOcr: (fn: (() => Promise<void>) | null) => void;
   triggerYoloScan: () => void;
   capturedPhotoUri: string | null;
   isCapturedPhotoModalOpen: boolean;
@@ -1259,6 +1261,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   setSingleScanHandler: (fn: (() => void) | null) => set({ singleScanHandler: fn }),
   frameCaptureHandler: null as ((opts?: { quality?: number; maxWidth?: number }) => Promise<{ base64: string | null; uri: string | null; cleanup?: () => Promise<void> }>) | null,
   setFrameCaptureHandler: (fn: ((opts?: { quality?: number; maxWidth?: number }) => Promise<{ base64: string | null; uri: string | null; cleanup?: () => Promise<void> }>) | null) => set({ frameCaptureHandler: fn }),
+  waitForLiveOcr: null as ((() => Promise<void>) | null),
+  setWaitForLiveOcr: (fn: (() => Promise<void>) | null) => set({ waitForLiveOcr: fn }),
   triggerYoloScan: () => {
     const s = get();
     const isVisionMode = ['assist', 'navigate', 'read', 'medicine', 'transport'].includes(s.activeMode);
@@ -1807,75 +1811,70 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     let base64Data: string | null = preCapturedBase64 || null;
     let cleanupFn: (() => Promise<void>) | undefined;
 
-    if (!base64Data) {
-      const captureFn = get().frameCaptureHandler;
-      const camera = get().cameraRef;
-      const quality = mode === 'deep' ? 0.7 : 0.45;
-      const maxWidth = mode === 'deep' ? 1280 : 960;
-
-      if (captureFn) {
-        const cap = await captureFn({ quality, maxWidth });
-        base64Data = cap?.base64 || null;
-        cleanupFn = cap?.cleanup;
-      } else if (camera && typeof camera.takePictureAsync === 'function') {
-        const photo = await camera.takePictureAsync({ base64: true, quality, shutterSound: false });
-        base64Data = photo?.base64 || null;
-      }
-    }
-
-    if (!base64Data) {
-      const demoByMode: Record<string, { summary: string; text: string; category: OCRCategory }> = {
-        medicine: {
-          summary: 'OCR Demo: Paracetamol 500mg Tablets. Expiry 12/28.',
-          text: 'PARACETAMOL TABLETS 500mg\nEXPIRY 12/28',
-          category: 'medicine_label',
-        },
-        transport: {
-          summary: 'OCR Demo: Bus route 204. Destination: Dadar via Sion.',
-          text: 'BUS 204\nDADAR VIA SION',
-          category: 'bus_board',
-        },
-        read: {
-          summary: 'OCR Demo: Mahatma Gandhi Road sign detected. Central Junction ahead.',
-          text: 'MAHATMA GANDHI ROAD\nCENTRAL JUNCTION',
-          category: 'signboard',
-        },
-      };
-      const demo = demoByMode[activeMode] || demoByMode.read;
-      set({
-        lastAnnouncement: demo.summary,
-        activeReadText: demo.text,
-        ocrSentences: splitIntoReadableChunks(demo.text),
-        ocrSentenceIndex: 0,
-        detectedOcrCategory: demo.category,
-        ocrLines: [
-          { text: demo.text.split('\n')[0], confidence: 0.95, normalized_bbox: [0.1, 0.3, 0.9, 0.42] },
-        ],
-      });
-      get().speak(demo.summary, true);
-      return;
-    }
-
+    if (get().isOcrScanning) return;
+    set({ isOcrScanning: true });
     try {
-      set({ isOcrScanning: true });
-      get().speak(mode === 'deep' ? 'Capturing high definition text...' : 'Scanning text...', false);
-      const ocrResult = await ocrVisionService.analyzeFrame(
-        base64Data,
+      // Preserve the view at tap time when inference is already underway.
+      const pendingLive = get().waitForLiveOcr?.();
+      if (!ocrVisionService.isBusy) await pendingLive;
+      if (get().activeMode !== activeMode) return;
+      if (!base64Data) {
+        const captureFn = get().frameCaptureHandler;
+        const camera = get().cameraRef;
+        const quality = mode === 'deep' ? 0.7 : 0.45;
+        const maxWidth = mode === 'deep' ? 1280 : 960;
+
+        if (captureFn) {
+          const cap = await captureFn({ quality, maxWidth });
+          base64Data = cap?.base64 || null;
+          cleanupFn = cap?.cleanup;
+        } else if (camera && typeof camera.takePictureAsync === 'function') {
+          const photo = await camera.takePictureAsync({ base64: true, quality, shutterSound: false });
+          base64Data = photo?.base64 || null;
+        }
+      }
+
+      if (!base64Data) {
+        const message = 'Camera image unavailable. Check camera access and try again.';
+        get().clearOcrResults();
+        set({ lastAnnouncement: message });
+        get().speak(message, true);
+        return;
+      }
+
+      get().speak('Scanning text...', true);
+      await pendingLive;
+      if (get().activeMode !== activeMode) return;
+      const scan = () => ocrVisionService.analyzeFrame(
+        base64Data!,
         get().activeLanguageCode,
         mode,
         resolvedHint,
-        mode === 'deep',
+        mode === 'deep' && activeMode !== 'read',
         undefined,
         false,
         get().userPhone
       );
+      let ocrResult = await scan();
+      if (ocrResult.busy && !ocrResult.cancelled && await ocrVisionService.waitForAvailableEngine()) {
+        if (get().activeMode !== activeMode) return;
+        ocrResult = await scan();
+      }
+      if (get().activeMode !== activeMode) return;
 
       if (ocrResult?.busy) {
+        const msg = 'Scanner is busy with the previous frame. Please try again.';
+        set({ lastAnnouncement: msg });
+        if (!ocrResult.cancelled) {
+          get().speak(msg, true);
+        }
         return;
       }
 
       if (ocrResult && ocrResult.success) {
-        const announcement = ocrResult.spokenSummary || 'No clear text detected.';
+        const announcement = activeMode === 'read' && ocrResult.text
+          ? ocrResult.text
+          : ocrResult.spokenSummary || 'No clear text detected.';
         const sentences = splitIntoReadableChunks(ocrResult.text || '', ocrResult.lines || []);
         const newHistoryItem: OcrHistoryEntry = {
           id: `ocr-${Date.now()}`,
@@ -1922,7 +1921,9 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
         set({ lastAnnouncement: guidance });
         get().speak(guidance, true);
       } else {
-        get().speak('No readable text found in frame.', true);
+        const fallbackMsg = ocrResult?.spokenSummary || 'No readable text found in frame.';
+        set({ lastAnnouncement: fallbackMsg });
+        get().speak(fallbackMsg, true);
       }
     } catch (err: any) {
       console.warn('[runOcrScan error]:', err);

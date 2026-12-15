@@ -9,9 +9,20 @@ import { SupportedLanguageCode, OCRResult } from '../types';
 
 class OCRVisionService {
   private isProcessing: boolean = false;
+  private activeController: AbortController | null = null;
+  private activeAbortKind: 'external' | 'timeout' | null = null;
 
   public get isBusy(): boolean {
     return this.isProcessing;
+  }
+
+  public cancelActiveScan(): boolean {
+    if (!this.isProcessing || !this.activeController) {
+      return false;
+    }
+    this.activeAbortKind = 'external';
+    this.activeController.abort();
+    return true;
   }
 
   private async resolveBaseUrl(): Promise<string> {
@@ -20,6 +31,29 @@ class OCRVisionService {
     } catch {
       return getBackendUrl();
     }
+  }
+
+  // A different client or a timed-out request can still own the Python lock.
+  // Poll lightweight status instead of repeatedly uploading the same image.
+  async waitForAvailableEngine(): Promise<boolean> {
+    try {
+      const url = await this.resolveBaseUrl();
+      const deadline = Date.now() + 15000;
+      while (Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 400));
+        const response = await fetch(url + '/api/ocr/health', {
+          signal: AbortSignal.timeout(2500),
+          headers: { 'Cache-Control': 'no-cache' },
+        });
+        if (!response.ok) return false;
+        const status = await response.json();
+        if (!status.online) return false;
+        if (!status.busy && !this.isProcessing) return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
   }
 
   async analyzeFrame(
@@ -46,17 +80,27 @@ class OCRVisionService {
 
     this.isProcessing = true;
     const timeoutController = new AbortController();
-    const timeoutMs = fastGlance ? 12000 : 30000;
-    const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
+    this.activeController = timeoutController;
+    this.activeAbortKind = null;
+    const timeoutMs = 30000;
+    const timer = setTimeout(() => {
+      this.activeAbortKind = 'timeout';
+      timeoutController.abort();
+    }, timeoutMs);
 
-    const onExternalAbort = () => timeoutController.abort();
+    const onExternalAbort = () => {
+      this.activeAbortKind = 'external';
+      timeoutController.abort();
+    };
     if (externalSignal) {
       if (externalSignal.aborted) {
         clearTimeout(timer);
+        this.activeController = null;
         this.isProcessing = false;
         return {
           success: false,
           busy: true,
+          cancelled: true,
           text: '',
           lines: [],
           category: 'unknown',
@@ -97,6 +141,20 @@ class OCRVisionService {
         };
       }
 
+      if (response.status === 503) {
+        const errData = await response.json().catch(() => ({}));
+        return {
+          success: false,
+          starting: Boolean(errData.starting),
+          text: '',
+          lines: [],
+          category: 'unknown',
+          spokenSummary:
+            errData.spokenSummary || 'OCR engine is starting up. Please wait a few seconds and try again.',
+          error: errData.error || 'OCR backend unavailable (503)',
+        };
+      }
+
       if (!response.ok) {
         throw new Error(`OCR backend error: ${response.status}`);
       }
@@ -105,9 +163,21 @@ class OCRVisionService {
       return result;
     } catch (err: any) {
       if (err?.name === 'AbortError') {
+        if (this.activeAbortKind === 'timeout') {
+          return {
+            success: false,
+            timedOut: true,
+            text: '',
+            lines: [],
+            category: 'unknown',
+            spokenSummary: 'Text reading timed out. Please try again.',
+            error: 'OCR scan timed out',
+          };
+        }
         return {
           success: false,
           busy: true,
+          cancelled: true,
           text: '',
           lines: [],
           category: 'unknown',
@@ -121,11 +191,15 @@ class OCRVisionService {
         text: '',
         lines: [],
         category: 'unknown',
-        spokenSummary: 'Unable to read text from frame. Please hold steady and try again.',
+        spokenSummary: 'Unable to complete the scan. Check the connection to the reading service.',
         error: err.message
       };
     } finally {
       clearTimeout(timer);
+      if (this.activeController === timeoutController) {
+        this.activeController = null;
+        this.activeAbortKind = null;
+      }
       if (externalSignal) {
         externalSignal.removeEventListener('abort', onExternalAbort);
       }

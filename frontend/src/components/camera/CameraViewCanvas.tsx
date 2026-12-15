@@ -40,7 +40,7 @@ export const CameraViewCanvas: React.FC = () => {
   // 'navigate' uses the full-screen interactive map (NavigationMap) instead of the live camera stream.
   // 'medicine' uses MedicineAssistantPanel with on-demand OCR when triggered.
   const isYoloMode = ['assist', 'transport'].includes(activeMode);
-  const isOcrMode = ['read', 'transport'].includes(activeMode);
+  const isOcrMode = ['read', 'medicine', 'transport'].includes(activeMode);
   const isCameraVisionMode = isYoloMode || isOcrMode;
 
   // Camera & YOLO perception should NOT run during profile setup, modals, role selection, map navigation, or non-vision modes
@@ -160,10 +160,12 @@ export const CameraViewCanvas: React.FC = () => {
       continuousVisionManager.forceScan();
     });
     store.setFrameCaptureHandler((opts) => continuousVisionManager.captureFrameBase64(opts));
+    store.setWaitForLiveOcr(() => continuousVisionManager.waitForLiveOcr());
     return () => {
       const s = useNavidoorStore.getState();
       s.setSingleScanHandler(null);
       s.setFrameCaptureHandler(null);
+      s.setWaitForLiveOcr(null);
     };
   }, []);
 

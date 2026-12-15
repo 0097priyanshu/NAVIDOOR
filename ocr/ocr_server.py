@@ -7,6 +7,7 @@ spatial sorting, and domain entity classification.
 
 import os
 import signal
+import socket
 import sys
 import threading
 import time
@@ -32,18 +33,34 @@ if sys.platform == "win32":
 
 # Add ocr directory to path BEFORE importing core modules
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+PORT = int(os.environ.get("OCR_PORT", 5004))
+
+# Reserve the listener before loading PyTorch. Windows permits multiple
+# Waitress listeners on one port when SO_REUSEADDR is set before bind.
+if __name__ == "__main__":
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if sys.platform == "win32":
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    else:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        listener.bind(("0.0.0.0", PORT))
+    except OSError as exc:
+        listener.close()
+        raise SystemExit(f"Cannot reserve OCR port {PORT}: {exc}") from exc
+
 from core.ocr_engine import OCREngine
 
 app = Flask(__name__)
 CORS(app)
 
-PORT = int(os.environ.get("OCR_PORT", 5004))
 MAX_BASE64_LENGTH = 8 * 1024 * 1024  # ~6MB binary image ceiling
 
 # Single-flight lock prevents concurrent PyTorch CPU threads from exhausting memory
 _inference_lock = threading.Lock()
 _started_at = time.time()
 _shutting_down = False
+_wsgi_server = None
 _metrics_lock = threading.Lock()
 _metrics = {
     "total_requests": 0,
@@ -62,7 +79,12 @@ def _mark_shutting_down(*_args):
     global _shutting_down
     _shutting_down = True
     ocr_engine.is_ready = False
-
+    if _wsgi_server is not None:
+        try:
+            _wsgi_server.close()
+        except Exception:
+            pass
+    raise KeyboardInterrupt
 
 for _sig in (getattr(signal, "SIGINT", None), getattr(signal, "SIGTERM", None)):
     if _sig is not None:
@@ -118,6 +140,7 @@ def _run_ocr_locked(image_payload, mode="glance", category_hint=None, language="
 
 @app.route("/health", methods=["GET"])
 def health_check():
+    status_code = 503 if (_shutting_down or not ocr_engine.is_ready) else 200
     return jsonify({
         "status": "online" if not _shutting_down else "draining",
         "ready": bool(ocr_engine.is_ready and not _shutting_down),
@@ -142,7 +165,7 @@ def health_check():
             "menus",
             "product_labels",
         ],
-    })
+    }), status_code
 
 
 @app.route("/ready", methods=["GET"])
@@ -246,16 +269,20 @@ def deep_read():
 if __name__ == "__main__":
     print(f"[*] Starting NAVIDOOR OCR Production Server on http://0.0.0.0:{PORT}")
     try:
-        from waitress import serve
+        from waitress import create_server
         print(f"[*] Serving via Waitress WSGI (threads=4, connection_limit=64) on http://0.0.0.0:{PORT}")
-        serve(
+        _wsgi_server = create_server(
             app,
-            host="0.0.0.0",
-            port=PORT,
+            sockets=[listener],
             threads=4,
             connection_limit=64,
             channel_timeout=60,
         )
+        try:
+            _wsgi_server.run()
+        except (KeyboardInterrupt, SystemExit):
+            pass
     except ImportError:
+        listener.close()
         print("[!] waitress not installed; falling back to Flask dev server.")
         app.run(host="0.0.0.0", port=PORT, debug=False, threaded=True)

@@ -173,6 +173,9 @@ export interface OCRLine {
 export interface OCRResult {
   success: boolean;
   busy?: boolean;
+  cancelled?: boolean;
+  timedOut?: boolean;
+  starting?: boolean;
   text: string;
   lines: OCRLine[];
   category: OCRCategory;

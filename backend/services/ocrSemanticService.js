@@ -39,6 +39,9 @@ class OCRSemanticService {
     if (!rawOcrResult || !rawOcrResult.text) {
       return {
         ...rawOcrResult,
+        rawText: '',
+        lines: [],
+        inferenceTimeMs: rawOcrResult?.inference_time_ms,
         structuredData: null,
         spokenSummary: rawOcrResult?.spoken_summary || 'No text detected.',
       };

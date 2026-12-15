@@ -69,6 +69,7 @@ class OCRClientService {
   async ensureServerRunning(waitReadyMs = 20000) {
     const status = await this.checkHealth();
     if (status.online) return true;
+    if (!AUTO_SPAWN_OCR || status.draining) return false;
     if (this.startingPromise) return this.startingPromise;
 
     this.startingPromise = (async () => {
@@ -100,11 +101,14 @@ class OCRClientService {
             const msg = chunk.toString().trim();
             if (msg) console.warn(`[OCR] ${msg}`);
           });
-          this.spawnedProcess.on('exit', () => {
+          const child = this.spawnedProcess;
+          child.on('exit', () => {
+            if (child !== this.spawnedProcess) return;
             this.spawnedProcess = null;
             this.isOnline = false;
           });
-          this.spawnedProcess.on('error', (err) => {
+          child.on('error', (err) => {
+            if (child !== this.spawnedProcess) return;
             console.warn('[OCRClientService] Python spawn notice:', err.message);
             this.spawnedProcess = null;
           });
@@ -152,11 +156,13 @@ class OCRClientService {
       const response = await fetch(`${this.baseUrl}/health`, {
         signal: AbortSignal.timeout(3000),
       });
-      if (response.ok) {
-        const data = await response.json();
-        this.isOnline = true;
-        return { online: true, ...data };
-      }
+      const data = await response.json();
+      const draining = data.status === 'draining';
+      this.isOnline = response.ok && data.ready === true && !draining;
+      return {
+        ...data, online: this.isOnline, draining,
+        error: this.isOnline ? undefined : draining ? 'OCR service draining' : 'OCR service not ready',
+      };
     } catch (e) {
       this.isOnline = false;
     }
@@ -182,6 +188,11 @@ class OCRClientService {
           lines: [],
           spoken_summary: '',
         };
+      }
+
+      if (response.status === 503) {
+        this.isOnline = false;
+        throw new Error('OCR service HTTP 503');
       }
 
       if (!response.ok) {
