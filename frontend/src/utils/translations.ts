@@ -61,9 +61,25 @@ export interface TranslationDictionary {
 const formatEnglishDistance = (meters: number) => meters < 1000
   ? `${Math.round(meters / 10) * 10} meters`
   : `${(meters / 1000).toFixed(1)} kilometers`;
-const formatHindiDistance = (meters: number) => meters < 1000
+const formatDevanagariDistance = (meters: number) => meters < 1000
   ? `${Math.round(meters / 10) * 10} मीटर`
   : `${(meters / 1000).toFixed(1)} किलोमीटर`;
+
+// Routing providers supply English maneuvers for Marathi. Preserve unknown text and street names.
+function marathiManeuver(instruction: string) {
+  const match = instruction.trim().match(/^(turn (?:slight |sharp )?(?:left|right)|keep (?:left|right)|make a u-turn|continue(?: straight)?|walk|arrive at your destination)(?: (?:onto|on) (.+?))?\.?$/i);
+  if (!match) return instruction;
+  const directions: Record<string, string> = {
+    'turn left': 'डावीकडे वळा', 'turn right': 'उजवीकडे वळा',
+    'turn sharp left': 'पूर्ण डावीकडे वळा', 'turn sharp right': 'पूर्ण उजवीकडे वळा',
+    'turn slight left': 'थोडे डावीकडे वळा', 'turn slight right': 'थोडे उजवीकडे वळा',
+    'keep left': 'डावीकडे रहा', 'keep right': 'उजवीकडे रहा',
+    'make a u-turn': 'यू-टर्न घ्या', 'continue straight': 'सरळ पुढे जा',
+    continue: 'पुढे जा', walk: 'चाला', 'arrive at your destination': 'तुम्ही गंतव्यस्थानी पोहोचलात',
+  };
+  const road = match[2] ? `${match[2]} वर ` : '';
+  return `${road}${directions[match[1].toLowerCase()]}.`;
+}
 
 export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> = {
   en: {
@@ -192,12 +208,12 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       confirmYesHint: 'चुने हुए स्थान के लिए रास्ता शुरू करता है।',
       confirmNoHint: 'स्थान चुनने के लिए वापस जाता है।',
       placeChoice: (number, name, area, distanceMeters) =>
-        `${number}. ${name}, ${area}, सीधी रेखा में लगभग ${formatHindiDistance(distanceMeters)} दूर`,
+        `${number}. ${name}, ${area}, सीधी रेखा में लगभग ${formatDevanagariDistance(distanceMeters)} दूर`,
       confirmDestination: (name, area, distanceMeters) =>
-        `${name}, ${area} मिला। सीधी रेखा में लगभग ${formatHindiDistance(distanceMeters)} दूर है। क्या आप इसी स्थान पर जाना चाहते हैं? हाँ या नहीं कहें।`,
+        `${name}, ${area} मिला। सीधी रेखा में लगभग ${formatDevanagariDistance(distanceMeters)} दूर है। क्या आप इसी स्थान पर जाना चाहते हैं? हाँ या नहीं कहें।`,
       chooseDestination: (choices) => `एक स्थान चुनें: ${choices}। एक, दो या तीन कहें।`,
       routeReady: (name, area, distanceMeters, durationSeconds) =>
-        `${name}, ${area} तक पैदल मार्ग तैयार है। दूरी लगभग ${formatHindiDistance(distanceMeters)} है और समय लगभग ${Math.max(1, Math.round(durationSeconds / 60))} मिनट है। बोले गए दिशा-निर्देशों का पालन करें।`,
+        `${name}, ${area} तक पैदल मार्ग तैयार है। दूरी लगभग ${formatDevanagariDistance(distanceMeters)} है और समय लगभग ${Math.max(1, Math.round(durationSeconds / 60))} मिनट है। बोले गए दिशा-निर्देशों का पालन करें।`,
       routeError: 'पैदल मार्ग नहीं मिल सका। कृपया फिर कोशिश करें।',
       routeNotFound: 'इस गंतव्य तक पैदल मार्ग नहीं मिला।',
       routeTooLong: 'यह पैदल मार्ग 10 किलोमीटर से अधिक है। कृपया पास का गंतव्य चुनें।',
@@ -207,12 +223,12 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       nearDestination: 'आप अपने गंतव्य से 15 मीटर के भीतर हैं।',
       repeatInstruction: (instruction) => `वर्तमान निर्देश: ${instruction}`,
       remainingRouteDistance: (distanceMeters) =>
-        `पैदल मार्ग में लगभग ${formatHindiDistance(distanceMeters)} बाकी है।`,
+        `पैदल मार्ग में लगभग ${formatDevanagariDistance(distanceMeters)} बाकी है।`,
       initialDirection: (direction) => `आपकी अभी की दिशा के मुकाबले मार्ग ${direction} से शुरू होता है।`,
       initialDirectionUnreliable: 'कम्पास की दिशा भरोसेमंद नहीं है। शुरुआत की सापेक्ष दिशा नहीं बता सकता।',
       distanceUnavailable: 'अभी कोई स्थान नहीं चुना गया है।',
       distanceToDestination: (name, distanceMeters) =>
-        `${name} सीधी रेखा में लगभग ${formatHindiDistance(distanceMeters)} दूर है।`,
+        `${name} सीधी रेखा में लगभग ${formatDevanagariDistance(distanceMeters)} दूर है।`,
       cancelled: 'गंतव्य चुनना रद्द किया गया।',
       rejected: 'ठीक है। कृपया कोई दूसरा गंतव्य बताएं।',
       selectPrompt: 'कृपया सूची में से कोई संख्या चुनें।',
@@ -224,7 +240,7 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
     modes: {
       home: { name: 'होम', description: 'नेव्हिडोअर मुख्य स्क्रीन तयार आहे.' },
       assist: { name: 'मदत', description: 'पुढील रस्ता मोकळा आहे.' },
-      navigate: { name: 'मार्गदर्शन', description: 'पायी चालण्याचे मार्गदर्शन अद्याप उपलब्ध नाही.' },
+      navigate: { name: 'मार्गदर्शन', description: 'पुणे किंवा पिंपरी-चिंचवडमधील गंतव्यस्थान सांगा.' },
       read: { name: 'वाचा', description: 'औषधाच्या चिठ्ठीचे लिखाण सापडले.' },
       medicine: { name: 'औषध', description: 'औषधाची बाटली स्कॅन झाली. १४ गोळ्या शिल्लक आहेत.' },
       transport: { name: 'वाहतूक', description: 'बस ४२ उत्तर दिशेने ३ मिनिटांत येत आहे.' },
@@ -241,7 +257,7 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       read: 'कागदपत्र वाचत आहे: लिसिनोप्रिल १० मिग्रॅ. जेवणानंतर रोज १ गोळी पाण्यासोबत घ्या.',
       medicine: 'गोळ्यांची बाटली स्कॅन केली: लिसिनोप्रिल १० मिग्रॅ. बाटलीत १४ गोळ्या उरल्या आहेत.',
       transport: '३ मीटरवर बस थांब्याचा फलक आहे. बस ४२ उत्तर दिशेने ३ मिनिटांत येत आहे.',
-      navigate: 'पायी चालण्याचे मार्गदर्शन अद्याप उपलब्ध नाही.'
+      navigate: 'पुणे किंवा पिंपरी-चिंचवडमधील गंतव्यस्थान सांगा.'
     },
     actions: {
       flashlightOn: 'टॉर्च चालू केला.',
@@ -252,6 +268,44 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       spatialAudioOff: 'स्थानिक ऑडिओ बंद केला.',
       visionActive: 'एआय व्हिजन चालू आहे.',
       visionPaused: 'एआय व्हिजन थांबवले आहे.'
+    },
+    navigation: {
+      noResults: 'जवळपास कोणतेही ठिकाण सापडले नाही.',
+      searchError: 'ठिकाण शोधता आले नाही. कनेक्शन तपासून पुन्हा प्रयत्न करा.',
+      locationPermissionDenied: 'ठिकाण शोधण्यासाठी लोकेशनची परवानगी द्या.',
+      locationServicesDisabled: 'लोकेशन सेवा सुरू करा.',
+      locationTimeout: 'लोकेशन मिळण्यास उशीर झाला. पुन्हा प्रयत्न करा.',
+      locationUnavailable: 'सध्याचे लोकेशन उपलब्ध नाही.',
+      outsideServiceArea: 'मार्गदर्शन फक्त पुणे आणि पिंपरी-चिंचवडमध्ये उपलब्ध आहे.',
+      nearbyUnavailable: 'जवळची ठिकाणे शोधता आली नाहीत. पुन्हा प्रयत्न करा.',
+      nearbyLocal: 'जतन केलेली ठिकाणे दाखवत आहे. माहिती जुनी असू शकते.',
+      confirmYes: 'हो, मार्गदर्शन सुरू करा',
+      confirmNo: 'नाही, दुसरे ठिकाण निवडा',
+      confirmYesHint: 'निवडलेल्या ठिकाणासाठी मार्ग शोधते.',
+      confirmNoHint: 'दुसरे ठिकाण निवडण्यासाठी मागे जाते.',
+      placeChoice: (number, name, area, distance) =>
+        `${number}. ${name}, ${area}, अंदाजे ${formatDevanagariDistance(distance)} दूर`,
+      confirmDestination: (name, area, distance) =>
+        `${name}, ${area}. सरळ रेषेत अंदाजे ${formatDevanagariDistance(distance)} दूर. तिथे जायचे आहे का? हो किंवा नाही सांगा.`,
+      chooseDestination: choices => `${choices}. एक, दोन किंवा तीन सांगा.`,
+      routeReady: (name, area, distance, seconds) =>
+        `${name}, ${area} साठी मार्ग तयार आहे. अंतर ${formatDevanagariDistance(distance)}. अंदाजे ${Math.max(1, Math.round(seconds / 60))} मिनिटे लागतील.`,
+      routeError: 'मार्ग शोधता आला नाही. पुन्हा प्रयत्न करा.',
+      routeNotFound: 'या ठिकाणासाठी मार्ग सापडला नाही.',
+      routeTooLong: 'हा मार्ग खूप लांब आहे. जवळचे ठिकाण निवडा.',
+      unsupportedLanguage: 'या भाषेत मार्गदर्शन उपलब्ध नाही.',
+      gpsWeak: 'जीपीएस सिग्नल कमकुवत आहे. वळणांच्या सूचना थांबवल्या आहेत.',
+      turnPrompt: (stage, instruction) => `${stage} मीटरनंतर ${marathiManeuver(instruction)}`,
+      nearDestination: 'तुम्ही गंतव्यस्थानापासून १५ मीटरच्या आत आहात.',
+      repeatInstruction: instruction => `सध्याची सूचना. ${marathiManeuver(instruction)}`,
+      remainingRouteDistance: distance => `अजून अंदाजे ${formatDevanagariDistance(distance)} बाकी आहे.`,
+      initialDirection: direction => `मार्ग तुमच्या ${direction} सुरू होतो.`,
+      initialDirectionUnreliable: 'कंपासची दिशा अचूक नाही. सुरुवातीची दिशा सांगता येत नाही.',
+      distanceUnavailable: 'अजून ठिकाण निवडलेले नाही.',
+      distanceToDestination: (name, distance) => `${name} अंदाजे ${formatDevanagariDistance(distance)} दूर आहे.`,
+      cancelled: 'ठिकाणाची निवड रद्द केली.',
+      rejected: 'ठीक आहे. दुसरे ठिकाण सांगा.',
+      selectPrompt: 'यादीतील क्रमांक सांगा.',
     }
   },
   gu: {
@@ -510,4 +564,48 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
 
 export function getTranslation(code: SupportedLanguageCode): TranslationDictionary {
   return TRANSLATIONS[code] || TRANSLATIONS.en;
+}
+
+const voiceFeedback = {
+  en: {
+    mic: 'Microphone unavailable. Check microphone permission.',
+    empty: 'I did not catch that. Please try again.',
+    disconnected: 'Cannot reach speech recognition. Check the connection or use the on-screen controls.',
+    unavailable: 'The speech recognition model or service is unavailable.',
+    failed: 'I could not process this recording. Please try again.',
+    chat: 'Cannot reach the assistant. Please check your connection.',
+    search: 'Say a medicine name to search your saved medicines.',
+    sos: 'Emergency alert activated. Delivery is not yet confirmed.',
+  },
+  hi: {
+    mic: 'माइक्रोफ़ोन उपलब्ध नहीं है। अनुमति जाँचें।',
+    empty: 'मुझे समझ नहीं आया। फिर से कहें।',
+    disconnected: 'आवाज़ पहचान सेवा से संपर्क नहीं हुआ। कनेक्शन जाँचें या स्क्रीन के बटन इस्तेमाल करें।',
+    unavailable: 'आवाज़ पहचानने का मॉडल या सेवा उपलब्ध नहीं है।',
+    failed: 'रिकॉर्डिंग समझ नहीं आई। फिर कोशिश करें।',
+    chat: 'सहायक से संपर्क नहीं हुआ। कनेक्शन जाँचें।',
+    search: 'सहेजी गई दवाओं में खोजने के लिए दवा का नाम कहें।',
+    sos: 'आपातकालीन चेतावनी सक्रिय है। संदेश पहुँचने की पुष्टि अभी बाकी है।',
+  },
+  mr: {
+    mic: 'मायक्रोफोन उपलब्ध नाही. परवानगी तपासा.',
+    empty: 'मला समजले नाही. कृपया पुन्हा सांगा.',
+    disconnected: 'आवाज ओळखणाऱ्या सेवेशी संपर्क झाला नाही. कनेक्शन तपासा किंवा स्क्रीनवरील बटणे वापरा.',
+    unavailable: 'आवाज ओळखणारे मॉडेल किंवा सेवा उपलब्ध नाही.',
+    failed: 'रेकॉर्डिंग समजले नाही. कृपया पुन्हा प्रयत्न करा.',
+    chat: 'सहाय्यकाशी संपर्क झाला नाही. कनेक्शन तपासा.',
+    search: 'जतन केलेल्या औषधांमध्ये शोधण्यासाठी औषधाचे नाव सांगा.',
+    sos: 'आपत्कालीन सूचना सक्रिय झाली आहे. संदेश पोहोचल्याची खात्री अजून झालेली नाही.',
+  },
+};
+
+export function voiceMessages(language: SupportedLanguageCode) {
+  return voiceFeedback[language === 'hi' || language === 'mr' ? language : 'en'];
+}
+
+export function recordingFailure(language: SupportedLanguageCode, error: unknown) {
+  const messages = voiceMessages(language);
+  if (error instanceof Error && error.message === 'STT_DISCONNECTED') return messages.disconnected;
+  if (error instanceof Error && error.message === 'STT_UNAVAILABLE') return messages.unavailable;
+  return messages.failed;
 }

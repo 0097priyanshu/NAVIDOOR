@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Modal, TextInput, Platform, ScrollView } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -6,7 +6,9 @@ import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { SUPPORTED_LANGUAGES_META } from '../../services/voiceAssistantBackend';
 import { Mic, User, Phone, ShieldAlert, Pill, Sparkles, ArrowRight, ArrowLeft, Check } from 'lucide-react-native';
 
-import { voiceRecordingService } from '../../services/voiceRecordingService';
+import { recordingFailure, voiceMessages } from '../../utils/translations';
+import { resolveRecordingTranscript } from '../../services/voiceTranscription';
+import { voiceRecordingService, type VoiceRecordingResult } from '../../services/voiceRecordingService';
 import { requestWhisperSTT } from '../../services/voiceAssistantBackend';
 import { stopSpeech } from '../../utils/speechUtils';
 import { UnifiedMicButton } from '../common/UnifiedMicButton';
@@ -33,13 +35,25 @@ export const VoiceOnboardingModal: React.FC = () => {
   const [inputName, setInputName] = useState(userName);
   const [inputPhone, setInputPhone] = useState(userPhone);
   const [isListening, setIsListening] = useState(false);
+  const recordingId = useRef(0);
+  const listening = useRef(false);
+
+  useEffect(() => {
+    setIsListening(false);
+    return () => {
+      recordingId.current++;
+      if (listening.current) void voiceRecordingService.stopRecording().catch(() => {});
+      listening.current = false;
+    };
+  }, [step, isFirstTimeUser, userRole]);
 
   useEffect(() => {
     if (isFirstTimeUser && userRole === 'navidoor_user') {
       setStep(1);
-      setTimeout(() => {
-        speakPromptForStep(1, userLanguage);
+      const timer = setTimeout(() => {
+        if (!listening.current) speakPromptForStep(1, userLanguage);
       }, 500);
+      return () => clearTimeout(timer);
     } else {
       setStep(1);
     }
@@ -78,18 +92,13 @@ export const VoiceOnboardingModal: React.FC = () => {
     }
   };
 
-  const handleVoiceSetupAnswer = async () => {
-    stopSpeech();
-
-    if (isListening) {
-      setIsListening(false);
-      const { blob, uri, liveTranscript } = await voiceRecordingService.stopRecording();
-      let answer = liveTranscript ? liveTranscript.trim().toLowerCase() : '';
-      if (!answer && (blob || uri)) {
-        const text = await requestWhisperSTT(blob, activeLanguageCode, uri || 'setup_mic');
-        if (text) answer = text.trim().toLowerCase();
-      }
-
+  const submitSetupAnswer = async (recording: VoiceRecordingResult, id: number) => {
+    if (id !== recordingId.current) return;
+    listening.current = false;
+    setIsListening(false);
+    try {
+      const answer = (await resolveRecordingTranscript(recording, activeLanguageCode, requestWhisperSTT)).toLowerCase();
+      if (id !== recordingId.current) return;
       if (answer) {
         // Voice Back / Previous Step Command
         if (answer.includes('back') || answer.includes('previous') || answer.includes('go back') || answer.includes('पीछे') || answer.includes('मागे')) {
@@ -133,58 +142,35 @@ export const VoiceOnboardingModal: React.FC = () => {
           speak('Starting live AI vision assist.');
         }
       } else {
-        speak('No speech detected. Please tap the microphone and speak your setup answer.');
+        speak(voiceMessages(activeLanguageCode).empty);
       }
-    } else {
-      setIsListening(true);
-      await voiceRecordingService.startRecording(activeLanguageCode, async ({ liveTranscript: autoText }) => {
-        if (autoText && autoText.trim()) {
-          setIsListening(false);
-          const answer = autoText.trim().toLowerCase();
+    } catch (error) {
+      if (id === recordingId.current) speak(recordingFailure(activeLanguageCode, error));
+    }
+  };
 
-          // Voice Back / Previous Step Command
-          if (answer.includes('back') || answer.includes('previous') || answer.includes('go back') || answer.includes('पीछे') || answer.includes('मागे')) {
-            handlePrevStep();
-            return;
-          }
-
-          if (step === 1) {
-            const matchedLang = SUPPORTED_LANGUAGES_META.find(
-              l => answer.includes(l.name.toLowerCase()) || answer.includes(l.nativeName.toLowerCase())
-            );
-            if (matchedLang) {
-              setActiveLanguageCode(matchedLang.code);
-              setUserLanguage(matchedLang.name);
-              speak(`Language selected: ${matchedLang.name}. Moving to Step 2.`);
-            } else {
-              speak(`Language set to English. Moving to Step 2.`);
-            }
-            setStep(2);
-          } else if (step === 2) {
-            const cleanName = answer.replace(/my name is|i am|name is/gi, '').trim();
-            const finalName = cleanName ? cleanName.charAt(0).toUpperCase() + cleanName.slice(1) : inputName;
-            setInputName(finalName);
-            setUserName(finalName);
-            speak(`Name set to ${finalName}. Moving to Step 3.`);
-            setStep(3);
-          } else if (step === 3) {
-            setInputPhone(answer);
-            setUserPhone(answer);
-            speak(`Phone number saved. Moving to Step 4.`);
-            setStep(4);
-          } else if (step === 4) {
-            speak(`Emergency contact confirmed. Moving to Step 5.`);
-            setStep(5);
-          } else if (step === 5) {
-            speak(`Medicine schedule confirmed. Setup complete.`);
-            setStep(6);
-          } else {
-            setStep(1);
-            setIsFirstTimeUser(false);
-            speak('Starting live AI vision assist.');
-          }
-        }
-      });
+  const handleVoiceSetupAnswer = async () => {
+    const id = ++recordingId.current;
+    stopSpeech();
+    if (listening.current) {
+      listening.current = false;
+      setIsListening(false);
+      try {
+        await submitSetupAnswer(await voiceRecordingService.stopRecording(), id);
+      } catch (error) {
+        if (id === recordingId.current) speak(recordingFailure(activeLanguageCode, error));
+      }
+      return;
+    }
+    listening.current = true;
+    setIsListening(true);
+    const started = await voiceRecordingService.startRecording(
+      activeLanguageCode, result => void submitSetupAnswer(result, id),
+    ).catch(() => false);
+    if (!started && id === recordingId.current) {
+      listening.current = false;
+      setIsListening(false);
+      speak(voiceMessages(activeLanguageCode).mic);
     }
   };
 

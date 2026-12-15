@@ -225,10 +225,21 @@ export class VoiceCommandProcessor {
       };
     }
 
+    // Explicit search phrases take precedence over the medicine mode shortcut.
+    const search = raw.replace(/[.!?।]+$/u, '').trim().match(
+      /^(?:(?:search(?: for)?|find|खोजो|खोजें|ढूंढो|शोधा|शोध)(?:\s+(.+))?|(.+?)\s+(?:खोजो|खोजें|ढूंढो|शोधा|शोध))$/iu,
+    );
+    if (search) {
+      const queryText = (search[1] || search[2] || '').trim()
+        .replace(/^(?:my |मेरी |माझे |माझी )?(?:medicines?|medications?|दवा|दवाई|औषध|औषधे)(?:\s+|$)/iu, '')
+        .replace(/\s+(?:medicine|दवा|दवाई|औषध)$/iu, '');
+      return { isCommand: true, action: 'voiceSearch', searchQuery: queryText };
+    }
+
     // 1. CLOSE MODAL / GO BACK / DISMISS
     if (
       q.startsWith('close') || q === 'back' || q.includes('go back') || q.includes('dismiss') ||
-      q.includes('बंद') || q.includes('मागे') || q.includes('पाछा') || q.includes('बाहर') ||
+      (q.includes('बंद') && !/(टॉर्च|लाइट|फ्लैशलाइट|दिवा|बत्ती)/u.test(q)) || q.includes('मागे') || q.includes('पाछा') || q.includes('बाहर') ||
       q.includes('બંધ') || q.includes('மூடு') || q.includes('మూసివేయి') || q.includes('ಮುಚ್ಚಿ')
     ) {
       return {
@@ -371,10 +382,10 @@ export class VoiceCommandProcessor {
     if (q.includes('high contrast') || q.includes('contrast mode')) {
       return { isCommand: true, action: 'updateTheme', targetTheme: 'highContrastAmber' };
     }
-    if (q.includes('speak faster') || q.includes('faster voice') || q.includes('increase speed')) {
+    if (/तेज़ बोलो|तेज बोलो|लवकर बोला|वेगाने बोला/u.test(q) || q.includes('speak faster') || q.includes('faster voice') || q.includes('increase speed')) {
       return { isCommand: true, action: 'updateSpeechRate', rateValue: 1.35 };
     }
-    if (q.includes('speak slower') || q.includes('slower voice') || q.includes('decrease speed')) {
+    if (/धीरे बोलो|धीरे बोलें|हळू बोला/u.test(q) || q.includes('speak slower') || q.includes('slower voice') || q.includes('decrease speed')) {
       return { isCommand: true, action: 'updateSpeechRate', rateValue: 0.85 };
     }
     if (q.includes('large font') || q.includes('bigger text') || q.includes('large text')) {
@@ -461,7 +472,7 @@ export class VoiceCommandProcessor {
     }
 
     if (
-      isNavigationModeCommand(q) || q.includes('नेव्हिगेशन') || q.includes('नेव्हिगेट') || q.includes('मार्ग') || q.includes('रस्ता') ||
+      isNavigationModeCommand(q) ||
       q.includes('નેવિગેશન') || q.includes('નેવિગેટ') || q.includes('રસ્તો') || q.includes('માર્ગ') || q.includes('வழி') || q.includes('பாதை') ||
       q.includes('నేవిగేషన్') || q.includes('మార్గం') || q.includes('దారి') || q.includes('ನೇವಿಗೇಷನ್') || q.includes('ದಾರಿ') || q.includes('നാവിഗേഷൻ') || q.includes('വഴി') || q.includes('নেভিগেশন')
     ) {
@@ -644,15 +655,9 @@ export class VoiceCommandProcessor {
 
     // 19. SPATIAL AUDIO COMMANDS
     if (
-      q.includes('spatial audio') || q.includes('3d audio') || q.includes('toggle audio')
+      q.includes('स्पेशल ऑडियो') || q.includes('स्थानिक ऑडिओ') || q.includes('spatial audio') || q.includes('3d audio') || q.includes('toggle audio')
     ) {
       return { isCommand: true, action: 'toggleSpatialAudio' };
-    }
-
-    // 20. VOICE SEARCH QUERY
-    if (q.startsWith('search') || q.startsWith('find') || q.includes('खोजो') || q.includes('शोधा')) {
-      const cleanSearch = raw.replace(/^search for |^find |^खोजो |^शोधा /gi, '').trim();
-      return { isCommand: true, action: 'voiceSearch', searchQuery: cleanSearch || 'pharmacy' };
     }
 
     return { isCommand: false };

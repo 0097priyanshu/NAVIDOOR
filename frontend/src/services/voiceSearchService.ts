@@ -8,12 +8,13 @@ export interface SearchResultItem {
 
 export class VoiceSearchService {
   search(query: string, medicines: MedicineInfo[]): SearchResultItem[] {
-    const q = query.toLowerCase();
+    const q = query.normalize('NFC').trim().toLowerCase();
+    if (!q) return [];
     const results: SearchResultItem[] = [];
 
     // 1. Search Medicines
     medicines.forEach((m) => {
-      if (m.name.toLowerCase().includes(q) || m.prescribedFor.toLowerCase().includes(q)) {
+      if ([m.name, m.prescribedFor].some(value => value?.normalize('NFC').toLowerCase().includes(q))) {
         results.push({
           type: 'medicine',
           title: m.name,
@@ -22,7 +23,7 @@ export class VoiceSearchService {
       }
     });
 
-    return results;
+    return results.sort((a, b) => Number(b.title.toLowerCase() === q) - Number(a.title.toLowerCase() === q));
   }
 }
 

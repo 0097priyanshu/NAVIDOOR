@@ -49,6 +49,8 @@ const getDynamicHost = (): string | null => {
 };
 
 const getCandidateBackendUrls = (): string[] => {
+  const configured = process.env.EXPO_PUBLIC_BACKEND_URL?.trim().replace(/\/+$/, '');
+  if (configured) return [configured];
   const list: string[] = [];
   const dynamicHost = getDynamicHost();
 
@@ -105,8 +107,6 @@ export async function discoverBackendUrl(forceRefresh = false): Promise<string> 
   return activeBackendUrl;
 }
 
-discoverBackendUrl();
-
 export const BACKEND_URL = activeBackendUrl;
 export const getBackendUrl = () => activeBackendUrl;
 
@@ -123,6 +123,8 @@ const fetchWithTimeout = async (url: string, options: any = {}, timeoutMs = 6000
     throw err;
   }
 };
+
+void discoverBackendUrl();
 
 export const SUPPORTED_LANGUAGES_META: LanguageMeta[] = [
   { code: 'en', name: 'English', nativeName: 'English (US)', flag: '🇬🇧', whisperLang: 'en' },
@@ -145,14 +147,14 @@ export async function checkVoiceBackendStatus(): Promise<VoiceBackendStatus> {
     const data = await res.json();
     return {
       online: true,
-      whisperEngine: data.whisperEngine && data.whisperEngine.includes('native') ? 'whisper.cpp' : 'simulated',
+      whisperEngine: data.whisper?.ready === true ? 'whisper.cpp' : 'unavailable',
       activeLanguage: 'en',
       supportedLanguages: SUPPORTED_LANGUAGES_META.map((l) => l.code)
     };
   } catch (err) {
     return {
       online: false,
-      whisperEngine: 'simulated',
+      whisperEngine: 'unavailable',
       activeLanguage: 'en',
       supportedLanguages: SUPPORTED_LANGUAGES_META.map((l) => l.code)
     };
@@ -176,36 +178,27 @@ export async function requestTranslation(text: string, targetLanguage: Supported
 }
 
 export async function queryAIAssistant(query: string, language: SupportedLanguageCode = 'en', context = {}): Promise<{ answer: string; intent?: any }> {
-  try {
-    const baseUrl = await discoverBackendUrl();
-    console.log(`[AI] Sending query to ${baseUrl}/api/chat: "${query}"`);
-    
-    const res = await fetchWithTimeout(`${baseUrl}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, language, context, sessionId: VOICE_SESSION_ID })
-    }, 60000);
-    
-    if (!res.ok) {
-      const errorText = await res.text();
-      console.error('[AI] /api/chat failed:', res.status, errorText);
-      throw new Error(`AI backend returned HTTP ${res.status}: ${errorText}`);
-    }
+  const baseUrl = await discoverBackendUrl();
 
-    const data = await res.json();
-    if (!data.answer || !data.answer.trim()) {
-      throw new Error('AI backend returned an empty answer');
-    }
+  const res = await fetchWithTimeout(`${baseUrl}/api/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, language, context, sessionId: VOICE_SESSION_ID })
+  }, 13000);
 
-    console.log('[AI] Received real LLM answer:', data.answer);
-    return {
-      answer: data.answer.trim(),
-      intent: data.intent || null
-    };
-  } catch (err: any) {
-    console.error('[AI Assistant Query Error]:', err.message || err);
-    throw err;
+  if (!res.ok) {
+    throw new Error('Assistant unavailable');
   }
+
+  const data = await res.json();
+  if (!data.answer || !data.answer.trim()) {
+    throw new Error('AI backend returned an empty answer');
+  }
+
+  return {
+    answer: data.answer.trim(),
+    intent: data.intent || null
+  };
 }
 
 export const requestAIChat = queryAIAssistant;
@@ -220,12 +213,11 @@ const uploadFormDataXHR = (url: string, formData: FormData, timeoutMs = 20000): 
         try {
           resolve(JSON.parse(xhr.responseText));
         } catch (e) {
-          resolve({ transcription: xhr.responseText });
+          reject(new Error('Invalid transcription response'));
         }
       } else {
-        const error: any = new Error(`Server returned HTTP ${xhr.status}: ${xhr.responseText}`);
+        const error: any = new Error('Transcription failed');
         error.status = xhr.status;
-        error.responseBody = xhr.responseText;
         reject(error);
       }
     };
@@ -240,14 +232,12 @@ export async function requestWhisperSTT(audioBlob: Blob | null, languageCode: Su
     const baseUrl = await discoverBackendUrl();
     const formData = new FormData();
     formData.append('language', languageCode);
-    formData.append('sourceUri', sourceUri);
 
     if (Platform.OS !== 'web' && sourceUri && sourceUri !== 'device_mic' && sourceUri !== 'mic_recording') {
       const filename = sourceUri.split('/').pop() || 'real_microphone_recording.m4a';
       const ext = filename.includes('.') ? filename.split('.').pop() : 'm4a';
       const mimeType = ext === 'wav' ? 'audio/wav' : (ext === 'mp4' || ext === 'm4a') ? 'audio/m4a' : 'audio/3gpp';
 
-      console.log(`[VoiceAssistantBackend] Native Mobile Upload (${ext}): ${sourceUri}`);
       formData.append('audio', {
         uri: sourceUri,
         name: `real_microphone_recording.${ext}`,
@@ -261,19 +251,14 @@ export async function requestWhisperSTT(audioBlob: Blob | null, languageCode: Su
       return null;
     }
 
-    console.log(`[VOICE][STT] Request: POST ${baseUrl}/api/stt language=${languageCode} source=${sourceUri} bytes=${audioBlob?.size || 'native-uri'}`);
-
-    // Whisper may take longer than 20s on a CPU, especially on its first run.
-    const data = await uploadFormDataXHR(`${baseUrl}/api/stt`, formData, 90000);
-    console.log(`[VOICE][STT] Response: success=${Boolean(data.success)} transcript="${data.transcription || ''}"`);
-    return data.transcription || null;
-  } catch (err) {
-    if ((err as any)?.status === 422) {
-      console.warn(`[VOICE][STT] HTTP 422 response body: ${(err as any).responseBody}`);
-    } else {
-      console.error('[VOICE][STT] Request failed:', err, (err as any)?.responseBody || '');
-    }
-    return null;
+    const data = await uploadFormDataXHR(`${baseUrl}/api/stt`, formData, 75000);
+    if (typeof data?.transcription !== 'string') throw new Error('Invalid transcription response');
+    return data.transcription.trim() || null;
+  } catch (error: any) {
+    if (error?.status === 422) return null;
+    if (error?.status === 503) throw new Error('STT_UNAVAILABLE');
+    if (error?.status || error?.message === 'Invalid transcription response') throw new Error('STT_FAILED');
+    throw new Error('STT_DISCONNECTED');
   }
 }
 

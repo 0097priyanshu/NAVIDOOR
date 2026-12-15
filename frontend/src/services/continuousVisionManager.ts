@@ -26,7 +26,7 @@ import {
   isFrameSignificantlyDifferent,
 } from './ocrDeduplication';
 import { useNavidoorStore } from '../store/useNavidoorStore';
-import { addSpeechCompletionListener, getActiveSpeechId, playObstacleBeep, speakAnnouncement, stopSpeech } from '../utils/speechUtils';
+import { addSpeechCompletionListener, getActiveSpeechId, isCriticalSpeechActive, playObstacleBeep, speakAnnouncement, stopSpeech } from '../utils/speechUtils';
 
 export type SpatialZone = 'LEFT' | 'CENTER' | 'RIGHT';
 export type RiskLevel = 'CRITICAL' | 'WARNING' | 'INFO' | 'FAR';
@@ -666,7 +666,7 @@ class AnnouncementManager {
  */
 class SpeechQueueManager {
   private activeItem: QueuedSpeechItem | null = null;
-  private pendingQueue: Map<HazardPriority, QueuedSpeechItem> = new Map();
+  private pendingQueue: Map<HazardPriority | 'SOS', QueuedSpeechItem> = new Map();
   private isProcessing: boolean = false;
   private safetyTimer: any = null;
   private nextItemId: number = 1;
@@ -697,14 +697,14 @@ class SpeechQueueManager {
     });
   }
 
-  enqueue(text: string, priority: HazardPriority, options: { trackId?: string; interrupt?: boolean; listenOnceAfterSpeech?: boolean } = {}) {
+  enqueue(text: string, priority: HazardPriority, options: { trackId?: string; interrupt?: boolean; listenOnceAfterSpeech?: boolean; emergency?: boolean } = {}) {
     const clean = (text || '').trim();
     if (!clean) return;
 
     const store = useNavidoorStore.getState();
 
     // Recover if voiceState was externally reset to idle (e.g. voice assistant stopVoice())
-    if (this.activeItem && store.voiceState === 'idle') {
+    if (this.activeItem && store.voiceState === 'idle' && !isCriticalSpeechActive()) {
       if (this.safetyTimer) {
         clearTimeout(this.safetyTimer);
         this.safetyTimer = null;
@@ -714,7 +714,9 @@ class SpeechQueueManager {
     }
 
     if (this.activeItem && this.activeItem.text === clean) return;
-    const existing = this.pendingQueue.get(priority);
+    // A later camera frame must never replace a waiting SOS announcement.
+    const slot = options.emergency ? 'SOS' : priority;
+    const existing = this.pendingQueue.get(slot);
     if (existing && existing.text === clean) return;
 
     const item: QueuedSpeechItem = {
@@ -726,15 +728,15 @@ class SpeechQueueManager {
       interrupt: false,
       listenOnceAfterSpeech: options.listenOnceAfterSpeech,
     };
-    if (priority === 'CRITICAL' && this.activeItem?.priority === 'TURN') {
+    if (priority === 'CRITICAL' && !isCriticalSpeechActive()) {
       // Resume an unanswered question after the hazard, never an obsolete turn.
-      if (this.activeItem.listenOnceAfterSpeech && !this.pendingQueue.has('TURN')) {
+      if (this.activeItem?.listenOnceAfterSpeech && !this.pendingQueue.has('TURN')) {
         this.pendingQueue.set('TURN', this.activeItem);
       }
       this.interruptAndPlay(item);
       return;
     }
-    this.pendingQueue.set(priority, item);
+    this.pendingQueue.set(slot, item);
     this.processNext();
   }
 
@@ -744,18 +746,21 @@ class SpeechQueueManager {
       this.safetyTimer = null;
     }
     this.activeItem = null;
-    this.isProcessing = false;
+    this.isProcessing = true;
+    // Discard microphone input before playing the alert to avoid recording our own voice.
+    const store = useNavidoorStore.getState();
+    if (store.voiceState === 'listening') store.cancelVoiceInput();
     useNavidoorStore.setState({ voiceState: 'thinking' });
     stopSpeech();
     this.executeSpeech(item);
   }
 
   private processNext() {
-    if (this.activeItem || this.isProcessing) return;
+    if (this.activeItem || this.isProcessing || isCriticalSpeechActive()) return;
     const voiceState = useNavidoorStore.getState().voiceState;
     if (voiceState === 'listening' || voiceState === 'thinking' || voiceState === 'speaking') return;
     let next: QueuedSpeechItem | null = null;
-    for (const p of ['CRITICAL', 'WARNING', 'INFO', 'TURN'] as HazardPriority[]) {
+    for (const p of ['SOS', 'CRITICAL', 'WARNING', 'INFO', 'TURN'] as const) {
       if (this.pendingQueue.has(p)) {
         next = this.pendingQueue.get(p)!;
         this.pendingQueue.delete(p);
@@ -802,6 +807,7 @@ class SpeechQueueManager {
       rate: store.speechRate || 1.0,
       pitch: 1.0,
       interrupt: item.interrupt,
+      critical: item.priority === 'CRITICAL',
       languageCode: activeLang as any,
     });
     item.speechId = getActiveSpeechId();
@@ -816,6 +822,7 @@ class SpeechQueueManager {
     this.safetyTimer = setTimeout(() => {
       this.safetyTimer = null;
       if (this.activeItem === item) {
+        if (item.speechId === getActiveSpeechId()) stopSpeech(true);
         this.activeItem = null;
         this.isProcessing = false;
         if (useNavidoorStore.getState().voiceState === 'speaking') {
@@ -826,17 +833,11 @@ class SpeechQueueManager {
     }, maxWaitMs);
   }
 
-  reset(stopActiveAudio: boolean = false) {
-    if (this.safetyTimer) {
-      clearTimeout(this.safetyTimer);
-      this.safetyTimer = null;
-    }
-    if (stopActiveAudio) {
-      stopSpeech();
-    }
-    this.pendingQueue.clear();
-    this.activeItem = null;
-    this.isProcessing = false;
+  clearPendingVision() {
+    // Camera shutdown does not own the current playback, its watchdog, or the nav question.
+    this.pendingQueue.delete('CRITICAL');
+    this.pendingQueue.delete('WARNING');
+    this.pendingQueue.delete('INFO');
   }
 }
 
@@ -892,6 +893,10 @@ class ContinuousVisionManager {
     if (Platform.OS !== 'web') {
       this.appStateSubscription = AppState.addEventListener('change', this.handleAppStateChange);
     }
+  }
+
+  enqueueEmergencyPrompt(text: string) {
+    this.speechQueue.enqueue(text, 'CRITICAL', { emergency: true });
   }
 
   enqueueNavigationPrompt(text: string, listenOnceAfterSpeech = false) {
@@ -1045,7 +1050,7 @@ class ContinuousVisionManager {
     // Reset vision tracking, announcements, and speech queues
     this.tracker.reset();
     this.announcementManager.reset();
-    this.speechQueue.reset(false);
+    this.speechQueue.clearPendingVision();
     this.ocrDedup.reset();
     this.lastOcrSignature = null;
     this.lastOcrSkippedAt = 0;
