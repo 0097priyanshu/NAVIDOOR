@@ -18,7 +18,7 @@
     "web": "npm --prefix frontend run web",
     "build:web": "npm --prefix frontend run build:web",
     "lint": "npm --prefix frontend run lint",
-    "test": "node --import tsx --test frontend/src/services/navigation/navigation.test.ts frontend/src/services/navigation/navigationVoice.test.js frontend/src/services/navigation/routeTracker.test.ts frontend/src/services/navigation/navigationMap.test.ts frontend/src/services/voiceTranscription.test.ts frontend/src/services/medicine/medicineSchedule.test.ts backend/services/aiAssistantService.test.js backend/services/placeSearchService.test.js backend/services/puneServiceArea.test.js backend/services/routeService.test.js backend/services/landmarkService.test.js backend/services/nearbyFacilitiesService.test.js backend/services/medicationScheduleService.test.js",
+    "test": "node --import tsx --test frontend/src/services/navigation/navigation.test.ts frontend/src/services/navigation/navigationVoice.test.js frontend/src/services/navigation/routeTracker.test.ts frontend/src/services/navigation/navigationMap.test.ts frontend/src/services/voiceTranscription.test.ts frontend/src/services/medicine/medicineSchedule.test.ts backend/services/aiAssistantService.test.js backend/services/voiceHandlers.test.js backend/services/placeSearchService.test.js backend/services/puneServiceArea.test.js backend/services/routeService.test.js backend/services/landmarkService.test.js backend/services/nearbyFacilitiesService.test.js backend/services/medicationScheduleService.test.js",
     "ocr": "python ocr/ocr_server.py",
     "test:ocr": "python ocr/tests/test_ocr.py",
     "benchmark:ocr": "python ocr/tests/benchmark_ocr.py",

@@ -9,6 +9,8 @@ type SpeechCompletionHandler = (event: SpeechCompletionEvent, speechId: number) 
 const speechCompletionHandlers = new Set<SpeechCompletionHandler>();
 let nextSpeechId = 0;
 let activeSpeechId = 0;
+let criticalSpeechId = 0;
+export const isCriticalSpeechActive = () => activeSpeechId !== 0 && activeSpeechId === criticalSpeechId;
 export const getActiveSpeechId = () => activeSpeechId;
 
 export const setSpeechCompletionHandler = (handler: SpeechCompletionHandler | null) => {
@@ -61,11 +63,13 @@ export function normalizeSpeechText(text: string): string {
 
 export const speakAnnouncement = async (
   text: string, 
-  options: { rate?: number; pitch?: number; interrupt?: boolean; languageCode?: SupportedLanguageCode } = {}
+  options: { rate?: number; pitch?: number; interrupt?: boolean; critical?: boolean; languageCode?: SupportedLanguageCode } = {}
 ) => {
+  if (isCriticalSpeechActive() && !options.critical) return;
   const spokenText = normalizeSpeechText(text);
   const speechId = ++nextSpeechId;
   activeSpeechId = speechId;
+  if (options.critical) criticalSpeechId = speechId;
   const { rate = 1.0, pitch = 1.0, interrupt = true, languageCode = 'en' } = options;
   const targetLang = LANG_CODE_MAP[languageCode] || 'en-US';
 
@@ -159,8 +163,9 @@ export const speakAnnouncement = async (
   }
 };
 
-export const stopSpeech = () => {
-	activeSpeechId = 0;
+export const stopSpeech = (force = false) => {
+  if (!force && isCriticalSpeechActive()) return;
+  activeSpeechId = 0;
   if (currentAudioElement) {
     try {
       currentAudioElement.pause();
@@ -186,6 +191,7 @@ export const playBase64Audio = async (
   fallbackText?: string,
   options: { rate?: number; interrupt?: boolean; languageCode?: SupportedLanguageCode } = {}
 ): Promise<boolean> => {
+  if (isCriticalSpeechActive()) return false;
   if (!audioBase64) {
     if (fallbackText) {
       await speakAnnouncement(fallbackText, options);

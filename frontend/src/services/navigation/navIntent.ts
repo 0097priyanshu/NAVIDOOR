@@ -37,6 +37,11 @@ function destinationQuery(text: string): string | null {
     /^(?:मुझे )?(.+?)\s+(?:तक\s+)?(?:ले चलो|ले चलिए|ले जाओ|पहुँचा दो|पहुंचा दो)$/u,
     /^(?:मुझे )?(.+?)\s+(?:का रास्ता|जाने का रास्ता|के लिए दिशा-निर्देश)(?:\s+(?:बताओ|बताएं|दिखाओ|दिखाएं))?$/u,
     /^(?:मुझे )?(.+?)\s+जाना है$/u,
+    /^(?:मला )?(.+?)(?:\s*(?:ला|कडे|पर्यंत|वर))?\s+(?:घेऊन जा|घेऊन चला|न्या|जायचे आहे|जायचं आहे)$/u,
+    /^(?:मला )?(.+?)\s+(?:चा|पर्यंतचा|कडे जाण्याचा)\s+(?:मार्ग|रस्ता)\s+(?:दाखवा|सांगा)$/u,
+    /^(?:नेव्हिगेट करा|नेव्हिगेशन सुरू करा)\s+(.+)$/u,
+    /^(?:find|search for) (?:the )?(?:place|destination) (.+)$/i,
+    /^(?:जगह खोजो|ठिकाण शोधा)\s+(.+)$/u,
     /^नेविगेट करो\s+(.+)$/u,
   ];
   for (const pattern of patterns) {
@@ -52,7 +57,9 @@ function destinationQuery(text: string): string | null {
 /** Match mode commands locally, after destination and cancellation intents. */
 export function isNavigationModeCommand(input: string): boolean {
   const text = normalize(input);
+  if (/\b(?:path clear|clear path)\b|रास्ता साफ|रस्ता (?:मोकळा|साफ)/u.test(text)) return false;
   return /\b(?:navigate|navigation|guide|path|walk|route)\b/u.test(text) ||
+    /(?:^|\s)(?:नेव्हिगेशन|नेव्हिगेट|मार्ग|मार्गदर्शन|रस्ता)(?:\s|$)/u.test(text) ||
     /(?:^|\s)(?:नेविगेट|नेविगेशन|रास्ता|दिशा)(?:\s|$)/u.test(text);
 }
 
@@ -63,9 +70,12 @@ export function extractDestinationQuery(rawInput: string): string {
   return destinationQuery(normalized) || rawInput.trim();
 }
 
-const affirmative = new Set(['yes', 'yeah', 'yep', 'yup', 'correct', 'हाँ', 'हां', 'जी हाँ', 'जी हां', 'सही', 'ठीक है']);
-const negative = new Set(['no', 'nope', 'nah', 'नहीं', 'नही', 'ना', 'जी नहीं', 'जी नही']);
+const affirmative = new Set(['yes', 'yeah', 'yep', 'yup', 'correct', 'हाँ', 'हां', 'जी हाँ', 'जी हां', 'सही', 'ठीक है', 'हो', 'होय', 'हो चालेल', 'बरोबर']);
+const negative = new Set(['no', 'nope', 'nah', 'नहीं', 'नही', 'ना', 'जी नहीं', 'जी नही', 'नाही', 'नको']);
 const choiceWords = new Map<string, number>([
+  ['१', 1], ['एक नंबर', 1], ['पहिला', 1], ['पहिले', 1],
+  ['२', 2], ['दुसरा', 2], ['दुसरी', 2], ['दुसरे', 2], ['दोन', 2],
+  ['३', 3], ['तिसरा', 3], ['तिसरी', 3], ['तिसरे', 3],
   ['one', 1], ['1', 1], ['first', 1], ['first one', 1], ['the first one', 1],
   ['number one', 1], ['option one', 1], ['पहला', 1], ['पहली', 1], ['पहला वाला', 1],
   ['पहली वाली', 1], ['पहले वाला', 1], ['एक', 1], ['पहला नंबर', 1], ['पहला विकल्प', 1],
@@ -87,10 +97,11 @@ export function parseNavIntent(transcript: string, navState: Pick<NavigationStat
   if (query) return { type: 'SET_DESTINATION', query };
 
   if (/^(?:cancel|stop navigation|stop the navigation|cancel navigation|cancel the navigation|navigation cancel|navigation stop)$/i.test(text) ||
+      /^(?:नेव्हिगेशन|मार्गदर्शन|प्रवास)\s+(?:बंद करा|थांबवा|रद्द करा)$/u.test(text) ||
       /^(?:नेविगेशन|नेविगेशन को|नेविगेट करना)\s+(?:बंद करो|बंद करें|रद्द करो|रद्द करें|रोको|रोकें)$/u.test(text)) {
     return { type: 'CANCEL' };
   }
-  if (navState.status !== 'IDLE' && /^(?:close|back|go back|cancel)$/i.test(text)) {
+  if (navState.status !== 'IDLE' && /^(?:close|back|go back|cancel|रद्द करा|रद्द करें|मागे जा)$/i.test(text)) {
     return { type: 'CANCEL' };
   }
 
@@ -103,7 +114,7 @@ export function parseNavIntent(transcript: string, navState: Pick<NavigationStat
     if (/^(?:repeat|again|say again|पुन्हा सांगा|फिर से बोलो|फिर से कहो|दोहराएं|दोहराओ)$/u.test(text)) {
       return { type: 'REPEAT' };
     }
-    if (/^(?:how far|how far is it|what is the distance|दूरी कितनी है|कितनी दूर है|कितना दूर है)$/u.test(text)) {
+    if (/^(?:how far|how far is it|what is the distance|किती अंतर बाकी आहे|किती दूर आहे|किती अंतर आहे|दूरी कितनी है|कितनी दूर है|कितना दूर है)$/u.test(text)) {
       return { type: 'STATUS' };
     }
   }

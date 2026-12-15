@@ -41,7 +41,7 @@ export function useContinuousVoiceLoop(enabled: boolean): ContinuousVoiceState {
         useNavidoorStore.setState({ voiceState: 'idle' });
       } finally {
         startInFlightRef.current = false;
-        if (enabledRef.current && useNavidoorStore.getState().voiceState === 'idle') {
+        if (!disposed && enabledRef.current && useNavidoorStore.getState().voiceState === 'idle') {
           scheduleListening(1500);
         }
       }
@@ -90,10 +90,9 @@ export function useContinuousVoiceLoop(enabled: boolean): ContinuousVoiceState {
     });
 
     const unsubscribe = useNavidoorStore.subscribe((store) => {
-      if (store.voiceState !== previousVoiceState) {
-        console.log(`[VOICE LOOP] ${previousVoiceState} -> ${store.voiceState}`);
-        previousVoiceState = store.voiceState;
-      }
+      // GPS and camera updates must not continually postpone the idle restart.
+      if (store.voiceState === previousVoiceState) return;
+      previousVoiceState = store.voiceState;
       if (store.voiceState === 'listening') stateRef.current = 'LISTENING';
       else if (store.voiceState === 'thinking') stateRef.current = 'PROCESSING';
       else if (store.voiceState === 'speaking') stateRef.current = 'SPEAKING';
@@ -116,25 +115,16 @@ export function useContinuousVoiceLoop(enabled: boolean): ContinuousVoiceState {
       restartTimer = null;
       stateRef.current = 'IDLE';
     };
-  }, []);
+  }, [enabled]);
 
   useEffect(() => {
-    if (enabled) {
-      if (useNavidoorStore.getState().voiceState === 'idle') {
-        // The state subscription above restarts after this change.
-        useNavidoorStore.setState({ voiceState: 'idle' });
-      }
-      return;
-    }
-
+    if (enabled) return;
     stateRef.current = 'IDLE';
+    // Disabling hands-free mode discards audio, including a pending transcription.
     const store = useNavidoorStore.getState();
-    continuousVisionManager.clearNavigationPrompts();
-    const cleanup = store.voiceState === 'listening'
-      ? store.stopVoiceListening()
-      : Promise.resolve();
-    store.stopVoice();
-    void cleanup;
+    if (store.isVoiceLoopActive || store.voiceState === 'listening' || store.voiceState === 'thinking') {
+      store.stopVoice();
+    }
   }, [enabled]);
 
   return stateRef.current;

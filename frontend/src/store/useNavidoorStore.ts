@@ -21,14 +21,15 @@ import {
 import { ocrVisionService } from '../services/ocrVisionService';
 import { splitIntoReadableChunks } from '../services/ocrReaderHelper';
 import { offlineSyncService } from '../services/offlineSyncService';
-import { speakAnnouncement, stopSpeech, playObstacleBeep, unlockWebSpeech, playBase64Audio } from '../utils/speechUtils';
-import { getTranslation } from '../utils/translations';
+import { speakAnnouncement, isCriticalSpeechActive, stopSpeech, playObstacleBeep, unlockWebSpeech, playBase64Audio } from '../utils/speechUtils';
+import { getTranslation, recordingFailure, voiceMessages } from '../utils/translations';
 import { parseEmergencyCommand, voiceCommandProcessor } from '../services/voiceCommandProcessor';
 import { voiceSearchService } from '../services/voiceSearchService';
 import { voiceConversationService } from '../services/voiceConversationService';
 import * as Haptics from 'expo-haptics';
 import { requestTranslation, requestWhisperSTT } from '../services/voiceAssistantBackend';
-import { voiceRecordingService } from '../services/voiceRecordingService';
+import { resolveRecordingTranscript } from '../services/voiceTranscription';
+import { voiceRecordingService, type VoiceRecordingResult } from '../services/voiceRecordingService';
 import { socketClient } from '../services/socketClient';
 import { yoloVisionService } from '../services/yoloVisionService';
 import { familyPairingService } from '../services/familyPairingService';
@@ -68,6 +69,7 @@ interface NavidoorState {
   lastAnnouncement: string;
   speak: (text: string, interrupt?: boolean) => Promise<void> | void;
   stopVoice: () => void;
+  cancelVoiceInput: () => void;
   speakNavigationMessage: (text: string, listenOnce?: boolean) => void;
   startVoiceListening: () => Promise<void>;
   stopVoiceListening: () => Promise<void>;
@@ -337,16 +339,52 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   // Invalidate callbacks even when the recorder has already handed off to transcription.
   let voiceEpoch = 0;
   let navigationSpeaker: typeof import('../services/continuousVisionManager').continuousVisionManager | undefined;
-  const cancelNavigationListening = () => {
+  const cancelVoiceInput = () => {
     voiceEpoch++;
-    if (get().voiceState === 'listening') void voiceRecordingService.stopRecording().catch(console.error);
-    navigationSpeaker?.clearNavigationPrompts();
+    if (get().voiceState === 'listening') void voiceRecordingService.stopRecording().catch(() => {});
     const { voiceState } = get();
     set({
       voiceSearchForNavigationPending: false,
       listenOnceAfterSpeech: false,
       ...(voiceState === 'listening' || voiceState === 'thinking' ? { voiceState: 'idle' as const } : {}),
     });
+  };
+
+  const cancelNavigationListening = () => {
+    navigationSpeaker?.clearNavigationPrompts();
+    cancelVoiceInput();
+  };
+
+  const reportVoiceFailure = (message: string, pauseLoop = false) => {
+    set({
+      voiceState: isCriticalSpeechActive() ? 'speaking' : 'idle',
+      voiceSearchForNavigationPending: false,
+      lastAnnouncement: message,
+      ...(pauseLoop ? { continuousVoiceEnabled: false, isVoiceLoopActive: false } : {}),
+    });
+    if (!get().isVoiceMuted && !isCriticalSpeechActive()) void get().speak(message);
+  };
+
+  const submitRecording = async (result: VoiceRecordingResult, epoch: number, automatic: boolean) => {
+    if (epoch !== voiceEpoch) return;
+    const language = get().activeLanguageCode;
+    let text: string;
+    if (!result.liveTranscript?.trim() && !result.speechDetected && (automatic || result.durationMs < 500)) {
+      if (get().voiceSearchForNavigationPending || !get().isVoiceLoopActive) {
+        reportVoiceFailure(voiceMessages(language).empty);
+      } else set({ voiceState: 'idle' });
+      return;
+    }
+    set({ voiceState: 'thinking' });
+    try {
+      text = await resolveRecordingTranscript(result, language, requestWhisperSTT);
+    } catch (error) {
+      if (epoch === voiceEpoch) reportVoiceFailure(recordingFailure(language, error), true);
+      return;
+    }
+    if (epoch !== voiceEpoch) return;
+    if (!text) return reportVoiceFailure(voiceMessages(language).empty);
+    await get().processVoiceInput(text);
   };
 
   let dispatchNavigationAction: (action: NavigationAction) => void;
@@ -551,7 +589,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   voiceState: 'idle',
   setVoiceState: (state) => set({ voiceState: state }),
   continuousVoiceEnabled: false,
-  setContinuousVoiceEnabled: (enabled) => set({ continuousVoiceEnabled: enabled, isVoiceLoopActive: enabled }),
+  setContinuousVoiceEnabled: (enabled) => get().setVoiceLoopActive(enabled),
   lastAnnouncement: 'NAVIDOOR AI Vision Assist Ready. Tap mic or rotate wheel.',
   speechRate: 1.0,
   setSpeechRate: (rate) => set({ speechRate: rate }),
@@ -559,7 +597,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   setVoiceMuted: (muted) => {
     set({ isVoiceMuted: muted });
     if (muted) {
-      stopSpeech();
+      if (!isCriticalSpeechActive()) stopSpeech();
       navigationSpeaker?.clearNavigationPrompts();
     } else {
       unlockWebSpeech();
@@ -586,11 +624,10 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
       set({ lastAnnouncement: text.trim() });
       return;
     }
+    const epoch = voiceEpoch;
     const activeLang = get().activeLanguageCode;
     let finalSpeechText = text.trim();
-    
-    console.log(`[VOICE] TTS started: ${new Date().toISOString()} | Text: "${finalSpeechText}"`);
-    
+
     // Auto-translate any text containing English words to active language before TTS readout
     const hasEnglishWords = /[a-zA-Z]/.test(finalSpeechText);
     if (activeLang !== 'en' && hasEnglishWords) {
@@ -599,8 +636,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
       } catch (e) {}
     }
 
+    if (epoch !== voiceEpoch || get().isVoiceMuted || isCriticalSpeechActive()) return;
     set({ lastAnnouncement: finalSpeechText, voiceState: 'speaking', listenOnceAfterSpeech: false });
-    console.log(`[VOICE][TTS] Start: ${new Date().toISOString()} text="${finalSpeechText}"`);
     try {
       await speakAnnouncement(finalSpeechText, { rate: get().speechRate, interrupt, languageCode: activeLang });
     } catch (error) {
@@ -608,103 +645,46 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
       set({ voiceState: 'idle' });
     }
   },
+  cancelVoiceInput,
   stopVoice: () => {
-    set({ voiceState: 'idle', isReadingAloud: false, listenOnceAfterSpeech: false });
+    cancelNavigationListening();
+    if (isCriticalSpeechActive()) return;
     stopSpeech();
+    set({ voiceState: 'idle', isReadingAloud: false, listenOnceAfterSpeech: false });
   },
 
   startVoiceListening: async () => {
-    if (get().voiceState === 'listening') return;
+    if (get().voiceState === 'listening' || isCriticalSpeechActive()) return;
     const epoch = ++voiceEpoch;
-    get().stopVoice();
+    stopSpeech();
+    set({ voiceState: 'idle', isReadingAloud: false, listenOnceAfterSpeech: false });
     await new Promise((resolve) => setTimeout(resolve, 350));
     if (epoch !== voiceEpoch || get().voiceState !== 'idle') return;
-    set({ voiceState: 'listening', lastAnnouncement: '🎤 Listening... Speak now.' });
+    set({ voiceState: 'listening' });
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     } catch (e) {}
 
-    const started = await voiceRecordingService.startRecording(get().activeLanguageCode, async (recordingResult) => {
-      if (epoch !== voiceEpoch) return;
-      console.log(`[VOICE] Recording stopped: duration=${recordingResult.durationMs}ms bytes=${recordingResult.blob?.size || 0} speechDetected=${recordingResult.speechDetected}`);
-      console.log('[VOICE] Recording finalized; preparing transcription', {
-        hasUri: Boolean(recordingResult.uri),
-        hasBlob: Boolean(recordingResult.blob),
-        liveTranscriptLength: recordingResult.liveTranscript.length,
+    const started = await voiceRecordingService.startRecording(get().activeLanguageCode, (result) => {
+      return submitRecording(result, epoch, true).catch((error) => {
+        if (epoch === voiceEpoch) reportVoiceFailure(recordingFailure(get().activeLanguageCode, error));
       });
-      if (!recordingResult.speechDetected || recordingResult.durationMs < 500) {
-        console.log(`[VOICE] Ignoring short/no-speech recording (${recordingResult.durationMs}ms)`);
-        set({ voiceState: 'idle' });
-        return;
-      }
-      set({ voiceState: 'thinking', lastAnnouncement: 'Processing your voice...' });
-      try {
-        let autoText = recordingResult.liveTranscript ? recordingResult.liveTranscript.trim() : '';
-        if (!autoText && (recordingResult.blob || recordingResult.uri)) {
-          const text = await requestWhisperSTT(
-            recordingResult.blob,
-            get().activeLanguageCode,
-            recordingResult.uri || 'device_mic'
-          );
-          if (epoch !== voiceEpoch) return;
-          if (text) autoText = text.trim();
-        }
-        console.log(`[VOICE] STT result (${autoText.length} chars): ${autoText || '<empty>'}`);
-        if ((!autoText || autoText.length < 2) && !get().voiceSearchForNavigationPending) {
-          set({ voiceState: 'idle' });
-          return;
-        }
-        if (autoText) set({ lastAnnouncement: `You: ${autoText}` });
-        await get().processVoiceInput(autoText);
-      } catch (e) {
-        if (epoch !== voiceEpoch) return;
-        console.error('[VOICE] Failed to process recorded speech:', e);
-        set({ lastAnnouncement: 'I could not process that recording. Please try again.' });
-        set({ voiceState: 'idle' });
-      }
-    });
+    }).catch(() => false);
     if (epoch !== voiceEpoch) {
-      if (started && get().voiceState !== 'listening') await voiceRecordingService.stopRecording().catch(console.error);
+      if (started && get().voiceState !== 'listening') await voiceRecordingService.stopRecording().catch(() => {});
       return;
     }
-    if (!started) {
-      console.error('[VOICE] Microphone start failed; returning to idle');
-      set({ voiceState: 'idle', continuousVoiceEnabled: false, isVoiceLoopActive: false, lastAnnouncement: 'Microphone unavailable. Check permission and try again.' });
-      return;
-    }
+    if (!started) reportVoiceFailure(voiceMessages(get().activeLanguageCode).mic, true);
   },
 
   stopVoiceListening: async () => {
     if (get().voiceState !== 'listening') return;
     const epoch = ++voiceEpoch;
-    set({ voiceState: 'thinking', lastAnnouncement: '⚙️ Processing speech...' });
+    set({ voiceState: 'thinking' });
     try {
-      const result = await voiceRecordingService.stopRecording();
-      if (epoch !== voiceEpoch) return;
-      let textToProcess = result.liveTranscript ? result.liveTranscript.trim() : '';
-
-      if (!textToProcess && !result.speechDetected && result.durationMs < 500) {
-        console.log(`[VOICE] Ignoring manual stop recording (${result.durationMs}ms, speech=${result.speechDetected})`);
-        set({ voiceState: 'idle' });
-        return;
-      }
-
-      if (!textToProcess && (result.blob || result.uri)) {
-        const text = await requestWhisperSTT(
-          result.blob,
-          get().activeLanguageCode,
-          result.uri || 'device_mic'
-        );
-        if (epoch !== voiceEpoch) return;
-        if (text) textToProcess = text.trim();
-      }
-
-      console.log(`[VOICE] STT result (${textToProcess.length} chars): ${textToProcess || '<empty>'}`);
-      await get().processVoiceInput(textToProcess);
-    } catch (e) {
-      if (epoch !== voiceEpoch) return;
-      console.error('[VOICE] Failed to process stopped recording:', e);
-      set({ voiceState: 'idle', lastAnnouncement: 'I could not process that recording. Please try again.' });
+      await submitRecording(await voiceRecordingService.stopRecording(), epoch, false);
+    } catch (error) {
+      if (epoch === voiceEpoch) reportVoiceFailure(recordingFailure(get().activeLanguageCode, error));
     }
   },
 
@@ -712,8 +692,6 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     const epoch = voiceEpoch;
     const cleanInput = (input || '').trim();
     const activeLang = get().activeLanguageCode;
-
-    if (cleanInput) set({ lastAnnouncement: `You: ${cleanInput}` });
 
     const emergencyCommand = parseEmergencyCommand(cleanInput);
     if (emergencyCommand) {
@@ -726,18 +704,15 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     const navIntent = parseNavIntent(cleanInput, get().navigationState);
     if (navIntent) {
       set({ voiceState: 'idle', voiceSearchForNavigationPending: false });
+      if (navIntent.type === 'SET_DESTINATION') set({ activeMode: 'navigate' });
       get().dispatchNavigation(navIntent);
       return;
     }
 
     const exitCommand = isVoiceExitCommand(cleanInput);
-    console.log(`[VOICE][EXIT CHECK] transcript="${cleanInput}" words=${cleanInput.split(/\s+/).filter(Boolean).length} exit=${exitCommand}`);
     if (exitCommand) {
       console.log('[VOICE] Exit command detected before AI request');
       set({ voiceSearchForNavigationPending: false, isVoiceLoopActive: false, continuousVoiceEnabled: false });
-      get().stopVoiceListening().catch((error) => {
-        console.warn('[NavidoorStore] Voice exit cleanup failed:', error);
-      });
       get().stopVoice();
       return;
     }
@@ -747,7 +722,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
       if (cleanInput && cleanInput.length >= 2) {
         get().searchNavigationDestination(cleanInput);
       } else {
-        get().speakNavigationMessage("I didn't hear a destination. Please tap the microphone and say a place name.");
+        get().speakNavigationMessage(voiceMessages(activeLang).empty);
       }
       return;
     }
@@ -758,7 +733,6 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     const fillerOnly = transcriptWithoutTags === 'you';
     const droppedReason = !cleanInput ? 'empty' : onlySoundTags ? 'sound-tag-only' : fillerOnly ? 'filler-only' : punctuationOnly ? 'punctuation-only' : null;
     if (droppedReason) {
-      console.log(`[VOICE][STT] Dropped transcript: "${cleanInput}" reason=${droppedReason}; returning to listening without AI/TTS`);
       set({ voiceState: 'idle' });
       return;
     }
@@ -909,8 +883,10 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
       } else if (parsed.action === 'toggleSpatialAudio') {
         get().toggleSpatialAudio();
       } else if (parsed.action === 'voiceSearch') {
-        const results = voiceSearchService.search(parsed.searchQuery || input, get().medicines);
-        if (results.length > 0) {
+        const results = voiceSearchService.search(parsed.searchQuery || '', get().medicines);
+        if (!parsed.searchQuery) {
+          get().speak(voiceMessages(activeLang).search);
+        } else if (results.length > 0) {
           get().speak(`${results[0].title}. ${results[0].detail}`);
         } else {
           const msg = activeLang === 'mr' ? 'कोणतेही शोध निकाल सापडले नाहीत.' : (activeLang === 'hi' ? 'कोई खोज परिणाम नहीं मिले।' : `No search results found.`);
@@ -1043,9 +1019,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
       }
     } catch (err: any) {
       if (epoch !== voiceEpoch) return;
-      console.error('[NavidoorStore] Voice AI Assistant Error:', err.message || err);
-      get().stopVoice();
-      get().speak('AI assistant is temporarily unavailable.');
+      reportVoiceFailure(voiceMessages(activeLang).chat);
     }
   },
 
@@ -1094,11 +1068,12 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   lastVisionMode: 'assist',
   lastNavigateMode: 'navigate',
   isVoiceLoopActive: false,
-  setVoiceLoopActive: (active) => set({ isVoiceLoopActive: active, continuousVoiceEnabled: active }),
-  toggleVoiceLoop: () => set((state) => {
-    const next = !state.isVoiceLoopActive;
-    return { isVoiceLoopActive: next, continuousVoiceEnabled: next };
-  }),
+  setVoiceLoopActive: (active) => {
+    if (!active) get().stopVoice();
+    set({ isVoiceLoopActive: active, continuousVoiceEnabled: active });
+  },
+  toggleVoiceLoop: () => get().setVoiceLoopActive(!get().isVoiceLoopActive),
+
   setActiveMode: (mode) => {
     const prevMode = get().activeMode;
     const prevHistory = get().modeHistory;
@@ -1606,7 +1581,6 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   voiceSearchForNavigationPending: false,
   startNavigationVoiceSearch: async () => {
     if (get().voiceState === 'listening') {
-      set({ voiceSearchForNavigationPending: false });
       await get().stopVoiceListening();
       return;
     }
@@ -1687,7 +1661,12 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   },
   announceInitialDirection: (direction) => {
     const language = get().activeLanguageCode;
-    const directionLabels: Record<RelativeDirection, string> = language === 'hi'
+    const directionLabels: Record<RelativeDirection, string> = language === 'mr'
+      ? {
+        ahead: 'समोर', slightRight: 'थोडे उजवीकडे', right: 'उजवीकडे',
+        behind: 'मागे', left: 'डावीकडे', slightLeft: 'थोडे डावीकडे',
+      }
+      : language === 'hi'
       ? {
         ahead: 'सीधे सामने',
         slightRight: 'थोड़ा दाईं ओर',
@@ -2323,7 +2302,12 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
       set({ userRole: 'navidoor_user' });
     }
     set({ isSosModalOpen: true });
-    speakAnnouncement('Emergency alert activated. Location broadcasting to Sunita Sharma.');
+    cancelVoiceInput();
+    const message = voiceMessages(get().activeLanguageCode).sos;
+    set({ lastAnnouncement: message });
+    void import('../services/continuousVisionManager').then(({ continuousVisionManager }) => {
+      continuousVisionManager.enqueueEmergencyPrompt(message);
+    }).catch(() => speakAnnouncement(message, { languageCode: get().activeLanguageCode, critical: true }));
     playObstacleBeep(1200, 400);
     try {
       socketClient.emitEmergencySOS('Live GPS Location broadcasted via Emergency SOS');

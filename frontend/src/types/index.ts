@@ -140,7 +140,7 @@ export interface LanguageMeta {
 
 export interface VoiceBackendStatus {
   online: boolean;
-  whisperEngine: 'whisper.cpp' | 'simulated';
+  whisperEngine: 'whisper.cpp' | 'unavailable';
   activeLanguage: SupportedLanguageCode;
   supportedLanguages: SupportedLanguageCode[];
 }

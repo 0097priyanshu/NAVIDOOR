@@ -1,3 +1,18 @@
+import type { VoiceRecordingResult } from './voiceRecordingService';
+import type { SupportedLanguageCode } from '../types';
+
+export async function resolveRecordingTranscript(
+  recording: VoiceRecordingResult,
+  language: SupportedLanguageCode,
+  transcribe: (blob: Blob | null, language: SupportedLanguageCode, uri: string) => Promise<string | null>,
+): Promise<string> {
+  const live = recording.liveTranscript?.trim();
+  if (live) return live;
+  if (!recording.blob && !recording.uri) return '';
+  const text = await transcribe(recording.blob, language, recording.uri || 'device_mic');
+  return text?.trim() || '';
+}
+
 export interface SpeechRecognitionResultLike {
   isFinal?: boolean;
   0?: { transcript?: string };

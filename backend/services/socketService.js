@@ -39,7 +39,7 @@ function setupSocketIO(io) {
         const { query, language = 'en' } = data || {};
         if (!query) return;
 
-        const answer = await aiAssistantService.processQuery(query, language);
+        const { answer } = await aiAssistantService.processQuery(query, language, {}, socket.id);
         socket.emit('chat:response', {
           success: true,
           query,

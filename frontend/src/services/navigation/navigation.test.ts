@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseEmergencyCommand, voiceCommandProcessor } from '../voiceCommandProcessor';
+import { getTranslation } from '../../utils/translations';
 import { isVoiceExitCommand } from '../../utils/voiceExit';
 import { NavIntent, extractDestinationQuery, parseNavIntent } from './navIntent';
 import { initialNavigationState, NavigationAction, NavigationState, reduceNavigation, scheduleConfirmationRepeat } from './navMachine';
@@ -619,7 +620,9 @@ test('English and Hindi navigation modes are local commands, unrelated substring
   for (const command of ['navigate mode', 'open navigation mode', 'दिशा मोड', 'नेविगेशन मोड']) {
     assert.equal(voiceCommandProcessor.parseCommand(command).targetMode, 'navigate', command);
   }
-  assert.notEqual(voiceCommandProcessor.parseCommand('sidewalk').targetMode, 'navigate');
+  for (const command of ['sidewalk', 'is the path clear?', 'क्या रास्ता साफ है?', 'रस्ता मोकळा आहे का?']) {
+    assert.notEqual(voiceCommandProcessor.parseCommand(command).targetMode, 'navigate', command);
+  }
   assert.equal(parseEmergencyCommand('directions to emergency ward'), null);
 });
 
@@ -710,4 +713,21 @@ test('direct Valhalla and OSRM reject encoded geometry leaving Pune', async () =
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('Marathi navigation shares the destination, choice and state-specific confirmation rules', () => {
+  for (const input of ['मला स्वारगेटला घेऊन जा', 'मला स्वारगेट पर्यंत घेऊन जा', 'स्वारगेट पर्यंतचा मार्ग दाखवा', 'नेव्हिगेट करा स्वारगेट']) {
+    assert.deepEqual(parseNavIntent(input, initialNavigationState), { type: 'SET_DESTINATION', query: 'स्वारगेट' });
+  }
+  assert.deepEqual(parseNavIntent('दुसरा', choosingState), { type: 'SELECT', index: 2 });
+  assert.deepEqual(parseNavIntent('हो', confirmingState), { type: 'CONFIRM' });
+  assert.equal(parseNavIntent('हो', initialNavigationState), null);
+  assert.deepEqual(parseNavIntent('नको', confirmingState), { type: 'REJECT' });
+  assert.deepEqual(parseNavIntent('किती अंतर बाकी आहे', navigatingState), { type: 'STATUS' });
+  assert.deepEqual(parseNavIntent('मार्गदर्शन थांबवा', navigatingState), { type: 'CANCEL' });
+  assert.equal(parseEmergencyCommand('मला स्वारगेटला घेऊन जा, वाचवा')?.action, 'triggerSosAlert');
+  const spoken = getTranslation('mr').navigation!;
+  assert.match(spoken.turnPrompt(30, 'Turn left onto MG Road.'), /MG Road वर डावीकडे वळा/);
+  assert.match(spoken.repeatInstruction('Turn right.'), /उजवीकडे वळा/);
+  assert.match(spoken.outsideServiceArea, /पुणे/);
 });
