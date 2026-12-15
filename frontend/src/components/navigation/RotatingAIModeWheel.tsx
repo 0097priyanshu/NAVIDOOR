@@ -6,6 +6,7 @@ import {
   TouchableOpacity,
   Platform,
   useWindowDimensions,
+  useColorScheme,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Home, Eye, Compass, Settings } from 'lucide-react-native';
@@ -22,7 +23,7 @@ interface BottomTabItem {
   id: PrimaryTabId;
   label: string;
   accessibilityHint: string;
-  renderIcon: (active: boolean, size: number) => React.ReactNode;
+  renderIcon: (active: boolean, size: number, dark?: boolean) => React.ReactNode;
 }
 
 const BOTTOM_TABS: BottomTabItem[] = [
@@ -30,32 +31,32 @@ const BOTTOM_TABS: BottomTabItem[] = [
     id: 'home',
     label: 'Home',
     accessibilityHint: 'Opens the main Navidoor Home screen',
-    renderIcon: (active, size) => (
-      <Home size={size} color={active ? '#FFFFFF' : '#495E55'} strokeWidth={active ? 2.4 : 2} />
+    renderIcon: (active, size, dark) => (
+      <Home size={size} color={active ? '#FFFFFF' : (dark ? '#A8B8B0' : '#495E55')} strokeWidth={active ? 2.4 : 2} />
     ),
   },
   {
     id: 'assist',
     label: 'Vision',
     accessibilityHint: 'Opens Vision assistance including indoor guide, OCR reading, and medicine scanner',
-    renderIcon: (active, size) => (
-      <Eye size={size} color={active ? '#FFFFFF' : '#495E55'} strokeWidth={active ? 2.4 : 2} />
+    renderIcon: (active, size, dark) => (
+      <Eye size={size} color={active ? '#FFFFFF' : (dark ? '#A8B8B0' : '#495E55')} strokeWidth={active ? 2.4 : 2} />
     ),
   },
   {
     id: 'navigate',
     label: 'Navigate',
     accessibilityHint: 'Opens outdoor navigation map and transport assistance',
-    renderIcon: (active, size) => (
-      <Compass size={size} color={active ? '#FFFFFF' : '#495E55'} strokeWidth={active ? 2.4 : 2} />
+    renderIcon: (active, size, dark) => (
+      <Compass size={size} color={active ? '#FFFFFF' : (dark ? '#A8B8B0' : '#495E55')} strokeWidth={active ? 2.4 : 2} />
     ),
   },
   {
     id: 'settings',
     label: 'Settings',
     accessibilityHint: 'Opens app, voice, accessibility, and language settings',
-    renderIcon: (active, size) => (
-      <Settings size={size} color={active ? '#FFFFFF' : '#495E55'} strokeWidth={active ? 2.4 : 2} />
+    renderIcon: (active, size, dark) => (
+      <Settings size={size} color={active ? '#FFFFFF' : (dark ? '#A8B8B0' : '#495E55')} strokeWidth={active ? 2.4 : 2} />
     ),
   },
 ];
@@ -69,7 +70,9 @@ export function getActiveBottomTab(activeMode: NavMode): PrimaryTabId | null {
 }
 
 export const RotatingAIModeWheel: React.FC = () => {
-  const { activeMode, setActiveMode, isFirstTimeUser, navigationState } = useNavidoorStore();
+  const { activeMode, setActiveMode, isFirstTimeUser, navigationState, appearance } = useNavidoorStore();
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
 
@@ -97,7 +100,9 @@ export const RotatingAIModeWheel: React.FC = () => {
       <View
         style={[
           styles.barSurface,
+          dark && styles.barSurfaceDark,
           isWideViewport && styles.barSurfaceWide,
+          isWideViewport && dark && { borderColor: '#36423D' },
           {
             paddingBottom: bottomPadding,
             paddingHorizontal: isCompactMobile ? 4 : 10,
@@ -124,6 +129,7 @@ export const RotatingAIModeWheel: React.FC = () => {
                     styles.topIndicator,
                     isCompactMobile && styles.topIndicatorCompact,
                     isActive && styles.topIndicatorActive,
+                    isActive && dark && { backgroundColor: '#34D399' },
                   ]}
                 />
                 <View
@@ -133,13 +139,15 @@ export const RotatingAIModeWheel: React.FC = () => {
                     isActive && styles.iconPillActive,
                   ]}
                 >
-                  {tab.renderIcon(isActive, iconSize)}
+                  {tab.renderIcon(isActive, iconSize, dark)}
                 </View>
                 <Text
                   style={[
                     styles.tabLabel,
+                    dark && { color: '#A8B8B0' },
                     isCompactMobile && styles.tabLabelCompact,
                     isActive && styles.tabLabelActive,
+                    isActive && dark && { color: '#A7F3D0' },
                   ]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
@@ -185,6 +193,10 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     borderColor: '#D4E0D2',
+  },
+  barSurfaceDark: {
+    backgroundColor: '#1E2421',
+    borderTopColor: '#36423D',
   },
   tabsRow: {
     width: '100%',

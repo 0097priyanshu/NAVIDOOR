@@ -1,12 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Modal } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Modal, useColorScheme } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { isFreshFix } from '../../services/profile';
 import { ACCESSIBILITY } from '../../theme/designSystem';
 import { AlertCircle, Phone, X, Check, Radio } from 'lucide-react-native';
 
 export const SOSModal: React.FC = () => {
-  const { isSosModalOpen, setSosModalOpen, emergencyContacts, speak, liveUserPosition } = useNavidoorStore();
+  const { isSosModalOpen, setSosModalOpen, emergencyContacts, speak, liveUserPosition, appearance } = useNavidoorStore();
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
 
   const [countdown, setCountdown] = useState(5);
   const [isBroadcastSent, setIsBroadcastSent] = useState(false);
@@ -40,24 +42,24 @@ export const SOSModal: React.FC = () => {
   return (
     <Modal visible={isSosModalOpen} onRequestClose={handleCancel} transparent statusBarTranslucent animationType="slide">
       <View style={styles.modalBackdrop}>
-        <View style={styles.modalCard}>
+        <View style={[styles.modalCard, dark && styles.modalCardDark]}>
           {/* Header */}
-          <View style={styles.headerRow}>
+          <View style={[styles.headerRow, dark && { borderBottomColor: '#36423D' }]}>
             <View style={styles.headerTitleGroup}>
               <AlertCircle size={28} color="#E11D48" />
               <Text style={styles.headerTitle}>EMERGENCY SOS ALERT</Text>
             </View>
             <TouchableOpacity onPress={handleCancel} style={styles.closeBtn} accessibilityLabel="Cancel SOS">
-              <X size={24} color="#0F172A" />
+              <X size={24} color={dark ? '#F1F1ED' : '#0F2E27'} />
             </TouchableOpacity>
           </View>
 
           {/* Alert Content */}
           {!isBroadcastSent ? (
             <View style={styles.countdownContainer}>
-              <Text style={styles.warningText}>Emergency alert activated</Text>
-              
-              <View style={styles.timerCircle}>
+              <Text style={[styles.warningText, dark && styles.textDark]}>Emergency alert activated</Text>
+
+              <View style={[styles.timerCircle, dark && styles.subCardDark]}>
                 <Text style={styles.timerNumber}>{countdown}</Text>
                 <Text style={styles.timerUnit}>SECONDS</Text>
               </View>
@@ -89,10 +91,15 @@ export const SOSModal: React.FC = () => {
               </Text>
 
               <View style={styles.gpsBox}>
+
                 <Radio size={18} color="#0284C7" />
                 <Text style={styles.gpsText}>{isFreshFix(liveUserPosition)
                   ? `GPS · ${liveUserPosition.lat.toFixed(5)}, ${liveUserPosition.lon.toFixed(5)}`
                   : 'Current GPS location unavailable'}</Text>
+
+                <Radio size={18} color="#153E35" />
+                <Text style={styles.gpsText}>GPS Broadcast: 37.7749° N, 122.4194° W</Text>
+
               </View>
 
               <TouchableOpacity style={styles.cancelBigBtn} onPress={handleCancel}>
@@ -109,7 +116,7 @@ export const SOSModal: React.FC = () => {
 const styles = StyleSheet.create({
   modalBackdrop: {
     flex: 1,
-    backgroundColor: '#64748B',
+    backgroundColor: 'rgba(15, 46, 39, 0.72)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 16,
@@ -117,14 +124,14 @@ const styles = StyleSheet.create({
   modalCard: {
     width: '100%',
     maxWidth: 420,
-    backgroundColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
     borderRadius: 24,
     borderWidth: 2,
     borderColor: '#E11D48',
     padding: 20,
     shadowColor: '#E11D48',
     shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.25,
+    shadowOpacity: 0.2,
     shadowRadius: 16,
     elevation: 12,
   },
@@ -135,7 +142,7 @@ const styles = StyleSheet.create({
     marginBottom: 16,
     paddingBottom: 8,
     borderBottomWidth: 1,
-    borderBottomColor: '#94A3B8',
+    borderBottomColor: '#C7D6C4',
   },
   headerTitleGroup: {
     flexDirection: 'row',
@@ -155,7 +162,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   warningText: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 15,
     textAlign: 'center',
     fontWeight: '800',
@@ -165,7 +172,7 @@ const styles = StyleSheet.create({
     width: 110,
     height: 110,
     borderRadius: 55,
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#F7F5EE',
     borderWidth: 4,
     borderColor: '#E11D48',
     justifyContent: 'center',
@@ -178,7 +185,7 @@ const styles = StyleSheet.create({
     fontWeight: '900',
   },
   timerUnit: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 10,
     fontWeight: '900',
     letterSpacing: 1,
@@ -194,7 +201,7 @@ const styles = StyleSheet.create({
   contactChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#94A3B8',
+    backgroundColor: '#F7F5EE',
     paddingVertical: 12,
     paddingHorizontal: 14,
     borderRadius: 14,
@@ -202,10 +209,10 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     gap: 10,
     borderWidth: 1,
-    borderColor: '#64748B',
+    borderColor: '#C7D6C4',
   },
   contactText: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontWeight: '800',
     fontSize: 14,
   },
@@ -231,20 +238,20 @@ const styles = StyleSheet.create({
     width: 70,
     height: 70,
     borderRadius: 35,
-    backgroundColor: '#0284C7',
+    backgroundColor: '#153E35',
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 16,
   },
   sentTitle: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontWeight: '900',
     fontSize: 16,
     textAlign: 'center',
     marginBottom: 8,
   },
   sentSub: {
-    color: '#334155',
+    color: '#475D53',
     fontSize: 14,
     textAlign: 'center',
     lineHeight: 20,
@@ -254,7 +261,7 @@ const styles = StyleSheet.create({
   gpsBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#94A3B8',
+    backgroundColor: '#E4ECE2',
     padding: 12,
     borderRadius: 14,
     gap: 8,
@@ -262,11 +269,20 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 10,
     borderWidth: 1,
-    borderColor: '#64748B',
+    borderColor: '#C7D6C4',
   },
   gpsText: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontWeight: '800',
     fontSize: 13,
+  },
+  modalCardDark: {
+    backgroundColor: '#282E2B',
+  },
+  subCardDark: {
+    backgroundColor: '#1E2421',
+  },
+  textDark: {
+    color: '#F1F1ED',
   },
 });

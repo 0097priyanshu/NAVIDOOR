@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, StyleSheet, TouchableOpacity, Platform, Text } from 'react-native';
+import { View, StyleSheet, TouchableOpacity, Platform, Text, useColorScheme } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { AlertCircle, ArrowLeft, User } from 'lucide-react-native';
 import { COLORS } from '../../theme/designSystem';
@@ -13,7 +13,10 @@ export const CameraHeader: React.FC = () => {
     isFirstTimeUser,
     activeMode,
     goBackMode,
+    appearance,
   } = useNavidoorStore();
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
 
   if (isFirstTimeUser) return null;
 
@@ -24,7 +27,7 @@ export const CameraHeader: React.FC = () => {
           {/* Top-Left: Back navigation + Emergency SOS */}
           <View style={styles.leftActionsGroup}>
             <TouchableOpacity
-              style={styles.backPillBtn}
+              style={[styles.backPillBtn, dark && styles.backPillBtnDark]}
               onPress={() => {
                 triggerSelectionHaptic();
                 goBackMode();
@@ -33,8 +36,8 @@ export const CameraHeader: React.FC = () => {
               accessibilityHint="Returns to previous screen or Home"
               accessibilityRole="button"
             >
-              <ArrowLeft size={18} color={COLORS.forestGreenDark} strokeWidth={2.5} />
-              <Text style={styles.backPillText}>Back</Text>
+              <ArrowLeft size={18} color={dark ? '#F1F1ED' : COLORS.forestGreenDark} strokeWidth={2.5} />
+              <Text style={[styles.backPillText, dark && styles.backPillTextDark]}>Back</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -105,10 +108,17 @@ const styles = StyleSheet.create({
     shadowRadius: 6,
     elevation: 6,
   },
+  backPillBtnDark: {
+    backgroundColor: 'rgba(40, 46, 43, 0.96)',
+    borderColor: '#36423D',
+  },
   backPillText: {
     color: COLORS.forestGreenDark,
     fontSize: 13.5,
     fontWeight: '900',
+  },
+  backPillTextDark: {
+    color: '#F1F1ED',
   },
   sosCircleFab: {
     width: 44,

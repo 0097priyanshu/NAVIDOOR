@@ -9,6 +9,7 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  useColorScheme,
 } from 'react-native';
 import {
   AlertTriangle,
@@ -98,7 +99,7 @@ const STATUS_STYLE_MAP: Record<
   { label: string; bg: string; text: string }
 > = {
   TAKEN: { label: 'Taken', bg: '#DCFCE7', text: '#166534' },
-  PENDING: { label: 'Pending', bg: '#DBEAFE', text: '#1D4ED8' },
+  PENDING: { label: 'Pending', bg: '#E4ECE2', text: '#153E35' },
   SNOOZED: { label: 'Snoozed', bg: '#EDE9FE', text: '#5B21B6' },
   SKIPPED: { label: 'Skipped', bg: '#E2E8F0', text: '#475569' },
   MISSED: { label: 'Missed', bg: '#FEE2E2', text: '#B91C1C' },
@@ -118,6 +119,9 @@ export const MedicineAssistantPanel: React.FC = () => {
   const deleteMedicine = useNavidoorStore((s) => s.deleteMedicine);
   const speechRate = useNavidoorStore((s) => s.speechRate);
   const activeLanguageCode = useNavidoorStore((s) => s.activeLanguageCode);
+  const appearance = useNavidoorStore((s) => s.appearance);
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
 
   const [showForm, setShowForm] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
@@ -327,17 +331,17 @@ export const MedicineAssistantPanel: React.FC = () => {
   return (
     <View style={styles.container}>
       {/* 1. HEADER & QUICK ACTIONS */}
-      <View style={styles.headerCard}>
+      <View style={[styles.headerCard, dark && styles.cardDark]}>
         <View style={styles.headerTopRow}>
           <View style={styles.titleRow}>
             <View style={styles.iconCircle}>
               <Pill size={20} color="#FFFFFF" />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.headerTitle} accessibilityRole="header">
+              <Text style={[styles.headerTitle, dark && styles.textDark]} accessibilityRole="header">
                 Medicine Assistant
               </Text>
-              <Text style={styles.headerSub}>
+              <Text style={[styles.headerSub, dark && styles.textMutedDark]}>
                 {medicines.length} active • {upcomingSlots.length} upcoming today
               </Text>
             </View>
@@ -345,7 +349,7 @@ export const MedicineAssistantPanel: React.FC = () => {
 
           <View style={styles.headerActions}>
             <TouchableOpacity
-              style={styles.refreshBtn}
+              style={[styles.refreshBtn, dark && styles.subCardDark]}
               onPress={() => {
                 triggerSelectionHaptic();
                 void refreshMedicinesFromBackend();
@@ -354,9 +358,9 @@ export const MedicineAssistantPanel: React.FC = () => {
               accessibilityLabel="Refresh medicines from database"
             >
               {isLoadingMedicines ? (
-                <ActivityIndicator size="small" color={COLORS.forestGreen} />
+                <ActivityIndicator size="small" color={dark ? '#A7F3D0' : COLORS.forestGreen} />
               ) : (
-                <RefreshCw size={16} color={COLORS.forestGreen} />
+                <RefreshCw size={16} color={dark ? '#A7F3D0' : COLORS.forestGreen} />
               )}
             </TouchableOpacity>
             <TouchableOpacity
@@ -372,14 +376,14 @@ export const MedicineAssistantPanel: React.FC = () => {
         </View>
 
         {/* Voice Reminders Switch + Browser Notification Permission */}
-        <View style={styles.reminderPrefRow}>
+        <View style={[styles.reminderPrefRow, dark && styles.subCardDark]}>
           <View style={styles.reminderPrefLabelWrap}>
             {medicineVoiceRemindersEnabled ? (
-              <Bell size={16} color={COLORS.forestGreen} />
+              <Bell size={16} color={dark ? '#34D399' : COLORS.forestGreen} />
             ) : (
-              <BellOff size={16} color="#64748B" />
+              <BellOff size={16} color={dark ? '#A8B8B0' : '#64748B'} />
             )}
-            <Text style={styles.reminderPrefText}>Voice Reminders</Text>
+            <Text style={[styles.reminderPrefText, dark && styles.textDark]}>Voice Reminders</Text>
           </View>
           <Switch
             value={medicineVoiceRemindersEnabled}
@@ -401,7 +405,7 @@ export const MedicineAssistantPanel: React.FC = () => {
             accessibilityRole="button"
             accessibilityLabel="Enable browser fallback notifications"
           >
-            <Bell size={14} color="#1D4ED8" />
+            <Bell size={14} color="#153E35" />
             <Text style={styles.notifPermText}>
               Enable browser notifications when voice is muted
             </Text>
@@ -709,20 +713,20 @@ export const MedicineAssistantPanel: React.FC = () => {
       )}
 
       {/* 3. ADHERENCE & CONSISTENCY STATS */}
-      <View style={styles.sectionCard}>
-        <Text style={styles.sectionHeading}>ADHERENCE & CONSISTENCY</Text>
+      <View style={[styles.sectionCard, dark && styles.cardDark]}>
+        <Text style={[styles.sectionHeading, dark && styles.textAccentDark]}>ADHERENCE & CONSISTENCY</Text>
         <View style={styles.statsGrid}>
-          <View style={styles.statBox}>
-            <Text style={styles.statNumber}>{adherence.daily.adherencePercent}%</Text>
-            <Text style={styles.statLabel}>Today</Text>
-            <Text style={styles.statDetail}>
+          <View style={[styles.statBox, dark && styles.subCardDark]}>
+            <Text style={[styles.statNumber, dark && styles.textAccentDark]}>{adherence.daily.adherencePercent}%</Text>
+            <Text style={[styles.statLabel, dark && styles.textDark]}>Today</Text>
+            <Text style={[styles.statDetail, dark && styles.textMutedDark]}>
               {adherence.daily.taken} taken • {adherence.daily.pending} pending
             </Text>
           </View>
-          <View style={styles.statBox}>
-            <Text style={styles.statNumber}>{adherence.weekly.adherencePercent}%</Text>
-            <Text style={styles.statLabel}>7-Day Weekly</Text>
-            <Text style={styles.statDetail}>
+          <View style={[styles.statBox, dark && styles.subCardDark]}>
+            <Text style={[styles.statNumber, dark && styles.textAccentDark]}>{adherence.weekly.adherencePercent}%</Text>
+            <Text style={[styles.statLabel, dark && styles.textDark]}>7-Day Weekly</Text>
+            <Text style={[styles.statDetail, dark && styles.textMutedDark]}>
               {adherence.weekly.taken} taken • {adherence.weekly.missed} missed
             </Text>
           </View>
@@ -767,9 +771,9 @@ export const MedicineAssistantPanel: React.FC = () => {
       )}
 
       {/* 5. TODAY'S SCHEDULE & UPCOMING REMINDERS */}
-      <View style={styles.sectionCard}>
+      <View style={[styles.sectionCard, dark && styles.cardDark]}>
         <View style={styles.sectionHeaderRow}>
-          <Text style={styles.sectionHeading}>TODAY'S SCHEDULE ({todaySchedule.length})</Text>
+          <Text style={[styles.sectionHeading, dark && styles.textAccentDark]}>TODAY'S SCHEDULE ({todaySchedule.length})</Text>
           <TouchableOpacity
             style={styles.historyToggleBtn}
             onPress={() => {
@@ -1047,16 +1051,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: '#EFF6FF',
+    backgroundColor: '#E4ECE2',
     borderWidth: 1,
-    borderColor: '#BFDBFE',
+    borderColor: '#C7D6C4',
     paddingHorizontal: 10,
     paddingVertical: 8,
     borderRadius: 10,
   },
   notifPermText: {
     flex: 1,
-    color: '#1D4ED8',
+    color: '#153E35',
     fontSize: 12,
     fontWeight: '700',
   },
@@ -1238,7 +1242,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   doseTimeText: {
-    color: '#0284C7',
+    color: '#153E35',
     fontSize: 12,
     fontWeight: '900',
   },
@@ -1523,5 +1527,22 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 13.5,
     fontWeight: '900',
+  },
+  cardDark: {
+    backgroundColor: '#282E2B',
+    borderColor: '#36423D',
+  },
+  subCardDark: {
+    backgroundColor: '#1E2421',
+    borderColor: '#36423D',
+  },
+  textDark: {
+    color: '#F1F1ED',
+  },
+  textMutedDark: {
+    color: '#A8B8B0',
+  },
+  textAccentDark: {
+    color: '#A7F3D0',
   },
 });

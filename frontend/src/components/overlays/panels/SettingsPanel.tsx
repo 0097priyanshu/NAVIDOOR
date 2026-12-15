@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Switch } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Switch, useColorScheme } from 'react-native';
 import { useNavidoorStore } from '../../../store/useNavidoorStore';
 import { SUPPORTED_LANGUAGES_META } from '../../../services/voiceAssistantBackend';
 import { Sliders, Eye, Globe, Check } from 'lucide-react-native';
@@ -19,20 +19,23 @@ export const SettingsPanel = () => {
     setFontScale,
     activeLanguageCode,
     setActiveLanguageCode,
+    appearance,
     speak
   } = useNavidoorStore();
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
 
   return (
-    <View style={styles.card}>
+    <View style={[styles.card, dark && styles.cardDark]}>
       {/* 1. SYSTEM & VOICE AUDIO SETTINGS */}
       <View style={styles.subSectionBox}>
         <View style={styles.subSectionHeader}>
-          <Sliders size={18} color="#0284C7" />
-          <Text style={styles.subSectionTitle}>SYSTEM & VOICE AUDIO</Text>
+          <Sliders size={18} color={dark ? '#34D399' : '#153E35'} />
+          <Text style={[styles.subSectionTitle, dark && styles.subSectionTitleDark]}>SYSTEM & VOICE AUDIO</Text>
         </View>
 
         <View style={styles.settingItemColumn}>
-          <Text style={styles.settingLabel}>Voice Speech Speed</Text>
+          <Text style={[styles.settingLabel, dark && styles.textDark]}>Voice Speech Speed</Text>
           <View style={styles.rateBtnRow}>
             {[
               { label: '0.85x', val: 0.85 },
@@ -43,7 +46,7 @@ export const SettingsPanel = () => {
               return (
                 <TouchableOpacity
                   key={item.label}
-                  style={[styles.rateBtn, isActive && styles.rateBtnActive]}
+                  style={[styles.rateBtn, dark && styles.rateBtnDark, isActive && styles.rateBtnActive]}
                   onPress={() => {
                     triggerSelectionHaptic();
                     setSpeechRate(item.val);
@@ -54,7 +57,7 @@ export const SettingsPanel = () => {
                   accessibilityLabel={`Voice speed ${item.label}`}
                   accessibilityHint="Changes how fast spoken navigation and assistant voices speak"
                 >
-                  <Text style={[styles.rateBtnText, isActive && styles.rateBtnTextActive]}>
+                  <Text style={[styles.rateBtnText, dark && styles.textDark, isActive && styles.rateBtnTextActive]}>
                     {item.label}
                   </Text>
                 </TouchableOpacity>
@@ -63,15 +66,15 @@ export const SettingsPanel = () => {
           </View>
         </View>
 
-        <View style={styles.settingItem}>
-          <Text style={styles.settingLabel}>Spatial Audio Beeps</Text>
+        <View style={[styles.settingItem, dark && styles.settingItemDark]}>
+          <Text style={[styles.settingLabel, dark && styles.textDark]}>Spatial Audio Beeps</Text>
           <Switch 
             value={spatialAudioEnabled} 
             onValueChange={() => {
               triggerSelectionHaptic();
               toggleSpatialAudio();
             }} 
-            trackColor={{ false: '#94A3B8', true: '#0284C7' }}
+            trackColor={{ false: '#C7D6C4', true: '#153E35' }}
             accessibilityRole="switch"
             accessibilityLabel="Spatial Audio Beeps"
             accessibilityHint="Plays audio alert tones for obstacles and hazards"
@@ -81,21 +84,21 @@ export const SettingsPanel = () => {
       </View>
 
       {/* 2. ACCESSIBILITY PREFERENCES */}
-      <View style={styles.accessibilitySubBox}>
+      <View style={[styles.accessibilitySubBox, dark && styles.dividerDark]}>
         <View style={styles.subSectionHeader}>
-          <Eye size={18} color="#0284C7" />
-          <Text style={styles.subSectionTitle} accessibilityRole="header">ACCESSIBILITY PREFERENCES</Text>
+          <Eye size={18} color={dark ? '#34D399' : '#153E35'} />
+          <Text style={[styles.subSectionTitle, dark && styles.subSectionTitleDark]} accessibilityRole="header">ACCESSIBILITY PREFERENCES</Text>
         </View>
 
         <View style={styles.settingItemColumn}>
-          <Text style={styles.settingLabel}>Text Font Scaling</Text>
+          <Text style={[styles.settingLabel, dark && styles.textDark]}>Text Font Scaling</Text>
           <View style={styles.rateBtnRow}>
             {(['normal', 'large', 'extraLarge'] as const).map((scale) => {
               const isActive = fontScale === scale;
               return (
                 <TouchableOpacity
                   key={scale}
-                  style={[styles.rateBtn, isActive && styles.rateBtnActive]}
+                  style={[styles.rateBtn, dark && styles.rateBtnDark, isActive && styles.rateBtnActive]}
                   onPress={() => {
                     triggerSelectionHaptic();
                     setFontScale(scale);
@@ -106,7 +109,7 @@ export const SettingsPanel = () => {
                   accessibilityLabel={`Text font size ${scale}`}
                   accessibilityHint="Adjusts text readability size across screens"
                 >
-                  <Text style={[styles.rateBtnText, isActive && styles.rateBtnTextActive]}>
+                  <Text style={[styles.rateBtnText, dark && styles.textDark, isActive && styles.rateBtnTextActive]}>
                     {scale.toUpperCase()}
                   </Text>
                 </TouchableOpacity>
@@ -115,8 +118,8 @@ export const SettingsPanel = () => {
           </View>
         </View>
 
-        <View style={styles.settingItem}>
-          <Text style={styles.settingLabel}>High Contrast Theme</Text>
+        <View style={[styles.settingItem, dark && styles.settingItemDark]}>
+          <Text style={[styles.settingLabel, dark && styles.textDark]}>High Contrast Theme</Text>
           <Switch 
             value={themeMode !== 'standard'}
             onValueChange={(val) => {
@@ -131,8 +134,8 @@ export const SettingsPanel = () => {
           />
         </View>
 
-        <View style={styles.settingItem}>
-          <Text style={styles.settingLabel}>Haptic Turn & Alert Feedback</Text>
+        <View style={[styles.settingItem, dark && styles.settingItemDark]}>
+          <Text style={[styles.settingLabel, dark && styles.textDark]}>Haptic Turn & Alert Feedback</Text>
           <Switch
             value={hapticFeedbackEnabled}
             onValueChange={toggleHapticFeedback}
@@ -159,10 +162,10 @@ export const SettingsPanel = () => {
       </View>
 
       {/* 3. VOICE & APP LANGUAGE (moved from primary nav into Settings) */}
-      <View style={styles.accessibilitySubBox}>
+      <View style={[styles.accessibilitySubBox, dark && styles.dividerDark]}>
         <View style={styles.subSectionHeader}>
-          <Globe size={18} color="#153E35" />
-          <Text style={styles.subSectionTitle}>VOICE & APP LANGUAGE</Text>
+          <Globe size={18} color={dark ? '#34D399' : '#153E35'} />
+          <Text style={[styles.subSectionTitle, dark && styles.subSectionTitleDark]}>VOICE & APP LANGUAGE</Text>
         </View>
 
         <View style={styles.langList}>
@@ -171,7 +174,7 @@ export const SettingsPanel = () => {
             return (
               <TouchableOpacity
                 key={lang.code}
-                style={[styles.langRow, isActive && styles.langRowActive]}
+                style={[styles.langRow, dark && styles.langRowDark, isActive && styles.langRowActive]}
                 onPress={() => {
                   triggerSelectionHaptic();
                   setActiveLanguageCode(lang.code);
@@ -182,7 +185,7 @@ export const SettingsPanel = () => {
                 accessibilityState={{ selected: isActive }}
               >
                 <Text style={{ fontSize: 18 }}>{lang.flag}</Text>
-                <Text style={[styles.langLabel, isActive && styles.langLabelActive]}>
+                <Text style={[styles.langLabel, dark && styles.textDark, isActive && styles.langLabelActive]}>
                   {lang.name}
                 </Text>
                 {isActive && <Check size={16} color="#FFFFFF" />}
@@ -197,16 +200,16 @@ export const SettingsPanel = () => {
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
     borderRadius: 24,
     padding: 18,
     borderWidth: 1.5,
-    borderColor: '#475569',
-    shadowColor: '#0284C7',
+    borderColor: '#C7D6C4',
+    shadowColor: '#0F2E27',
     shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.2,
+    shadowOpacity: 0.12,
     shadowRadius: 16,
-    elevation: 8,
+    elevation: 6,
     marginBottom: 16,
   },
   subSectionBox: {
@@ -216,7 +219,7 @@ const styles = StyleSheet.create({
     marginTop: 6,
     paddingTop: 12,
     borderTopWidth: 1.5,
-    borderTopColor: '#94A3B8',
+    borderTopColor: '#C7D6C4',
   },
   subSectionHeader: {
     flexDirection: 'row',
@@ -225,7 +228,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   subSectionTitle: {
-    color: '#0284C7',
+    color: '#153E35',
     fontSize: 12,
     fontWeight: '900',
     letterSpacing: 1.2,
@@ -236,13 +239,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 10,
     borderBottomWidth: 1,
-    borderBottomColor: '#94A3B8',
+    borderBottomColor: '#E4ECE2',
   },
   settingItemColumn: {
     paddingVertical: 8,
   },
   settingLabel: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 14,
     fontWeight: '800',
   },
@@ -253,16 +256,16 @@ const styles = StyleSheet.create({
   },
   rateBtn: {
     flex: 1,
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#E4ECE2',
     paddingVertical: 10,
     borderRadius: 14,
     alignItems: 'center',
   },
   rateBtnActive: {
-    backgroundColor: '#0284C7',
+    backgroundColor: '#153E35',
   },
   rateBtnText: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontWeight: '800',
     fontSize: 13,
   },
@@ -292,24 +295,47 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#E4ECE2',
     paddingHorizontal: 11,
     paddingVertical: 9,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#94A3B8',
+    borderColor: '#C7D6C4',
   },
   langRowActive: {
     backgroundColor: '#153E35',
     borderColor: '#153E35',
   },
   langLabel: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 13,
     fontWeight: '700',
   },
   langLabelActive: {
     color: '#FFFFFF',
     fontWeight: '800',
+  },
+  cardDark: {
+    backgroundColor: '#282E2B',
+    borderColor: '#36423D',
+  },
+  dividerDark: {
+    borderTopColor: '#36423D',
+  },
+  settingItemDark: {
+    borderBottomColor: '#36423D',
+  },
+  subSectionTitleDark: {
+    color: '#A7F3D0',
+  },
+  textDark: {
+    color: '#F1F1ED',
+  },
+  rateBtnDark: {
+    backgroundColor: '#1E2421',
+  },
+  langRowDark: {
+    backgroundColor: '#1E2421',
+    borderColor: '#36423D',
   },
 });

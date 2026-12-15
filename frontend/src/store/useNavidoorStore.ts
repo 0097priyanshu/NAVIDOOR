@@ -2362,7 +2362,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
   setDesignSystemOpen: (open) => set({ isDesignSystemOpen: open }),
 
   // Family Mode implementation
-  userRole: 'navidoor_user',
+  userRole: 'undecided',
   setUserRole: (role) => {
     set({ userRole: role, isProfileOpen: false });
     saveProfile(false);

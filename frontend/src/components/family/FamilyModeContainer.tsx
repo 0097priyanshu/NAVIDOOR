@@ -7,7 +7,8 @@ import {
   Text, 
   Dimensions, 
   PanResponder, 
-  Animated 
+  Animated,
+  useColorScheme,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
@@ -40,6 +41,9 @@ const FAMILY_WHEEL_ITEMS: WheelItem[] = [
 
 export const FamilyModeContainer: React.FC = () => {
   const [activeTab, setActiveTab] = useState<TabType>('home');
+  const appearance = useNavidoorStore((s) => s.appearance);
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
 
   const activeIndex = Math.max(0, FAMILY_WHEEL_ITEMS.findIndex((item) => item.id === activeTab));
 
@@ -138,7 +142,7 @@ export const FamilyModeContainer: React.FC = () => {
 
   return (
     <SafeAreaView 
-      style={styles.container}
+      style={[styles.container, dark && { backgroundColor: '#161615' }]}
       {...screenPanResponder.panHandlers}
     >
       {/* Active Tab Content Area */}
@@ -151,7 +155,7 @@ export const FamilyModeContainer: React.FC = () => {
 
       {/* Continuous Semi-Circle Arc Wheel Navbar */}
       <View style={styles.wheelRootContainer} pointerEvents="box-none">
-        <View style={styles.bottomCurvedDock} {...wheelPanResponder.panHandlers}>
+        <View style={[styles.bottomCurvedDock, dark && { backgroundColor: '#1E2421', borderColor: '#36423D' }]} {...wheelPanResponder.panHandlers}>
           {visibleIndices.map((idx, posIndex) => {
             const item = FAMILY_WHEEL_ITEMS[idx];
             const offset = posIndex - 2;
@@ -165,11 +169,13 @@ export const FamilyModeContainer: React.FC = () => {
             const opacity = isActive ? 1.0 : offset === -1 || offset === 1 ? 0.88 : 0.58;
 
             const badgeBg = isActive 
-              ? (item.isAlert ? '#E11D48' : '#0284C7') 
-              : '#94A3B8';
+              ? (item.isAlert ? '#E11D48' : '#153E35') 
+              : (dark ? '#282E2B' : '#E4ECE2');
 
-            const iconColor = isActive ? '#FFFFFF' : '#0F172A';
-            const labelColor = isActive ? (item.isAlert ? '#E11D48' : '#0284C7') : '#0F172A';
+            const iconColor = isActive ? '#FFFFFF' : (dark ? '#F1F1ED' : '#0F2E27');
+            const labelColor = isActive
+              ? (item.isAlert ? '#E11D48' : (dark ? '#A7F3D0' : '#153E35'))
+              : (dark ? '#A8B8B0' : '#0F2E27');
 
             return (
               <Animated.View
@@ -215,7 +221,7 @@ export const FamilyModeContainer: React.FC = () => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#64748B',
+    backgroundColor: '#F7F5EE',
   },
   screenContent: {
     flex: 1,
@@ -236,13 +242,13 @@ const styles = StyleSheet.create({
     height: 92,
     borderTopLeftRadius: 38,
     borderTopRightRadius: 38,
-    backgroundColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
     borderWidth: 1.5,
-    borderColor: '#64748B',
+    borderColor: '#C7D6C4',
     justifyContent: 'center',
     alignItems: 'center',
     overflow: 'hidden',
-    shadowColor: '#0284C7',
+    shadowColor: '#0F2E27',
     shadowOffset: { width: 0, height: -8 },
     shadowOpacity: 0.15,
     shadowRadius: 16,

@@ -91,7 +91,7 @@ export default function App() {
       console.log(`[ScreenTap] 🚨 TRIPLE TAP CONFIRMED! Triggering Emergency SOS alert...`);
       try {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-      } catch (e) {}
+      } catch (e) { }
 
       const store = useNavidoorStore.getState();
       if (!store.isSosModalOpen) {
@@ -148,13 +148,13 @@ export default function App() {
           // Swiped LEFT -> Move to NEXT section
           try {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-          } catch (e) {}
+          } catch (e) { }
           cycleNextMode();
         } else if (gestureState.dx > 20) {
           // Swiped RIGHT -> Move to PREVIOUS section
           try {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-          } catch (e) {}
+          } catch (e) { }
           cyclePrevMode();
         }
       },
@@ -218,7 +218,7 @@ export default function App() {
 
   return (
     <SafeAreaProvider>
-      <View style={styles.outerContainer} {...panResponder.panHandlers}>
+      <View style={[styles.outerContainer, dark && { backgroundColor: '#161615' }]} {...panResponder.panHandlers}>
         {renderContent()}
       </View>
     </SafeAreaProvider>
@@ -228,12 +228,12 @@ export default function App() {
 const styles = StyleSheet.create({
   outerContainer: {
     flex: 1,
-    backgroundColor: '#64748B',
+    backgroundColor: '#F7F5EE',
   },
   rootContainer: {
     flex: 1,
     position: 'relative',
     overflow: 'hidden',
-    backgroundColor: '#64748B',
+    backgroundColor: '#F7F5EE',
   },
 });

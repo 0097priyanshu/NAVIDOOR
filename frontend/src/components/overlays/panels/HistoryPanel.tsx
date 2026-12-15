@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, useColorScheme } from 'react-native';
 import { Bookmark, RefreshCw } from 'lucide-react-native';
 import { useNavidoorStore } from '../../../store/useNavidoorStore';
 
@@ -26,19 +26,21 @@ function formatScanTime(isoDate?: string): string {
 }
 
 export const HistoryPanel = () => {
-  const { ocrHistory, speak, refreshOcrHistory, isSyncingData } = useNavidoorStore();
+  const { ocrHistory, speak, refreshOcrHistory, isSyncingData, appearance } = useNavidoorStore();
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
 
   return (
-    <View style={styles.card}>
+    <View style={[styles.card, dark && styles.cardDark]}>
       <View style={styles.headerRow}>
-        <Text style={styles.headerTitle}>RECENT OCR & VOICE HISTORY ({ocrHistory.length})</Text>
+        <Text style={[styles.headerTitle, dark && styles.textDark]}>RECENT OCR & VOICE HISTORY ({ocrHistory.length})</Text>
         <TouchableOpacity
-          style={styles.refreshBtn}
+          style={[styles.refreshBtn, dark && styles.refreshBtnDark]}
           onPress={() => refreshOcrHistory()}
           accessibilityLabel="Sync reading history from server"
         >
-          <RefreshCw size={15} color="#0284C7" />
-          <Text style={styles.refreshText}>{isSyncingData ? 'SYNCING' : 'SYNC'}</Text>
+          <RefreshCw size={15} color={dark ? '#A7F3D0' : '#153E35'} />
+          <Text style={[styles.refreshText, dark && { color: '#A7F3D0' }]}>{isSyncingData ? 'SYNCING' : 'SYNC'}</Text>
         </TouchableOpacity>
       </View>
 
@@ -49,16 +51,16 @@ export const HistoryPanel = () => {
           return (
             <TouchableOpacity
               key={item.id}
-              style={styles.historyItem}
+              style={[styles.historyItem, dark && styles.historyItemDark]}
               onPress={() => speak(title, true)}
               accessibilityLabel={`Replay scan: ${title}`}
             >
-              <Bookmark size={18} color="#0284C7" />
+              <Bookmark size={18} color={dark ? '#34D399' : '#153E35'} />
               <View style={styles.historyTextGroup}>
-                <Text style={styles.historyTitle} numberOfLines={2}>
+                <Text style={[styles.historyTitle, dark && styles.textDark]} numberOfLines={2}>
                   {title}
                 </Text>
-                <Text style={styles.historyTime}>
+                <Text style={[styles.historyTime, dark && styles.textMutedDark]}>
                   {formatScanTime(item.createdAt)} • {catLabel}
                 </Text>
               </View>
@@ -67,9 +69,9 @@ export const HistoryPanel = () => {
         })
       ) : (
         <View style={styles.emptyBox}>
-          <Bookmark size={24} color="#64748B" />
-          <Text style={styles.emptyTitle}>No saved scans yet</Text>
-          <Text style={styles.emptySubtitle}>
+          <Bookmark size={24} color={dark ? '#A8B8B0' : '#52655D'} />
+          <Text style={[styles.emptyTitle, dark && styles.textDark]}>No saved scans yet</Text>
+          <Text style={[styles.emptySubtitle, dark && styles.textMutedDark]}>
             Switch to READ mode and scan any signboard, medicine label, or document to save it here.
           </Text>
         </View>
@@ -80,16 +82,16 @@ export const HistoryPanel = () => {
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
     borderRadius: 24,
     padding: 18,
     borderWidth: 1.5,
-    borderColor: '#475569',
-    shadowColor: '#0284C7',
+    borderColor: '#C7D6C4',
+    shadowColor: '#0F2E27',
     shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.2,
+    shadowOpacity: 0.12,
     shadowRadius: 16,
-    elevation: 8,
+    elevation: 6,
     marginBottom: 16,
   },
   headerRow: {
@@ -99,7 +101,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   headerTitle: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 12,
     fontWeight: '900',
     letterSpacing: 0.8,
@@ -108,39 +110,39 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#E4ECE2',
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#94A3B8',
+    borderColor: '#C7D6C4',
   },
   refreshText: {
-    color: '#0284C7',
+    color: '#153E35',
     fontSize: 11,
     fontWeight: '800',
   },
   historyItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#E4ECE2',
     padding: 14,
     borderRadius: 16,
     gap: 12,
     marginBottom: 10,
     borderWidth: 1,
-    borderColor: '#94A3B8',
+    borderColor: '#C7D6C4',
   },
   historyTextGroup: {
     flex: 1,
   },
   historyTitle: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontWeight: '800',
     fontSize: 14,
   },
   historyTime: {
-    color: '#334155',
+    color: '#475D53',
     fontSize: 12,
     marginTop: 2,
   },
@@ -150,14 +152,32 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   emptyTitle: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 14,
     fontWeight: '800',
   },
   emptySubtitle: {
-    color: '#334155',
+    color: '#475D53',
     fontSize: 12,
     textAlign: 'center',
     lineHeight: 17,
+  },
+  cardDark: {
+    backgroundColor: '#282E2B',
+    borderColor: '#36423D',
+  },
+  refreshBtnDark: {
+    backgroundColor: '#1E2421',
+    borderColor: '#36423D',
+  },
+  historyItemDark: {
+    backgroundColor: '#1E2421',
+    borderColor: '#36423D',
+  },
+  textDark: {
+    color: '#F1F1ED',
+  },
+  textMutedDark: {
+    color: '#A8B8B0',
   },
 });

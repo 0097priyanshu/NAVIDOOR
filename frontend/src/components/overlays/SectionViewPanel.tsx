@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, StyleSheet, ScrollView, PanResponder, Platform } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, PanResponder, Platform, useColorScheme } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { COLORS } from '../../theme/designSystem';
@@ -27,7 +27,9 @@ const PANEL_TITLES: Record<string, string> = {
 };
 
 export const SectionViewPanel: React.FC = () => {
-  const { activeMode } = useNavidoorStore();
+  const { activeMode, appearance } = useNavidoorStore();
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
   const insets = useSafeAreaInsets();
 
   const isPanelMode = ['settings', 'languages', 'history', 'family', 'location', 'emergency', 'medical', 'medicine'].includes(activeMode);
@@ -58,8 +60,8 @@ export const SectionViewPanel: React.FC = () => {
       <View style={styles.panelInner}>
         {/* Centered Top Header Pill */}
         <View style={styles.topHeaderBar}>
-          <View style={styles.topHeaderPill}>
-            <Text style={styles.topHeaderTag}>
+          <View style={[styles.topHeaderPill, dark && styles.topHeaderPillDark]}>
+            <Text style={[styles.topHeaderTag, dark && styles.topHeaderTagDark]}>
               {PANEL_TITLES[activeMode] || `${activeMode.toUpperCase()} PANEL`}
             </Text>
           </View>
@@ -108,12 +110,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 6,
   },
+  topHeaderPillDark: {
+    backgroundColor: '#282E2B',
+    borderColor: '#36423D',
+  },
   topHeaderTag: {
     color: COLORS.forestGreen,
     fontSize: 12,
     fontWeight: '900',
     letterSpacing: 1.1,
     textAlign: 'center',
+  },
+  topHeaderTagDark: {
+    color: '#A7F3D0',
   },
   scrollArea: {
     flex: 1,

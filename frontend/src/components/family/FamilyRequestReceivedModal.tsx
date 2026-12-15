@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Modal } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Modal, useColorScheme } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { socketClient } from '../../services/socketClient';
 import { familyPairingService } from '../../services/familyPairingService';
@@ -16,8 +16,11 @@ export const FamilyRequestReceivedModal: React.FC = () => {
     setFamilyConnectionStatus, 
     setFamilyConnectedUserData, 
     setFamilyConnectedUserPhone,
-    setActivePairingConnection 
+    setActivePairingConnection,
+    appearance,
   } = useNavidoorStore();
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
 
   const [pendingRequest, setPendingRequest] = useState<{
     connectionId?: string;
@@ -147,18 +150,18 @@ export const FamilyRequestReceivedModal: React.FC = () => {
   return (
     <Modal visible={!!pendingRequest} transparent statusBarTranslucent animationType="fade">
       <View style={styles.backdrop}>
-        <View style={styles.card}>
-          <View style={styles.header}>
-            <Users size={32} color="#0284C7" />
-            <Text style={styles.title}>CONNECTION REQUEST</Text>
+        <View style={[styles.card, dark && styles.cardDark]}>
+          <View style={[styles.header, dark && { borderBottomColor: '#36423D' }]}>
+            <Users size={32} color={dark ? '#34D399' : '#153E35'} />
+            <Text style={[styles.title, dark && styles.textDark]}>CONNECTION REQUEST</Text>
           </View>
 
-          <Text style={styles.message}>
-            <Text style={styles.boldText}>{pendingRequest.familyName}</Text> wants to connect with you as a{' '}
-            <Text style={styles.boldText}>{pendingRequest.relationship}</Text>.
+          <Text style={[styles.message, dark && styles.textDark]}>
+            <Text style={[styles.boldText, dark && { color: '#34D399' }]}>{pendingRequest.familyName}</Text> wants to connect with you as a{' '}
+            <Text style={[styles.boldText, dark && { color: '#34D399' }]}>{pendingRequest.relationship}</Text>.
           </Text>
 
-          <Text style={styles.subMessage}>
+          <Text style={[styles.subMessage, dark && styles.textMutedDark]}>
             They will be able to monitor your location and receive emergency SOS alerts.
           </Text>
 
@@ -194,7 +197,7 @@ export const FamilyRequestReceivedModal: React.FC = () => {
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: '#64748B',
+    backgroundColor: 'rgba(15, 46, 39, 0.72)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 16,
@@ -202,14 +205,14 @@ const styles = StyleSheet.create({
   card: {
     width: '100%',
     maxWidth: 420,
-    backgroundColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
     borderRadius: 24,
     borderWidth: 2.5,
-    borderColor: '#0284C7',
+    borderColor: '#153E35',
     padding: 24,
-    shadowColor: '#000000',
+    shadowColor: '#0F2E27',
     shadowOffset: { width: 0, height: 12 },
-    shadowOpacity: 0.3,
+    shadowOpacity: 0.2,
     shadowRadius: 20,
     elevation: 15,
   },
@@ -219,28 +222,28 @@ const styles = StyleSheet.create({
     gap: 12,
     marginBottom: 16,
     borderBottomWidth: 1.5,
-    borderBottomColor: '#94A3B8',
+    borderBottomColor: '#C7D6C4',
     paddingBottom: 10,
   },
   title: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 16,
     fontWeight: '900',
     letterSpacing: 1.5,
   },
   message: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 18,
     fontWeight: '700',
     lineHeight: 24,
     marginBottom: 10,
   },
   boldText: {
-    color: '#0284C7',
+    color: '#153E35',
     fontWeight: '900',
   },
   subMessage: {
-    color: '#334155',
+    color: '#475D53',
     fontSize: 13,
     fontWeight: '600',
     lineHeight: 18,
@@ -261,7 +264,7 @@ const styles = StyleSheet.create({
     minHeight: 64,
   },
   acceptBtn: {
-    backgroundColor: '#10B981',
+    backgroundColor: '#153E35',
   },
   rejectBtn: {
     backgroundColor: '#E11D48',
@@ -271,5 +274,15 @@ const styles = StyleSheet.create({
     fontWeight: '900',
     fontSize: 15,
     letterSpacing: 1,
+  },
+  cardDark: {
+    backgroundColor: '#282E2B',
+    borderColor: '#36423D',
+  },
+  textDark: {
+    color: '#F1F1ED',
+  },
+  textMutedDark: {
+    color: '#A8B8B0',
   },
 });
