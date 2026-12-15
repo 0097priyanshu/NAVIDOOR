@@ -16,8 +16,17 @@ const yoloClientService = require('./services/yoloClientService');
 const ocrClientService = require('./services/ocrClientService');
 const ocrSemanticService = require('./services/ocrSemanticService');
 const databaseService = require('./services/databaseService');
+const {
+  MedicationValidationError,
+  buildScheduleForDate,
+  computeAdherenceStats,
+  getLocalDateKey,
+} = require('./services/medicationScheduleService');
 const { checkDatabaseHealth } = require('./lib/prisma');
 const { setupSocketIO } = require('./services/socketService');
+const { createPlaceSearchHandler, placeSearchService } = require('./services/placeSearchService');
+const { createNearbyFacilitiesHandler, nearbyFacilitiesService } = require('./services/nearbyFacilitiesService');
+const { createRouteHandler, createRoutesHandler, routeService } = require('./services/routeService');
 
 const app = express();
 const PORT = process.env.PORT || 5001;
@@ -62,7 +71,11 @@ const io = new Server(server, {
 
 setupSocketIO(io);
 
-// 1. Health check endpoint
+// 1. Health & fast ping check endpoints
+app.get('/api/ping', (_req, res) => {
+  res.json({ ok: true });
+});
+
 app.get('/api/health', async (req, res) => {
   const [indicf5Status, yoloStatus, ocrStatus, dbStatus] = await Promise.all([
     indicf5Service.checkStatus(),
@@ -86,6 +99,11 @@ app.get('/api/health', async (req, res) => {
     databaseProvider: dbStatus.provider,
   });
 });
+
+app.get('/api/places/search', createPlaceSearchHandler(placeSearchService));
+app.get('/api/places/nearby', createNearbyFacilitiesHandler(nearbyFacilitiesService));
+app.post('/api/navigation/route', createRouteHandler(routeService));
+app.post('/api/navigation/routes', createRoutesHandler(routeService));
 
 // 1.1 Vision AI & YOLO Detection endpoints (Supports both /api/vision and /api/yolo paths)
 app.get('/api/yolo/health', async (req, res) => {
@@ -722,7 +740,12 @@ app.delete('/api/emergency-contacts/:id', async (req, res) => {
 app.get('/api/medicines', async (req, res) => {
   try {
     const medicines = await databaseService.listMedications(req.query.phone);
-    res.json({ success: true, medicines });
+    const dateKey = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
+      ? req.query.date
+      : getLocalDateKey();
+    const schedule = buildScheduleForDate(medicines, dateKey, new Date());
+    const adherence = computeAdherenceStats(medicines, new Date());
+    res.json({ success: true, medicines, schedule, adherence });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -733,17 +756,49 @@ app.post('/api/medicines', async (req, res) => {
     const medicine = await databaseService.addMedication(req.body || {});
     res.json({ success: true, medicine });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    const status = err instanceof MedicationValidationError ? err.status : 500;
+    res.status(status).json({ success: false, error: err.message, code: err.code || 'MEDICATION_CREATE_FAILED' });
   }
 });
 
-app.post('/api/medicines/:id/confirm', async (req, res) => {
+app.put('/api/medicines/:id', async (req, res) => {
+  try {
+    const medicine = await databaseService.updateMedication(req.params.id, req.body || {});
+    if (!medicine) return res.status(404).json({ success: false, error: 'Medication not found' });
+    res.json({ success: true, medicine });
+  } catch (err) {
+    const status = err instanceof MedicationValidationError ? err.status : 500;
+    res.status(status).json({ success: false, error: err.message, code: err.code || 'MEDICATION_UPDATE_FAILED' });
+  }
+});
+
+const handleDoseAction = async (req, res) => {
   try {
     const result = await databaseService.confirmMedicationTaken({
       medicationId: req.params.id,
       status: req.body?.status || 'TAKEN',
+      scheduledDate: req.body?.scheduledDate,
+      scheduledTime: req.body?.scheduledTime,
+      snoozeMinutes: req.body?.snoozeMinutes,
+      note: req.body?.note,
     });
     if (!result) return res.status(404).json({ success: false, error: 'Medication not found' });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    const status = err instanceof MedicationValidationError ? err.status : 500;
+    res.status(status).json({ success: false, error: err.message, code: err.code || 'DOSE_ACTION_FAILED' });
+  }
+};
+
+app.post('/api/medicines/:id/confirm', handleDoseAction);
+app.post('/api/medicines/:id/dose', handleDoseAction);
+
+app.post('/api/medicines/sync-missed', async (req, res) => {
+  try {
+    const result = await databaseService.syncMissedDoses({
+      phone: req.body?.phone,
+      dateKey: req.body?.dateKey,
+    });
     res.json({ success: true, ...result });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });

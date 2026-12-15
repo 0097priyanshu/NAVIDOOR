@@ -2,6 +2,17 @@ import { FontScale, ThemeMode } from '../types';
 
 // Prominent Slate Light Gray + Electric Cyan Palette
 export const COLORS = {
+  // Forest Green & Warm Off-White Accessibility Theme
+  forestGreen: '#153E35',
+  forestGreenDark: '#0F2E27',
+  forestGreenMid: '#1F5649',
+  sageCard: '#E4ECE2',
+  sageBorder: '#C7D6C4',
+  warmCreamBg: '#F7F5EE',
+  warmCreamPill: '#F5F2E8',
+  coralSos: '#D9533F',
+  oliveMuted: '#52655D',
+
   // Electric Cyan Core Palette
   cyanPrimary: '#0284C7',
   cyanLight: '#38BDF8',

@@ -1,6 +1,9 @@
 import React from 'react';
-import { View, Text, StyleSheet, ScrollView, PanResponder } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, PanResponder, Platform } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
+import { COLORS } from '../../theme/designSystem';
+import { FOOTER_NAV_BASE_HEIGHT } from '../navigation/RotatingAIModeWheel';
 
 // Import all modular panels
 import { SettingsPanel } from './panels/SettingsPanel';
@@ -10,13 +13,24 @@ import { HistoryPanel } from './panels/HistoryPanel';
 import { FamilyPanel } from './panels/FamilyPanel';
 import { LocationPanel } from './panels/LocationPanel';
 import { MedicalInfoPanel } from './panels/MedicalInfoPanel';
+import { MedicineAssistantPanel } from './panels/MedicineAssistantPanel';
+
+const PANEL_TITLES: Record<string, string> = {
+  settings: 'SETTINGS & LANGUAGE',
+  emergency: 'EMERGENCY CONTACTS',
+  medical: 'MEDICAL ID & MEDICINES',
+  medicine: 'MEDICINE ASSISTANT',
+  languages: 'VOICE LANGUAGE',
+  history: 'SCAN HISTORY',
+  location: 'NEARBY & LIVE GPS',
+  family: 'FAMILY COMPANION',
+};
 
 export const SectionViewPanel: React.FC = () => {
   const { activeMode } = useNavidoorStore();
+  const insets = useSafeAreaInsets();
 
-  // 'medicine' mode keeps camera open for prescription scanning.
-  // 'medical' mode shows the Medical Info panel (Blood Group, Allergies, Medications Add/Delete).
-  const isPanelMode = ['settings', 'languages', 'history', 'family', 'location', 'emergency', 'medical'].includes(activeMode);
+  const isPanelMode = ['settings', 'languages', 'history', 'family', 'location', 'emergency', 'medical', 'medicine'].includes(activeMode);
 
   const panResponder = React.useRef(
     PanResponder.create({
@@ -37,22 +51,31 @@ export const SectionViewPanel: React.FC = () => {
 
   if (!isPanelMode) return null;
 
-  return (
-    <View style={styles.panelContainer} {...panResponder.panHandlers}>
-      {/* Centered Top Header Bar */}
-      <View style={styles.topHeaderBar}>
-        <Text style={styles.topHeaderTag}>{activeMode.toUpperCase()} PANEL</Text>
-      </View>
+  const bottomSpace = FOOTER_NAV_BASE_HEIGHT + Math.max(insets.bottom, Platform.OS === 'web' ? 6 : 8) + 10;
 
-      <ScrollView style={styles.scrollArea} showsVerticalScrollIndicator={false}>
-        {activeMode === 'settings' && <SettingsPanel />}
-        {activeMode === 'emergency' && <EmergencyPanel />}
-        {activeMode === 'medical' && <MedicalInfoPanel />}
-        {activeMode === 'languages' && <LanguagesPanel />}
-        {activeMode === 'history' && <HistoryPanel />}
-        {activeMode === 'location' && <LocationPanel />}
-        {activeMode === 'family' && <FamilyPanel />}
-      </ScrollView>
+  return (
+    <View style={[styles.panelContainer, { bottom: bottomSpace }]} {...panResponder.panHandlers}>
+      <View style={styles.panelInner}>
+        {/* Centered Top Header Pill */}
+        <View style={styles.topHeaderBar}>
+          <View style={styles.topHeaderPill}>
+            <Text style={styles.topHeaderTag}>
+              {PANEL_TITLES[activeMode] || `${activeMode.toUpperCase()} PANEL`}
+            </Text>
+          </View>
+        </View>
+
+        <ScrollView style={styles.scrollArea} showsVerticalScrollIndicator={false}>
+          {activeMode === 'settings' && <SettingsPanel />}
+          {activeMode === 'emergency' && <EmergencyPanel />}
+          {activeMode === 'medical' && <MedicalInfoPanel />}
+          {activeMode === 'medicine' && <MedicineAssistantPanel />}
+          {activeMode === 'languages' && <LanguagesPanel />}
+          {activeMode === 'history' && <HistoryPanel />}
+          {activeMode === 'location' && <LocationPanel />}
+          {activeMode === 'family' && <FamilyPanel />}
+        </ScrollView>
+      </View>
     </View>
   );
 };
@@ -60,11 +83,16 @@ export const SectionViewPanel: React.FC = () => {
 const styles = StyleSheet.create({
   panelContainer: {
     position: 'absolute',
-    top: 70,
+    top: Platform.OS === 'ios' ? 106 : (Platform.OS === 'android' ? 88 : 68),
     left: 16,
     right: 16,
-    bottom: 210,
     zIndex: 40,
+    alignItems: 'center',
+  },
+  panelInner: {
+    flex: 1,
+    width: '100%',
+    maxWidth: 540,
   },
   topHeaderBar: {
     flexDirection: 'row',
@@ -72,11 +100,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 12,
   },
+  topHeaderPill: {
+    backgroundColor: '#FAF8F2',
+    borderWidth: 1,
+    borderColor: '#D4E0D2',
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+  },
   topHeaderTag: {
-    color: '#0284C7',
-    fontSize: 13,
+    color: COLORS.forestGreen,
+    fontSize: 12,
     fontWeight: '900',
-    letterSpacing: 1.5,
+    letterSpacing: 1.1,
     textAlign: 'center',
   },
   scrollArea: {

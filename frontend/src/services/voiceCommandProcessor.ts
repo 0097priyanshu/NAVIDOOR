@@ -1,3 +1,4 @@
+import { isNavigationModeCommand, parseNavIntent } from './navigation/navIntent';
 import { NavMode, SupportedLanguageCode, ThemeMode, FontScale } from '../types';
 
 export interface CommandParseResult {
@@ -132,6 +133,55 @@ export function isValidUserTranscription(text: string): boolean {
     return false;
   }
   return true;
+}
+
+/** Returns the existing SOS action before ordinary commands are considered. */
+export function parseEmergencyCommand(query: string): CommandParseResult | null {
+  const q = (query || '').trim().toLocaleLowerCase();
+  if (!q) return null;
+  const normalized = q.replace(/[.,!?;:]/g, ' ').replace(/\s+/g, ' ');
+
+  const isDestinationRequest = parseNavIntent(q, { status: 'IDLE' })?.type === 'SET_DESTINATION';
+  const hasTaskHelpRequest =
+    /\b(?:help me|i need help)\s+(?:to\s+)?(?:find|read|search|navigate|go\s+to)\b/.test(normalized) ||
+    /(?:ढूंढने|ढूँढने|खोजने|पढ़ने|पढने|नेविगेट करने|जाने)\s+में\s+(?:(?:कृपया\s+)?(?:मुझे|मेरी)\s+)?(?:मदद\s+चाहिए|मदद\s+करो|मदद\s+करें)/u.test(normalized);
+  const hasDangerSignal =
+    /\b(?:fell|fallen|fall|hurt|injured|bleed(?:ing)?|attack(?:ed|ing)?)\b/.test(normalized) ||
+    /(?:बचाओ|घायल|चोट|खून बह|हमला)/u.test(normalized);
+  const suppressTaskHelpDistress = hasTaskHelpRequest && !hasDangerSignal;
+  const helpDistressPhrases = new Set([
+    'help me', 'i need help', 'मुझे मदद चाहिए', 'मदद करो', 'मदत करा', 'मेरी मदद करें', 'मेरी मदद करो',
+  ]);
+  const matchesDistress = (phrase: string) =>
+    normalized.includes(phrase) && !(suppressTaskHelpDistress && helpDistressPhrases.has(phrase));
+
+  // Distress terms win anywhere, except clear task-help wording without a danger signal.
+  const distress = [
+    'sos', 'help me', 'call help', 'i need help', 'save me', 'emergency help',
+    'आणीबाणी', 'मदत करा', 'वाचवा', 'आपातकालीन मदद', 'मदद करो', 'बचाओ', 'मुझे मदद चाहिए', 'मेरी मदद करें', 'मेरी मदद करो', 'एसओएस',
+  ];
+  const openSosRequest = /(?:open|show).*sos/.test(normalized) || normalized === 'sos screen';
+  const otherDistress = distress
+    .filter((phrase) => phrase !== 'sos' && phrase !== 'एसओएस')
+    .some(matchesDistress) ||
+    /call.*(?:police|ambulance|911|112|help)/.test(normalized) ||
+    /(?:trigger|send|call).*sos|sos.*alert/.test(normalized) ||
+    (normalized.includes('emergency') && !(isDestinationRequest && normalized.includes('emergency')));
+  // Keep the existing explicit "open/show SOS" modal command unless the sentence also contains distress.
+  if (openSosRequest && !otherDistress) return { isCommand: true, action: 'openSosModal' };
+
+  if (distress.some(matchesDistress) ||
+      /call.*(?:police|ambulance|911|112|help)/.test(normalized) ||
+      /(?:trigger|send|call).*sos|sos.*alert/.test(normalized)) {
+    return { isCommand: true, action: 'triggerSosAlert' };
+  }
+
+  // "Emergency" is an SOS trigger except when it is only part of a requested place name.
+  if ((normalized.includes('emergency') || normalized.includes('आपातकाल') || normalized === 'help' || normalized.includes('urgent')) &&
+      !(isDestinationRequest && (normalized.includes('emergency') || normalized.includes('आपातकाल')))) {
+    return { isCommand: true, action: 'triggerSosAlert' };
+  }
+  return null;
 }
 
 export class VoiceCommandProcessor {
@@ -411,8 +461,7 @@ export class VoiceCommandProcessor {
     }
 
     if (
-      q.includes('navigate') || q.includes('navigation') || q.includes('guide') || q.includes('path') || q.includes('walk') || q.includes('route') ||
-      q.includes('नेविगेट') || q.includes('नेविगेशन') || q.includes('नेव्हिगेशन') || q.includes('नेव्हिगेट') || q.includes('मार्ग') || q.includes('रास्ता') || q.includes('रस्ता') || q.includes('दिशा') ||
+      isNavigationModeCommand(q) || q.includes('नेव्हिगेशन') || q.includes('नेव्हिगेट') || q.includes('मार्ग') || q.includes('रस्ता') ||
       q.includes('નેવિગેશન') || q.includes('નેવિગેટ') || q.includes('રસ્તો') || q.includes('માર્ગ') || q.includes('வழி') || q.includes('பாதை') ||
       q.includes('నేవిగేషన్') || q.includes('మార్గం') || q.includes('దారి') || q.includes('ನೇವಿಗೇಷನ್') || q.includes('ದಾರಿ') || q.includes('നാവിഗേഷൻ') || q.includes('വഴി') || q.includes('নেভিগেশন')
     ) {
@@ -438,9 +487,16 @@ export class VoiceCommandProcessor {
     }
 
     if (
-      q === 'home' || q === 'main' || q.includes('home screen') || q.includes('main screen') || q.includes('assist mode') ||
-      q === 'होम' || q === 'मुख्य' || q.includes('होम स्क्रीन') || q.includes('मुख्य स्क्रीन') || q.includes('असिस्टेंट') || q.includes('सहायता') || q.includes('मदत') ||
+      q === 'home' || q === 'main' || q.includes('home screen') || q.includes('main screen') ||
+      q === 'होम' || q === 'मुख्य' || q.includes('होम स्क्रीन') || q.includes('मुख्य स्क्रीन') ||
       q === 'હોમ' || q === 'મુખ્ય' || q.includes('முகப்பு') || q.includes('హోమ్') || q.includes('ಹೋಮ್') || q.includes('ഹോം')
+    ) {
+      return { isCommand: true, action: 'switchMode', targetMode: 'home' };
+    }
+
+    if (
+      q.includes('assist mode') || q.includes('vision mode') ||
+      q.includes('असिस्टेंट') || q.includes('सहायता') || q.includes('मदत')
     ) {
       return { isCommand: true, action: 'switchMode', targetMode: 'assist' };
     }

@@ -13,6 +13,7 @@ export const FamilyPanel: React.FC = () => {
     familyConnectedUserData,
     familyConnectedUserPhone,
     disconnectActivePairing,
+    setUserRole,
     speak
   } = useNavidoorStore();
 
@@ -100,7 +101,21 @@ export const FamilyPanel: React.FC = () => {
           <Text style={styles.familyBtnText}>OPEN COMPANION CONTROLS</Text>
         </TouchableOpacity>
 
-        {/* 3. Disconnect Button if active */}
+        {/* 3. Open Family Caregiver Portal / Switch Role */}
+        <TouchableOpacity
+          style={styles.caregiverPortalBtn}
+          onPress={() => {
+            try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); } catch (e) {}
+            setUserRole('family_member');
+          }}
+          accessibilityLabel="Open Family Member Caregiver Portal"
+          accessibilityRole="button"
+        >
+          <Users size={20} color="#153E35" />
+          <Text style={styles.caregiverPortalBtnText}>SWITCH TO FAMILY CAREGIVER PORTAL</Text>
+        </TouchableOpacity>
+
+        {/* 4. Disconnect Button if active */}
         {isConnected && (
           <TouchableOpacity 
             style={styles.disconnectBtn}
@@ -209,6 +224,24 @@ const styles = StyleSheet.create({
   },
   familyBtnText: {
     color: '#FFFFFF',
+    fontWeight: '900',
+    fontSize: 13,
+    letterSpacing: 0.5,
+  },
+  caregiverPortalBtn: {
+    backgroundColor: '#E4ECE2',
+    borderWidth: 1.5,
+    borderColor: '#153E35',
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingVertical: 15,
+    borderRadius: ACCESSIBILITY.borderRadiusButton,
+    gap: 10,
+    minHeight: ACCESSIBILITY.minTouchTargetSize,
+  },
+  caregiverPortalBtnText: {
+    color: '#153E35',
     fontWeight: '900',
     fontSize: 13,
     letterSpacing: 0.5,

@@ -14,6 +14,7 @@ export const FamilyProfileTab: React.FC = () => {
     setFamilyConnectedUserPhone, 
     setFamilyConnectedUserData,
     setUserRole, 
+    setActiveMode,
     setIsFirstTimeUser,
     disconnectActivePairing,
   } = useNavidoorStore();
@@ -37,13 +38,20 @@ export const FamilyProfileTab: React.FC = () => {
     // Disconnect socket
     socketClient.disconnect();
 
-    // Clear state
+    // Clear state and return to NAVIDOOR Home Screen
     setFamilyUser(null);
     setFamilyConnectedUserPhone(null);
     setFamilyConnectedUserData(null);
     setFamilyConnectionStatus('idle');
-    setUserRole('undecided');
+    setUserRole('navidoor_user');
+    setActiveMode('home');
     setIsFirstTimeUser(false);
+  };
+
+  const handleSwitchToNavidoorUser = () => {
+    triggerHaptic();
+    setUserRole('navidoor_user');
+    setActiveMode('home');
   };
 
   return (
@@ -195,6 +203,28 @@ export const FamilyProfileTab: React.FC = () => {
           <Switch value={true} onValueChange={() => {}} trackColor={{ false: '#94A3B8', true: '#0284C7' }} />
         </View>
       </View>
+
+      {/* Switch Role Button (preserves caregiver login session) */}
+      <TouchableOpacity
+        style={{
+          flexDirection: 'row',
+          justifyContent: 'center',
+          alignItems: 'center',
+          backgroundColor: '#E4ECE2',
+          borderWidth: 1.5,
+          borderColor: '#153E35',
+          borderRadius: 16,
+          paddingVertical: 14,
+          marginBottom: 12,
+          gap: 8,
+        }}
+        onPress={handleSwitchToNavidoorUser}
+        accessibilityLabel="Switch to NAVIDOOR User Home Screen"
+        accessibilityRole="button"
+      >
+        <User size={18} color="#153E35" />
+        <Text style={{ color: '#153E35', fontWeight: '900', fontSize: 13 }}>SWITCH TO NAVIDOOR USER HOME</Text>
+      </TouchableOpacity>
 
       {/* Logout Button */}
       <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout}>

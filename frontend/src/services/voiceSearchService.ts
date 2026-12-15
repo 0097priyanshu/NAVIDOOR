@@ -1,7 +1,7 @@
 import { MedicineInfo } from '../types';
 
 export interface SearchResultItem {
-  type: 'destination' | 'medicine' | 'log';
+  type: 'medicine';
   title: string;
   detail: string;
 }
@@ -20,22 +20,6 @@ export class VoiceSearchService {
           detail: `${m.dosage} • ${m.instructions}`
         });
       }
-    });
-
-    // 2. Search Destinations
-    if (q.includes('pharmacy') || q.includes('metro') || q.includes('store')) {
-      results.push({
-        type: 'destination',
-        title: 'Metro Pharmacy',
-        detail: '45 meters away on Oak Lane'
-      });
-    }
-
-    // 3. Search Logs
-    results.push({
-      type: 'log',
-      title: 'Lisinopril 10mg Prescription',
-      detail: 'OCR Scan • Saved Today at 8:00 AM'
     });
 
     return results;

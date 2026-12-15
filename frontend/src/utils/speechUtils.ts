@@ -7,6 +7,7 @@ let currentAudioElement: HTMLAudioElement | null = null;
 export type SpeechCompletionEvent = 'done' | 'error' | 'stopped';
 type SpeechCompletionHandler = (event: SpeechCompletionEvent, speechId: number) => void;
 const speechCompletionHandlers = new Set<SpeechCompletionHandler>();
+let nextSpeechId = 0;
 let activeSpeechId = 0;
 export const getActiveSpeechId = () => activeSpeechId;
 
@@ -29,6 +30,17 @@ const notifySpeechCompletion = (speechId: number, event: SpeechCompletionEvent) 
 	}
 };
 
+/** Unlocks Web Speech API inside a user gesture handler for mobile Chrome / iOS Safari. */
+export const unlockWebSpeech = () => {
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      const prime = new SpeechSynthesisUtterance('');
+      prime.volume = 0;
+      window.speechSynthesis.speak(prime);
+    } catch {}
+  }
+};
+
 const LANG_CODE_MAP: Record<SupportedLanguageCode, string> = {
   en: 'en-US',
   hi: 'hi-IN',
@@ -42,11 +54,18 @@ const LANG_CODE_MAP: Record<SupportedLanguageCode, string> = {
   ml: 'ml-IN',
 };
 
+/** Ensures brand & acronym formatting is pronounced smoothly by mobile/web TTS engines. */
+export function normalizeSpeechText(text: string): string {
+  return String(text || '').replace(/\bNAVIDOOR\b/g, 'Navidoor');
+}
+
 export const speakAnnouncement = async (
   text: string, 
   options: { rate?: number; pitch?: number; interrupt?: boolean; languageCode?: SupportedLanguageCode } = {}
 ) => {
-	const speechId = ++activeSpeechId;
+  const spokenText = normalizeSpeechText(text);
+  const speechId = ++nextSpeechId;
+  activeSpeechId = speechId;
   const { rate = 1.0, pitch = 1.0, interrupt = true, languageCode = 'en' } = options;
   const targetLang = LANG_CODE_MAP[languageCode] || 'en-US';
 
@@ -59,7 +78,7 @@ export const speakAnnouncement = async (
         window.speechSynthesis.cancel();
       }
 
-      currentUtterance = new SpeechSynthesisUtterance(text);
+      currentUtterance = new SpeechSynthesisUtterance(spokenText);
       currentUtterance.rate = rate;
       currentUtterance.pitch = pitch;
       currentUtterance.lang = targetLang;
@@ -109,8 +128,8 @@ export const speakAnnouncement = async (
       const prefix = targetLang.split('-')[0].toLowerCase();
       const match = voices.find(v => v.language.toLowerCase().startsWith(prefix) || v.language.toLowerCase().includes(prefix));
 
-      if (speechId !== activeSpeechId) return;
-      Speech.speak(text, {
+      if (speechId !== activeSpeechId) return speechId;
+      Speech.speak(spokenText, {
         rate: effectiveRate,
         pitch,
         language: targetLang,
@@ -121,9 +140,9 @@ export const speakAnnouncement = async (
       });
       return speechId;
     } catch (e) {
-      if (speechId !== activeSpeechId) return;
+      if (speechId !== activeSpeechId) return speechId;
       try {
-        Speech.speak(text, {
+        Speech.speak(spokenText, {
           rate: effectiveRate,
           pitch,
           language: targetLang,

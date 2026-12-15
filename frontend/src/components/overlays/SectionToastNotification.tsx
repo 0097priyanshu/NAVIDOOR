@@ -21,6 +21,10 @@ interface SectionMeta {
 }
 
 const SECTION_DETAILS: Record<NavMode, SectionMeta> = {
+  home: {
+    title: 'NAVIDOOR HOME',
+    icon: <Home size={44} color="#FFFFFF" />,
+  },
   assist: {
     title: 'AI VISION ASSIST',
     icon: <Home size={44} color="#FFFFFF" />,
@@ -74,12 +78,19 @@ const SECTION_DETAILS: Record<NavMode, SectionMeta> = {
 export const SectionToastNotification: React.FC = () => {
   const { activeMode, isFirstTimeUser } = useNavidoorStore();
   const [currentMode, setCurrentMode] = useState<NavMode>(activeMode);
+  const prevModeRef = useRef<NavMode | null>(null);
   
   const opacityAnim = useRef(new Animated.Value(0)).current;
   const scaleAnim = useRef(new Animated.Value(0.75)).current;
 
   useEffect(() => {
     if (isFirstTimeUser) return;
+    if (prevModeRef.current === null) {
+      prevModeRef.current = activeMode;
+      return;
+    }
+    if (prevModeRef.current === activeMode) return;
+    prevModeRef.current = activeMode;
 
     setCurrentMode(activeMode);
 

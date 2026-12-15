@@ -25,11 +25,22 @@ NAVIDOOR is an accessibility-focused mobile and web prototype providing a camera
 ## Project Layout
 
 ```text
-frontend/   Expo / React Native app, camera canvas, accessible reader UI, and Zustand store
-backend/    Express API, Socket.IO, Prisma ORM (Neon Postgres), Whisper STT, semantic OCR & lifecycle manager
-yolo/       Flask vision API, YOLO object detector, and scene guidance generator (port 5003)
-ocr/        Waitress + EasyOCR reading assistant, OpenCV preprocessor, spatial sorter, and benchmarks (port 5004)
+NAVIDOOR/
+├── frontend/   # Expo / React Native app, map navigation, camera canvas, accessible reader UI, and Zustand store
+├── backend/    # Express API, Socket.IO, Prisma ORM (Neon Postgres), Whisper STT, routing, semantic OCR & lifecycle manager
+├── yolo/       # Flask vision API, YOLOv11 detector, fog/depth estimation, and scene guidance generator (port 5003)
+└── ocr/        # Waitress + EasyOCR reading assistant, OpenCV preprocessor, spatial sorter, and benchmarks (port 5004)
 ```
+
+| Component | Technology | Default Port | Description |
+| :--- | :--- | :--- | :--- |
+| **Mobile Frontend** | React Native 0.88 / Expo SDK 58 (TypeScript, React 19) | `8081` (Metro) | Home dashboard, MapLibre/OSM navigation, continuous camera canvas & Caregiver Portal |
+| **Backend Server** | Node.js v22+ Express + Socket.IO | `5001` | REST APIs, routing/place search, Socket.IO gateway, Whisper STT & lifecycle manager |
+| **YOLOv11 Vision Server** | Python 3.10+ Flask + Ultralytics YOLOv11 | `5003` | Object detection, fog check & 3D distance estimation (supervised via `run_yolo_server.py`) |
+| **IndicF5 service** | Python Flask microservice | `5002` | Optional neural speech synthesis |
+| **Local LLM Engine** | Ollama (`llama3.2` / `qwen2.5-coder:7b`) | `11434` | Local conversational Q&A & scene interpretation |
+| **OCR service** | Python Waitress + EasyOCR | `5004` | Single-flight OCR reading assistant (9 domain categories, 10 app languages) |
+| **Database** | Neon PostgreSQL + Prisma | `5432` outbound | Optional persistent user/medication/OCR/family data; offline fallback otherwise |
 
 ## Requirements
 
@@ -39,10 +50,20 @@ ocr/        Waitress + EasyOCR reading assistant, OpenCV preprocessor, spatial s
 - **Whisper.cpp** executable and model for server-side speech transcription
 - **Optional local services:** Ollama (`11434`) for deep semantic LLM refinement, and IndicF5 for neural speech synthesis
 
-Install JavaScript dependencies (root and backend) and Python dependencies:
+## 📦 Windows Setup (PowerShell)
+
+### Prerequisites
+
+- Node.js 22 LTS and npm.
+- Python 3.10+ for YOLO and OCR services.
+- For a local Android build: Android Studio, Android SDK Platform 36, Platform-Tools, Build-Tools, and JDK 17. Configure `ANDROID_HOME` to the SDK location (usually `$env:LOCALAPPDATA\Android\Sdk`) and add its `platform-tools` folder to `Path`.
+- For a physical Android phone: USB cable, Developer options, and USB debugging.
+
+Install JavaScript and Python dependencies:
 
 ```powershell
 npm install
+npm --prefix frontend install
 npm --prefix backend install
 python -m pip install -r yolo/requirements.txt
 python -m pip install -r ocr/requirements.txt
@@ -83,17 +104,25 @@ Start each service from the repository root (note that `/api/services/mode` can 
    npm run tunnel
    ```
 
-Press `Ctrl+C` in each terminal to stop its process cleanly.
+Press `Ctrl+C` in each terminal to stop its process cleanly. If a window is unavailable, inspect listeners before stopping a process:
+
+```powershell
+$ports = 5001,5002,5003,5004,8081,11434
+Get-NetTCPConnection -State Listen -LocalPort $ports -ErrorAction SilentlyContinue |
+  Select-Object LocalPort,OwningProcess
+```
 
 ## Verification & Benchmarks
 
 | Check | Command | Coverage |
-| --- | --- | --- |
+| :--- | :--- | :--- |
+| Navigation, voice, medicine & backend tests | `npm test` | Navigation state machine, GPS tracker, map model, voice transcription, medicine schedule, and backend route/place/facility/AI services |
+| Frontend TypeScript typecheck | `npm run lint` | Full frontend `tsc --noEmit --skipLibCheck` |
+| YOLO scene analyzer tests | `python -m pytest yolo/tests/test_scene_analyzer.py` | PIL brightness/contrast stats without numpy frame materialization |
 | OCR domain, geometry, & LRU suite | `npm run test:ocr` | 18 checks (9 domains, empty gate, deskew, 2-column order, 10 languages, `<=2` LRU bound, offline fallback) |
 | OCR stress & Waitress burst benchmark | `npm run benchmark:ocr` | Empty-frame latency, `glance` vs `deep` timings, `/ready`, `/metrics`, 5-request concurrent `429` burst guard |
 | Backend OCR & semantic verification | `npm run test:ocr-backend` | Health fallback, medicine/bus/hospital extraction, Marathi translation |
 | Prisma & Neon Postgres health | `npm --prefix backend run test:phase1` | Phone normalization, 9 Prisma models, live Neon connectivity |
-| Frontend TypeScript typecheck | `node node_modules/typescript/bin/tsc -p frontend/tsconfig.json --noEmit --skipLibCheck --types react,node` | Full frontend static type verification |
 
 ## Main Endpoints
 
@@ -120,3 +149,41 @@ Press `Ctrl+C` in each terminal to stop its process cleanly.
 | `GET /ready` | Readiness probe (`200` after warmup, `503` while starting/draining) |
 | `GET /metrics` | Request counts, `429` burst rejects, empty-frame skips, and average inference latency |
 | `POST /ocr/read`, `/ocr/glance`, `/ocr/deep` | Single-flight locked OCR endpoints with `mode`, `category_hint`, and `language` |
+
+---
+
+## Navigation & UI Modes
+
+| Mode | Functionality & Overlays |
+| :--- | :--- |
+| **🏠 HOME** | Personalized dashboard, voice assistant entry, quick assistance grid, offline/backend status pill, and Emergency SOS bar. |
+| **👁️ VISION / ASSIST** | Continuous YOLOv11 hazard detection, obstacle distance estimation with proximity beeps, and directional guidance. |
+| **🧭 NAVIGATE** | Full-screen MapLibre / OSM map, nearby facilities finder, place search, and turn-by-turn walking/cycling/driving guidance. |
+| **📖 READ** | Live OCR text highlighting, accessible document reader modal with sentence stepping, and IndicF5/TTS read-aloud controls. |
+| **💊 MEDICINE** | Medicine Assistant with daily dose schedule, adherence stats, voice reminders, and prescription management. |
+| **🚌 TRANSIT** | Nearby public transit assistance and bus board OCR detection. |
+| **📍 LIVE LOC** | High-precision GPS coordinates, live map preview, and emergency/contact location sharing. |
+| **📞 CALL SOS** | Fast-access emergency contact dialer and emergency dispatch. |
+| **🩺 MEDICAL** | Medical ID card (blood group, allergies, chronic conditions, primary physician). |
+| **👥 FAMILY** | One-tap connection to Caregiver stream, QR pairing, and remote companion portal. |
+| **🕒 HISTORY** | Activity log and saved text reading history. |
+| **⚙ SETTINGS** | Contrast themes, speech rate, haptic turn feedback, and voice/app language switcher (10 regional Indian languages). |
+
+---
+
+## 🎙️ Speech Pipeline & Code-Switching Architecture
+
+### A. Audio Capture & Mobile VAD
+- **Expo Audio Metering**: Monitors audio levels in real time (`isMeteringEnabled: true`) with adaptive noise floor calibration.
+- **Silence & Max-Length Auto-Stop**: Automatically finalizes speech after ~1.7s of trailing silence (9s max window).
+
+### B. Clean 16kHz Resampling & Bilingual Code-Switching
+- Clean 16kHz 16-bit Mono PCM WAV resampling (`ffmpeg -ar 16000 -ac 1 -c:a pcm_s16le`) preserving full speech bandwidth.
+- Context-primed Whisper prompting and `isSuspiciousScript` validation with native LLM prompting via Ollama.
+
+---
+
+## 🚨 Emergency SOS & Family Companion Portal
+
+- **Universal Screen Triple-Tap Gesture**: Tapping 3 times anywhere within 850ms triggers Emergency SOS, warning haptics, and live GPS broadcast.
+- **Remote Family Companion Portal**: Caregiver dashboard (`userRole = 'family_member'`) with live GPS, journey routes, activity timeline, alerts, and pairing management.
