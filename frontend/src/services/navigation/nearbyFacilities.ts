@@ -1,3 +1,4 @@
+import { nearbyResultCap } from './puneServiceArea.json';
 import type { LocationCoordinates } from './placeSearch';
 import { findNearestPuneFacilities, isInPuneRegion } from './puneFacilitiesCatalog';
 
@@ -25,6 +26,12 @@ export interface NearbyFacility {
   distanceMeters: number;
   estimatedWalkMinutes: number;
   wheelchair?: string | null;
+}
+
+export interface NearbyFacilitiesResult {
+  status: 'ok' | 'empty' | 'unavailable' | 'outside_service_area';
+  places: NearbyFacility[];
+  source: 'overpass' | 'photon' | 'local' | null;
 }
 
 export const FACILITY_CATEGORIES: Array<{
@@ -78,7 +85,9 @@ async function fetchNearbyViaDirectOverpassOrPhoton(
   category: FacilityCategory,
   radiusMeters: number,
   timeoutMs: number,
-): Promise<NearbyFacility[]> {
+  fetchImpl: typeof fetch,
+): Promise<NearbyFacilitiesResult> {
+  let overpassSucceeded = false;
   const queries: Array<Exclude<FacilityCategory, 'all'>> =
     category === 'all' ? ['hospital', 'medical', 'bus_stop', 'atm', 'restaurant'] : [category];
   const controller = new AbortController();
@@ -97,7 +106,7 @@ async function fetchNearbyViaDirectOverpassOrPhoton(
       public_building: `nwr(around:${radiusMeters},${origin.lat.toFixed(6)},${origin.lon.toFixed(6)})["amenity"~"^(townhall|post_office|library|police|courthouse)$"];`,
     };
     const ql = `[out:json][timeout:6];(${queries.map((q) => clauses[q]).join('')});out center 40;`;
-    const res = await fetch('https://overpass-api.de/api/interpreter', {
+    const res = await fetchImpl('https://overpass-api.de/api/interpreter', {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
       body: `data=${encodeURIComponent(ql)}`,
@@ -105,7 +114,8 @@ async function fetchNearbyViaDirectOverpassOrPhoton(
     });
     if (res.ok) {
       const json = await res.json();
-      const elements = Array.isArray(json?.elements) ? json.elements : [];
+      if (!Array.isArray(json?.elements)) throw new Error('Invalid Overpass response');
+      const elements = json.elements;
       const list: NearbyFacility[] = [];
       const seen = new Set<string>();
       for (const el of elements) {
@@ -124,7 +134,7 @@ async function fetchNearbyViaDirectOverpassOrPhoton(
         const label = PHOTON_QUERIES[cat].label;
         const name = (typeof tags.name === 'string' && tags.name.trim()) ? tags.name.trim() : label;
         const dist = distanceMeters(origin.lat, origin.lon, lat, lon);
-        if (dist > radiusMeters) continue;
+        if (!isInPuneRegion(lat, lon) || dist > radiusMeters) continue;
         const key = `${cat}|${name.toLowerCase()}|${lat.toFixed(4)},${lon.toFixed(4)}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -142,7 +152,8 @@ async function fetchNearbyViaDirectOverpassOrPhoton(
         });
       }
       list.sort((a, b) => a.distanceMeters - b.distanceMeters);
-      if (list.length > 0) return list.slice(0, 20);
+      if (list.length) return { status: 'ok', places: list.slice(0, nearbyResultCap), source: 'overpass' };
+      overpassSucceeded = true;
     }
   } catch {
     // Fallback to Photon
@@ -156,10 +167,11 @@ async function fetchNearbyViaDirectOverpassOrPhoton(
   const photonTimer = setTimeout(() => photonController.abort(), timeoutMs);
   try {
     const url = `https://photon.komoot.io/api?q=${encodeURIComponent(meta.query)}&lat=${encodeURIComponent(String(origin.lat))}&lon=${encodeURIComponent(String(origin.lon))}&limit=15`;
-    const r = await fetch(url, { signal: photonController.signal });
-    if (!r.ok) return [];
+    const r = await fetchImpl(url, { signal: photonController.signal });
+    if (!r.ok) throw new Error('Photon unavailable');
     const payload = await r.json();
-    const features = Array.isArray(payload?.features) ? payload.features : [];
+    if (!Array.isArray(payload?.features)) throw new Error('Invalid Photon response');
+    const features = payload.features;
     const out: NearbyFacility[] = [];
     for (let i = 0; i < features.length; i++) {
       const f = features[i];
@@ -171,7 +183,7 @@ async function fetchNearbyViaDirectOverpassOrPhoton(
       const name = typeof props.name === 'string' && props.name.trim() ? props.name.trim() : null;
       if (!name || !Number.isFinite(lat) || !Number.isFinite(lon)) continue;
       const dist = distanceMeters(origin.lat, origin.lon, lat, lon);
-      if (dist > radiusMeters) continue;
+      if (!isInPuneRegion(lat, lon) || dist > radiusMeters) continue;
       out.push({
         id: props.osm_id != null ? `${props.osm_type || 'osm'}-${props.osm_id}` : `photon-${i}`,
         name,
@@ -186,15 +198,16 @@ async function fetchNearbyViaDirectOverpassOrPhoton(
       });
     }
     out.sort((a, b) => a.distanceMeters - b.distanceMeters);
-    return out.slice(0, 20);
+    return { status: out.length ? 'ok' : 'empty', places: out.slice(0, nearbyResultCap), source: 'photon' };
   } catch {
-    return [];
+    if (overpassSucceeded) return { status: 'empty', places: [], source: 'overpass' };
+    return { status: 'unavailable', places: [], source: null };
   } finally {
     clearTimeout(photonTimer);
   }
 }
 
-function mergeFacilityResults(primary: NearbyFacility[], secondary: NearbyFacility[], limit = 25): NearbyFacility[] {
+function mergeFacilityResults(primary: NearbyFacility[], secondary: NearbyFacility[], limit = nearbyResultCap): NearbyFacility[] {
   const seen = new Set<string>();
   const out: NearbyFacility[] = [];
   for (const item of [...primary, ...secondary]) {
@@ -211,13 +224,15 @@ export async function fetchNearbyFacilities(
   origin: LocationCoordinates,
   category: FacilityCategory = 'all',
   radiusMeters = 1500,
-  dependencies: { resolveBackendUrl?: () => Promise<string>; fetchImpl?: typeof fetch; timeoutMs?: number } = {},
-): Promise<NearbyFacility[]> {
+  dependencies: { resolveBackendUrl?: () => Promise<string>; fetchImpl?: typeof fetch; directFetchImpl?: typeof fetch; timeoutMs?: number; includeLocal?: boolean } = {},
+): Promise<NearbyFacilitiesResult> {
+  if (!isInPuneRegion(origin.lat, origin.lon)) return { status: 'outside_service_area', places: [], source: null };
   const resolveBackendUrl = dependencies.resolveBackendUrl || defaultBackendUrlResolver;
   const fetchImpl = dependencies.fetchImpl || fetch;
-  const allowDirectFallback = !dependencies.fetchImpl;
-  const puneMatches = allowDirectFallback && isInPuneRegion(origin.lat, origin.lon)
-    ? findNearestPuneFacilities(origin, category, Math.max(radiusMeters, 5000), 25)
+  const allowDirectFallback = !dependencies.fetchImpl || !!dependencies.directFetchImpl;
+  const puneMatches = allowDirectFallback && dependencies.includeLocal !== false && isInPuneRegion(origin.lat, origin.lon)
+    ? findNearestPuneFacilities(origin, category, radiusMeters, nearbyResultCap)
+      .filter((place) => isInPuneRegion(place.lat, place.lon))
     : [];
   const timeoutMs = dependencies.timeoutMs ?? (puneMatches.length > 0 ? 2000 : 10000);
 
@@ -238,20 +253,27 @@ export async function fetchNearbyFacilities(
       throw new Error(`HTTP ${response.status}`);
     }
     const payload = await response.json();
-    if (!Array.isArray(payload?.results)) {
+    if (!Array.isArray(payload?.places) ||
+        !['ok', 'empty', 'unavailable', 'outside_service_area'].includes(payload.status) ||
+        !['overpass', 'photon', 'local', null].includes(payload.source)) {
       throw new Error('Invalid nearby facilities payload');
     }
-    return puneMatches.length > 0
-      ? mergeFacilityResults(payload.results, puneMatches, 25)
-      : payload.results;
+    if (payload.status === 'unavailable' && puneMatches.length) {
+      return { status: 'ok', places: puneMatches, source: 'local' };
+    }
+    const places = mergeFacilityResults(payload.places.filter((place: NearbyFacility) =>
+      typeof place.lat === 'number' && typeof place.lon === 'number' && isInPuneRegion(place.lat, place.lon))
+      .map((place: NearbyFacility) => ({ ...place, distanceMeters: distanceMeters(origin.lat, origin.lon, place.lat, place.lon) }))
+      .filter((place: NearbyFacility) => place.distanceMeters <= radiusMeters), []);
+    return { status: payload.status === 'ok' && places.length === 0 ? 'empty' : payload.status, places, source: payload.source };
   } catch (err) {
     if (allowDirectFallback) {
       if (puneMatches.length > 0) {
-        return puneMatches;
+        return { status: 'ok', places: puneMatches, source: 'local' };
       }
-      return fetchNearbyViaDirectOverpassOrPhoton(origin, category, radiusMeters, timeoutMs);
+      return fetchNearbyViaDirectOverpassOrPhoton(origin, category, radiusMeters, timeoutMs, dependencies.directFetchImpl || fetch);
     }
-    throw err;
+    return { status: 'unavailable', places: [], source: null };
   } finally {
     clearTimeout(timer);
   }

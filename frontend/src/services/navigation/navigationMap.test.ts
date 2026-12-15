@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createInteractiveMapModel, createNavigationMapModel, toMapCoordinate } from './mapModel';
+import { center } from './puneServiceArea.json';
+import { puneMapCenter, createInteractiveMapModel, createNavigationMapModel, toMapCoordinate } from './mapModel';
 import { initialNavigationState, reduceNavigation } from './navMachine';
 import type { WalkingRoute } from './routeService';
 
@@ -113,19 +114,19 @@ test('interactive map model provides live position in IDLE and candidate pins in
   assert.equal(choosingModel.candidatePins.length, 1);
   assert.deepEqual(choosingModel.candidatePins[0].coordinate, [73.85, 18.52]);
   assert.equal(choosingModel.candidatePins[0].index, 1);
+});
 
-  const confirming = {
-    ...initialNavigationState,
-    status: 'CONFIRMING' as const,
-    selectedPlace: place,
-  };
-  const routeOpts = [
-    { ...firstRoute, id: 'route-1', summaryLabel: 'Via A', tags: ['Fastest' as const] },
-    { ...firstRoute, id: 'route-2', summaryLabel: 'Via B', tags: ['Shortest' as const] },
-  ];
-  const previewModel = createInteractiveMapModel(confirming, { lat: 18.51, lon: 73.84, heading: 90 }, routeOpts, 'route-2');
-  assert.equal(previewModel.alternateRoutes.length, 2);
-  assert.equal(previewModel.alternateRoutes[0].selected, false);
-  assert.equal(previewModel.alternateRoutes[1].selected, true);
-  assert.equal(previewModel.userHeading, 90);
+test('confirmation and loading show only a destination pin until the route is ready', () => {
+  for (const status of ['CONFIRMING', 'ROUTING'] as const) {
+    const state = { ...initialNavigationState, status, selectedPlace: place };
+    const model = createInteractiveMapModel(state, { lat: 18.51, lon: 73.84, heading: 90 });
+    assert.deepEqual(model.destinationCoordinate, [place.lon, place.lat]);
+    assert.deepEqual(model.routeCoordinates, []);
+    assert.deepEqual(model.alternateRoutes, []);
+    assert.equal(model.userHeading, 90);
+  }
+});
+
+test('map fallback uses the Pune center in longitude, latitude order', () => {
+  assert.deepEqual(puneMapCenter, [center.lon, center.lat]);
 });

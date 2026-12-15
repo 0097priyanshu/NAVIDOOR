@@ -24,3 +24,9 @@ test('answers common English how-are-you greetings without an Ollama request', a
     global.fetch = originalFetch;
   }
 });
+
+test('English and Hindi navigation commands are left to the local navigation parser', () => {
+  for (const phrase of ['navigation mode', 'navigate mode', 'दिशा मोड']) {
+    assert.notEqual(aiAssistantService.extractNaturalIntent(phrase)?.targetMode, 'navigate');
+  }
+});

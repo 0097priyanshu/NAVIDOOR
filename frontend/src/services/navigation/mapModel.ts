@@ -1,8 +1,10 @@
+import serviceArea from './puneServiceArea.json';
 import type { LocationCoordinates } from './placeSearch';
 import type { NavigationState, NavigationStatus } from './navMachine';
-import type { RouteOption } from './routeService';
 
 export type MapCoordinate = [longitude: number, latitude: number];
+
+export const puneMapCenter = toMapCoordinate(serviceArea.center);
 
 export interface NavigationMapModel {
   routeCoordinates: MapCoordinate[];
@@ -83,8 +85,6 @@ export interface InteractiveMapModel {
 export function createInteractiveMapModel(
   navigation: NavigationState,
   livePosition: (LocationCoordinates & { heading?: number | null }) | null,
-  routeOptions: RouteOption[] = [],
-  selectedRouteId: string | null = null,
   extras?: {
     customOrigin?: { name: string; lat: number; lon: number } | null;
     facilities?: Array<{ id: string; name: string; category: string; distanceMeters: number; lat: number; lon: number }>;
@@ -107,7 +107,7 @@ export function createInteractiveMapModel(
     selected: f.id === extras?.selectedFacilityId,
   }));
 
-  if (navigation.status === 'NAVIGATING' && navigation.route && navigation.selectedPlace) {
+  if ((navigation.status === 'NAVIGATING' || navigation.status === 'ARRIVED') && navigation.route && navigation.selectedPlace) {
     const routeCoordinates = navigation.route.shape.map(toMapCoordinate);
     const landmarks: MapLandmarkPin[] = (navigation.route.landmarks || []).map((l) => ({
       id: l.id,
@@ -137,38 +137,10 @@ export function createInteractiveMapModel(
     };
   }
 
-  if ((navigation.status === 'CONFIRMING' || navigation.status === 'ROUTING' || navigation.status === 'ARRIVED') &&
-      navigation.selectedPlace) {
-    const selectedOption = routeOptions.find((r) => r.id === selectedRouteId) || routeOptions[0] || null;
-    const activeRoute = navigation.route || selectedOption;
-    const activeShape = activeRoute?.shape || [];
-    const routeCoordinates = activeShape.map(toMapCoordinate);
-    const landmarks: MapLandmarkPin[] = (activeRoute?.landmarks || []).map((l) => ({
-      id: l.id,
-      name: l.name,
-      category: l.category,
-      coordinate: [l.lon, l.lat],
-    }));
-    const alternateRoutes: InteractiveRouteLine[] = routeOptions.length > 0
-      ? routeOptions.map((option) => ({
-          id: option.id,
-          coordinates: option.shape.map(toMapCoordinate),
-          selected: option.id === (selectedOption?.id || null),
-          durationSeconds: option.durationSeconds,
-          distanceMeters: option.distanceMeters,
-        }))
-      : routeCoordinates.length >= 2
-        ? [{
-            id: 'active',
-            coordinates: routeCoordinates,
-            selected: true,
-            durationSeconds: activeRoute?.durationSeconds,
-            distanceMeters: activeRoute?.distanceMeters,
-          }]
-        : [];
+  if ((navigation.status === 'CONFIRMING' || navigation.status === 'ROUTING') && navigation.selectedPlace) {
     return {
-      routeCoordinates,
-      alternateRoutes,
+      routeCoordinates: [],
+      alternateRoutes: [],
       currentPosition,
       customOriginCoordinate,
       customOriginName,
@@ -176,7 +148,7 @@ export function createInteractiveMapModel(
       destinationCoordinate: toMapCoordinate(navigation.selectedPlace),
       destinationName: navigation.selectedPlace.name,
       candidatePins: [],
-      landmarks,
+      landmarks: [],
       facilities: facilityPins,
       navigationStatus: navigation.status,
     };

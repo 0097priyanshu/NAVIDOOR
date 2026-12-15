@@ -6,7 +6,7 @@ const USER_AGENT = 'NAVIDOOR/1.0 (https://github.com/rahulYUV/NAVIDOOR; nearby f
 const DEFAULT_TIMEOUT_MS = 8000;
 const DEFAULT_RADIUS_METERS = 1500;
 const MAX_RADIUS_METERS = 10000;
-const MAX_FACILITIES = 25;
+const { nearbyResultCap: MAX_FACILITIES } = require('../../frontend/src/services/navigation/puneServiceArea.json');
 const CACHE_TTL_MS = 60000;
 const MAX_CACHE_ENTRIES = 150;
 
@@ -130,19 +130,6 @@ function formatOsmAddress(tags = {}) {
   return parts.join(', ');
 }
 
-function mergeFacilities(primary, secondary, limit = MAX_FACILITIES) {
-  const seen = new Set();
-  const out = [];
-  for (const item of [...primary, ...secondary]) {
-    const key = `${item.category}|${String(item.name || '').toLowerCase()}|${Number(item.lat).toFixed(3)},${Number(item.lon).toFixed(3)}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(item);
-  }
-  out.sort((a, b) => a.distanceMeters - b.distanceMeters);
-  return out.slice(0, limit);
-}
-
 function createNearbyFacilitiesService(options = {}) {
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   const overpassUrl = (options.overpassUrl || process.env.OVERPASS_URL || DEFAULT_OVERPASS_URL).replace(/\/+$/, '');
@@ -184,7 +171,8 @@ function createNearbyFacilitiesService(options = {}) {
         throw new NearbyFacilitiesError(502, 'FACILITIES_PROVIDER_ERROR', 'Nearby facilities service returned an error.');
       }
       const json = await response.json();
-      const elements = Array.isArray(json?.elements) ? json.elements : [];
+      if (!Array.isArray(json?.elements)) throw new Error('Invalid Overpass response');
+      const elements = json.elements;
       const seen = new Set();
       const list = [];
 
@@ -201,7 +189,7 @@ function createNearbyFacilitiesService(options = {}) {
             ? `${tags.operator.trim()} ${catMeta.label}`
             : catMeta.label;
         const dist = distanceMeters(lat, lon, elLat, elLon);
-        if (dist > radiusMeters) continue;
+        if (!isInPuneRegion(elLat, elLon) || dist > radiusMeters) continue;
 
         const dedupeKey = `${cat}|${name.toLowerCase()}|${elLat.toFixed(4)},${elLon.toFixed(4)}`;
         if (seen.has(dedupeKey)) continue;
@@ -240,9 +228,10 @@ function createNearbyFacilitiesService(options = {}) {
         headers: { Accept: 'application/geo+json, application/json', 'User-Agent': USER_AGENT },
         signal: controller.signal,
       });
-      if (!response.ok) return [];
+      if (!response.ok) throw new Error('Photon unavailable');
       const payload = await response.json();
-      const features = Array.isArray(payload?.features) ? payload.features : [];
+      if (!Array.isArray(payload?.features)) throw new Error('Invalid Photon response');
+      const features = payload.features;
       const items = [];
       for (let i = 0; i < features.length; i++) {
         const f = features[i];
@@ -254,7 +243,7 @@ function createNearbyFacilitiesService(options = {}) {
         const name = (typeof props.name === 'string' && props.name.trim()) ? props.name.trim() : null;
         if (!name || !Number.isFinite(fLat) || !Number.isFinite(fLon)) continue;
         const dist = distanceMeters(lat, lon, fLat, fLon);
-        if (dist > radiusMeters) continue;
+        if (!isInPuneRegion(fLat, fLon) || dist > radiusMeters) continue;
         const cat = category === 'all' ? 'hospital' : category;
         const area = [props.street, props.suburb, props.city].filter(Boolean).join(', ') || filter.label;
         items.push({
@@ -272,8 +261,6 @@ function createNearbyFacilitiesService(options = {}) {
       }
       items.sort((a, b) => a.distanceMeters - b.distanceMeters);
       return items.slice(0, MAX_FACILITIES);
-    } catch {
-      return [];
     } finally {
       clearTimeout(timer);
     }
@@ -282,45 +269,58 @@ function createNearbyFacilitiesService(options = {}) {
   return {
     async findNearby(input) {
       const req = validateInput(input);
-      if (typeof fetchImpl !== 'function') {
-        throw new NearbyFacilitiesError(503, 'FACILITIES_UNAVAILABLE', 'Nearby facilities search is unavailable.');
+      if (!isInPuneRegion(req.lat, req.lon)) {
+        return { status: 'outside_service_area', places: [], source: null };
       }
-      const cacheKey = `${req.category}|${req.lat.toFixed(3)}|${req.lon.toFixed(3)}|${req.radiusMeters}`;
+      if (typeof fetchImpl !== 'function') {
+        return { status: 'unavailable', places: [], source: null };
+      }
+      const cacheKey = `${req.category}|${req.lat}|${req.lon}|${req.radiusMeters}`;
       const now = Date.now();
       const cached = cache.get(cacheKey);
       if (cached && cached.expiresAt > now) {
-        return cached.results.map((r) => ({ ...r }));
+        return { ...cached.result, places: cached.result.places.map((r) => ({ ...r })) };
       }
 
       let results = [];
+      let source = 'overpass';
+      let overpassSucceeded = false;
       const puneFallback = (includePuneCatalog && isInPuneRegion(req.lat, req.lon))
-        ? findNearestPuneFacilities({ lat: req.lat, lon: req.lon }, req.category, Math.max(req.radiusMeters, 5000), MAX_FACILITIES)
+        ? findNearestPuneFacilities({ lat: req.lat, lon: req.lon }, req.category, req.radiusMeters, MAX_FACILITIES)
+          .filter((place) => isInPuneRegion(place.lat, place.lon))
         : [];
 
       try {
         results = await queryOverpass(req);
-      } catch (err) {
-        if (err?.name === 'AbortError') {
+        overpassSucceeded = true;
+      } catch {
+        try {
           results = await queryPhotonFallback(req);
-          if (results.length === 0 && puneFallback.length === 0) {
-            throw new NearbyFacilitiesError(504, 'FACILITIES_TIMEOUT', 'Nearby facilities search timed out.');
+          source = 'photon';
+        } catch {
+          if (puneFallback.length) {
+            return { status: 'ok', places: puneFallback, source: 'local' };
           }
-        } else {
-          results = await queryPhotonFallback(req);
+          return { status: 'unavailable', places: [], source: null };
         }
       }
 
-      if (results.length === 0 && req.category !== 'all') {
-        results = await queryPhotonFallback(req);
+      if (overpassSucceeded && results.length === 0) {
+        try {
+          results = await queryPhotonFallback(req);
+          source = 'photon';
+        } catch {
+          source = 'overpass';
+        }
       }
 
-      if (puneFallback.length > 0) {
-        results = mergeFacilities(results, puneFallback, MAX_FACILITIES);
+      if (!overpassSucceeded && results.length === 0 && puneFallback.length) {
+        return { status: 'ok', places: puneFallback, source: 'local' };
       }
-
+      const result = { status: results.length ? 'ok' : 'empty', places: results, source };
       pruneCache(Date.now());
-      cache.set(cacheKey, { results, expiresAt: Date.now() + CACHE_TTL_MS });
-      return results.map((r) => ({ ...r }));
+      cache.set(cacheKey, { result, expiresAt: Date.now() + CACHE_TTL_MS });
+      return { ...result, places: results.map((r) => ({ ...r })) };
     },
   };
 }
@@ -330,8 +330,8 @@ const nearbyFacilitiesService = createNearbyFacilitiesService();
 function createNearbyFacilitiesHandler(service = nearbyFacilitiesService) {
   return async (req, res) => {
     try {
-      const results = await service.findNearby(req.query || {});
-      return res.json({ results });
+      const result = await service.findNearby(req.query || {});
+      return res.json(result);
     } catch (error) {
       const known = error instanceof NearbyFacilitiesError;
       const status = known ? error.status : 502;

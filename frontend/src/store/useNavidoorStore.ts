@@ -37,7 +37,7 @@ import { parseNavIntent, extractDestinationQuery, NavIntent } from '../services/
 import { initialNavigationState, NavigationAction, NavigationState, NavSpeechEffect, reduceNavigation } from '../services/navigation/navMachine';
 import { getCurrentFix, LocationCoordinates, LocationFixError, PlaceResult, searchPlaces } from '../services/navigation/placeSearch';
 import { NavigationFix, RelativeDirection, createRouteTrackerState, updateRouteTracker } from '../services/navigation/routeTracker';
-import { RouteRequestError, RouteOption, TravelMode, requestRouteOptions, requestWalkingRoute } from '../services/navigation/routeService';
+import { RouteRequestError, TravelMode, requestWalkingRoute } from '../services/navigation/routeService';
 import { FacilityCategory, NearbyFacility, fetchNearbyFacilities } from '../services/navigation/nearbyFacilities';
 import { announceForScreenReader } from '../utils/accessibilityUtils';
 import { buildPersonalizedGreeting } from '../utils/greetingUtils';
@@ -68,6 +68,7 @@ interface NavidoorState {
   lastAnnouncement: string;
   speak: (text: string, interrupt?: boolean) => Promise<void> | void;
   stopVoice: () => void;
+  speakNavigationMessage: (text: string, listenOnce?: boolean) => void;
   startVoiceListening: () => Promise<void>;
   stopVoiceListening: () => Promise<void>;
   speechRate: number;
@@ -94,11 +95,6 @@ interface NavidoorState {
   selectFacilityById: (facilityId: string | null) => void;
   navigateToFacility: (facility: NearbyFacility) => void;
   clearNearbyFacilities: () => void;
-  routeOptions: RouteOption[];
-  selectedRouteOptionId: string | null;
-  isLoadingRouteOptions: boolean;
-  selectRouteOption: (routeId: string) => void;
-  loadRouteOptionsForSelectedPlace: () => Promise<void>;
   voiceSearchForNavigationPending: boolean;
   startNavigationVoiceSearch: () => Promise<void>;
   liveUserPosition: {
@@ -122,7 +118,7 @@ interface NavidoorState {
   navigationError: string | null;
   setNavigationError: (error: string | null) => void;
   searchNavigationDestination: (query: string) => void;
-  selectNavigationPlace: (index: number, startImmediately?: boolean) => void;
+  selectNavigationPlace: (index: number) => void;
   confirmNavigationRoute: () => void;
   cancelNavigation: () => void;
   repeatNavigationInstruction: () => void;
@@ -338,6 +334,21 @@ const snapshotFromState = (s: any) => ({
 });
 
 export const useNavidoorStore = create<NavidoorState>((set, get) => {
+  // Invalidate callbacks even when the recorder has already handed off to transcription.
+  let voiceEpoch = 0;
+  let navigationSpeaker: typeof import('../services/continuousVisionManager').continuousVisionManager | undefined;
+  const cancelNavigationListening = () => {
+    voiceEpoch++;
+    if (get().voiceState === 'listening') void voiceRecordingService.stopRecording().catch(console.error);
+    navigationSpeaker?.clearNavigationPrompts();
+    const { voiceState } = get();
+    set({
+      voiceSearchForNavigationPending: false,
+      listenOnceAfterSpeech: false,
+      ...(voiceState === 'listening' || voiceState === 'thinking' ? { voiceState: 'idle' as const } : {}),
+    });
+  };
+
   let dispatchNavigationAction: (action: NavigationAction) => void;
   let routeTrackerState = createRouteTrackerState();
   let lastNavigationFix: NavigationFix | null = null;
@@ -354,6 +365,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
       case 'locationPermissionDenied': text = phrases.locationPermissionDenied; break;
       case 'locationServicesDisabled': text = phrases.locationServicesDisabled; break;
       case 'locationTimeout': text = phrases.locationTimeout; break;
+      case 'outsideServiceArea': text = phrases.outsideServiceArea; break;
       case 'locationUnavailable': text = phrases.locationUnavailable; break;
       case 'confirmDestination': text = phrases.confirmDestination(
         values.name || '', values.area || '', Number(values.distanceMeters),
@@ -390,7 +402,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     }
     const errorKeys = new Set([
       'noResults', 'searchError', 'locationPermissionDenied', 'locationServicesDisabled',
-      'locationTimeout', 'locationUnavailable', 'routeError', 'routeNotFound',
+      'outsideServiceArea', 'locationTimeout', 'locationUnavailable', 'routeError', 'routeNotFound',
       'routeTooLong', 'unsupportedLanguage',
     ]);
     if (errorKeys.has(effect.key)) {
@@ -407,41 +419,14 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     }
     announceForScreenReader(text);
     const listenOnceAfterSpeech = ['chooseDestination', 'confirmDestination', 'selectPrompt'].includes(effect.key);
-    const queuedGuidanceKeys = [
-      'routeReady', 'gpsWeak', 'turnPrompt', 'nearDestination', 'repeatInstruction',
-      'remainingRouteDistance', 'initialDirection', 'initialDirectionUnreliable', 'cancelled',
-    ];
-    if (get().isVoiceMuted) {
-      set({ lastAnnouncement: text, voiceState: 'idle', listenOnceAfterSpeech: false });
-      return;
-    }
-
-    if (queuedGuidanceKeys.includes(effect.key)) {
-      set({ lastAnnouncement: text, listenOnceAfterSpeech: false });
-      void import('../services/continuousVisionManager').then(({ continuousVisionManager }) => {
-        if (get().navigationState.lastSpeech === effect) {
-          continuousVisionManager.enqueueNavigationPrompt(text);
-        }
-      }).catch((error: unknown) => {
-        console.error('[Navigation] Could not queue spoken guidance:', error);
-      });
-      return;
-    }
-
-    set({ lastAnnouncement: text, voiceState: 'speaking', listenOnceAfterSpeech });
-    // Navigation strings are already localized; bypass store.speak's backend translation.
-    void speakAnnouncement(text, { rate: store.speechRate, interrupt: true, languageCode: language });
+    get().speakNavigationMessage(text, listenOnceAfterSpeech);
   };
 
   dispatchNavigationAction = (action: NavigationAction) => {
-    if (action.type === 'SET_DESTINATION' || action.type === 'CANCEL' || action.type === 'REJECT') {
-      set({
-        navigationError: null,
-        routeOptions: [],
-        selectedRouteOptionId: null,
-        isLoadingRouteOptions: false,
-      });
-    } else if (action.type === 'CONFIRM' || action.type === 'ROUTE_COMPLETE' || action.type === 'SELECT') {
+    if (['SET_DESTINATION', 'CANCEL', 'CONFIRM', 'REJECT', 'SELECT'].includes(action.type)) {
+      cancelNavigationListening();
+      set({ navigationError: null });
+    } else if (action.type === 'ROUTE_COMPLETE') {
       set({ navigationError: null });
     }
     const previousState = get().navigationState;
@@ -456,19 +441,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     if (previousState.status === 'NAVIGATING' && result.state.status !== 'NAVIGATING') {
       routeTrackerState = createRouteTrackerState();
       lastNavigationFix = null;
-      void import('../services/continuousVisionManager').then(({ continuousVisionManager }) => {
-        continuousVisionManager.clearNavigationPrompts();
-      }).catch((error: unknown) => {
-        console.error('[Navigation] Could not clear queued guidance:', error);
-      });
-    }
-    if (
-      (action.type === 'SEARCH_COMPLETE' || action.type === 'SELECT' || action.type === 'ROUTE_FAILED') &&
-      result.state.status === 'CONFIRMING' &&
-      result.state.selectedPlace &&
-      (previousState.status !== 'CONFIRMING' || previousState.selectedPlace?.id !== result.state.selectedPlace.id)
-    ) {
-      void get().loadRouteOptionsForSelectedPlace();
+      navigationSpeaker?.clearNavigationPrompts();
     }
     for (const effect of result.effects) {
       if (effect.type === 'speak') speakNavigation(effect);
@@ -477,11 +450,11 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
           try {
             const customOrigin = get().navigationOriginMode === 'custom' ? get().customOriginPlace : null;
             const cached = get().liveUserPosition;
-            const isFresh = cached && (Date.now() - cached.timestamp) < 15000;
+            const isFresh = cached && Date.now() >= cached.timestamp && (Date.now() - cached.timestamp) < 15000;
             const location = customOrigin
               ? { lat: customOrigin.lat, lon: customOrigin.lon }
               : isFresh
-                ? { lat: cached.lat, lon: cached.lon }
+                ? { lat: cached.lat, lon: cached.lon, timestamp: cached.timestamp }
                 : await getCurrentFix(Location, Location.Accuracy.Balanced);
             const travelMode = get().navigationTravelMode;
             const radiusMeters = travelMode === 'pedestrian'
@@ -489,8 +462,17 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
               : travelMode === 'bicycle'
                 ? 25000
                 : 50000;
-            const places = await searchPlaces(effect.query, location, { radiusMeters });
-            dispatchNavigationAction({ type: 'SEARCH_COMPLETE', searchId: effect.searchId, places });
+            const result = await searchPlaces(effect.query, location, { radiusMeters });
+            if (get().navigationState.status !== 'SEARCHING' || get().navigationState.searchId !== effect.searchId) return;
+            if (result.status === 'ok' || result.status === 'empty') {
+              dispatchNavigationAction({ type: 'SEARCH_COMPLETE', searchId: effect.searchId, places: result.places });
+            } else if (result.status === 'location_unavailable') {
+              dispatchNavigationAction({ type: 'LOCATION_FAILED', searchId: effect.searchId, reason: 'unavailable' });
+            } else if (result.status === 'outside_service_area') {
+              dispatchNavigationAction({ type: 'SEARCH_FAILED', searchId: effect.searchId, outsideServiceArea: true });
+            } else {
+              dispatchNavigationAction({ type: 'SEARCH_FAILED', searchId: effect.searchId });
+            }
           } catch (error) {
             if (error instanceof LocationFixError) {
               dispatchNavigationAction({
@@ -505,28 +487,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
         })();
       } else {
         if (effect.rerouting) {
-          void import('../services/continuousVisionManager').then(({ continuousVisionManager }) => {
-            continuousVisionManager.clearNavigationPrompts();
-          }).catch((error: unknown) => {
-            console.error('[Navigation] Could not clear prompts before rerouting:', error);
-          });
-        }
-        const preloadedOptions = get().routeOptions;
-        const selectedId = get().selectedRouteOptionId;
-        const preloadedSelected = !effect.rerouting && preloadedOptions.length > 0
-          ? (preloadedOptions.find((r) => r.id === selectedId) || preloadedOptions[0])
-          : null;
-        if (preloadedSelected) {
-          const cached = get().liveUserPosition;
-          const language: 'en' | 'hi' = get().activeLanguageCode === 'hi' ? 'hi' : 'en';
-          dispatchNavigationAction({
-            type: 'ROUTE_COMPLETE',
-            routeRequestId: effect.routeRequestId,
-            route: preloadedSelected,
-            language,
-            currentPosition: cached ? { lat: cached.lat, lon: cached.lon } : undefined,
-          });
-          continue;
+          navigationSpeaker?.clearNavigationPrompts();
         }
         void (async () => {
           const language: 'en' | 'hi' = get().activeLanguageCode === 'hi' ? 'hi' : 'en';
@@ -572,7 +533,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
                   ? 'notFound'
                   : error.code === 'UNSUPPORTED_LANGUAGE'
                     ? 'unsupportedLanguage'
-                    : 'failed'
+                    : error.code === 'OUTSIDE_SERVICE_AREA' ? 'outsideServiceArea' : 'failed'
               : 'failed';
             dispatchNavigationAction({
               type: 'ROUTE_FAILED',
@@ -599,9 +560,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     set({ isVoiceMuted: muted });
     if (muted) {
       stopSpeech();
-      void import('../services/continuousVisionManager').then(({ continuousVisionManager }) => {
-        continuousVisionManager.clearNavigationPrompts();
-      }).catch(() => {});
+      navigationSpeaker?.clearNavigationPrompts();
     } else {
       unlockWebSpeech();
     }
@@ -609,6 +568,17 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   toggleVoiceMute: () => {
     const next = !get().isVoiceMuted;
     get().setVoiceMuted(next);
+  },
+  speakNavigationMessage: (text, listenOnce = false) => {
+    set({ lastAnnouncement: text });
+    if (get().isVoiceMuted) return;
+    const epoch = voiceEpoch;
+    void import('../services/continuousVisionManager').then(({ continuousVisionManager }) => {
+      if (epoch === voiceEpoch && !get().isVoiceMuted) {
+        navigationSpeaker = continuousVisionManager;
+        navigationSpeaker.enqueueNavigationPrompt(text, listenOnce);
+      }
+    }).catch((error: unknown) => console.error('[Navigation] Could not queue guidance:', error));
   },
   speak: async (text, interrupt = true) => {
     if (!text || !text.trim()) return;
@@ -645,15 +615,17 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
 
   startVoiceListening: async () => {
     if (get().voiceState === 'listening') return;
+    const epoch = ++voiceEpoch;
     get().stopVoice();
     await new Promise((resolve) => setTimeout(resolve, 350));
-    if (get().voiceState !== 'idle') return;
+    if (epoch !== voiceEpoch || get().voiceState !== 'idle') return;
     set({ voiceState: 'listening', lastAnnouncement: '🎤 Listening... Speak now.' });
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     } catch (e) {}
 
     const started = await voiceRecordingService.startRecording(get().activeLanguageCode, async (recordingResult) => {
+      if (epoch !== voiceEpoch) return;
       console.log(`[VOICE] Recording stopped: duration=${recordingResult.durationMs}ms bytes=${recordingResult.blob?.size || 0} speechDetected=${recordingResult.speechDetected}`);
       console.log('[VOICE] Recording finalized; preparing transcription', {
         hasUri: Boolean(recordingResult.uri),
@@ -674,6 +646,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
             get().activeLanguageCode,
             recordingResult.uri || 'device_mic'
           );
+          if (epoch !== voiceEpoch) return;
           if (text) autoText = text.trim();
         }
         console.log(`[VOICE] STT result (${autoText.length} chars): ${autoText || '<empty>'}`);
@@ -684,11 +657,16 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
         if (autoText) set({ lastAnnouncement: `You: ${autoText}` });
         await get().processVoiceInput(autoText);
       } catch (e) {
+        if (epoch !== voiceEpoch) return;
         console.error('[VOICE] Failed to process recorded speech:', e);
         set({ lastAnnouncement: 'I could not process that recording. Please try again.' });
         set({ voiceState: 'idle' });
       }
     });
+    if (epoch !== voiceEpoch) {
+      if (started && get().voiceState !== 'listening') await voiceRecordingService.stopRecording().catch(console.error);
+      return;
+    }
     if (!started) {
       console.error('[VOICE] Microphone start failed; returning to idle');
       set({ voiceState: 'idle', continuousVoiceEnabled: false, isVoiceLoopActive: false, lastAnnouncement: 'Microphone unavailable. Check permission and try again.' });
@@ -698,9 +676,11 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
 
   stopVoiceListening: async () => {
     if (get().voiceState !== 'listening') return;
+    const epoch = ++voiceEpoch;
     set({ voiceState: 'thinking', lastAnnouncement: '⚙️ Processing speech...' });
     try {
       const result = await voiceRecordingService.stopRecording();
+      if (epoch !== voiceEpoch) return;
       let textToProcess = result.liveTranscript ? result.liveTranscript.trim() : '';
 
       if (!textToProcess && !result.speechDetected && result.durationMs < 500) {
@@ -715,18 +695,21 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
           get().activeLanguageCode,
           result.uri || 'device_mic'
         );
+        if (epoch !== voiceEpoch) return;
         if (text) textToProcess = text.trim();
       }
 
       console.log(`[VOICE] STT result (${textToProcess.length} chars): ${textToProcess || '<empty>'}`);
       await get().processVoiceInput(textToProcess);
     } catch (e) {
+      if (epoch !== voiceEpoch) return;
       console.error('[VOICE] Failed to process stopped recording:', e);
       set({ voiceState: 'idle', lastAnnouncement: 'I could not process that recording. Please try again.' });
     }
   },
 
   processVoiceInput: async (input: string) => {
+    const epoch = voiceEpoch;
     const cleanInput = (input || '').trim();
     const activeLang = get().activeLanguageCode;
 
@@ -764,7 +747,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
       if (cleanInput && cleanInput.length >= 2) {
         get().searchNavigationDestination(cleanInput);
       } else {
-        get().speak("I didn't hear a destination. Please tap the microphone and say a place name.");
+        get().speakNavigationMessage("I didn't hear a destination. Please tap the microphone and say a place name.");
       }
       return;
     }
@@ -950,6 +933,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
         torchOn: get().torchOn
       };
       const { answer, intent } = await voiceConversationService.processUserSpeech(input, get().activeLanguageCode, liveContext);
+      if (epoch !== voiceEpoch) return;
 
       if (intent) {
         if (intent.action === 'logoutUser') {
@@ -1058,6 +1042,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
         set({ voiceState: 'idle' });
       }
     } catch (err: any) {
+      if (epoch !== voiceEpoch) return;
       console.error('[NavidoorStore] Voice AI Assistant Error:', err.message || err);
       get().stopVoice();
       get().speak('AI assistant is temporarily unavailable.');
@@ -1493,9 +1478,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   setNavigationTravelMode: (mode) => {
     set({ navigationTravelMode: mode });
     const nav = get().navigationState;
-    if (nav.status === 'CONFIRMING' && nav.selectedPlace) {
-      void get().loadRouteOptionsForSelectedPlace();
-    } else if (nav.status === 'NAVIGATING' && nav.selectedPlace) {
+    if (nav.status === 'NAVIGATING' && nav.selectedPlace) {
       const cached = get().liveUserPosition;
       dispatchNavigationAction({
         type: 'REROUTE',
@@ -1511,17 +1494,9 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     } else {
       set({ navigationOriginMode: 'custom', customOriginPlace: place });
     }
-    const nav = get().navigationState;
-    if (nav.status === 'CONFIRMING' && nav.selectedPlace) {
-      void get().loadRouteOptionsForSelectedPlace();
-    }
   },
   useCurrentLocationAsOrigin: () => {
     set({ navigationOriginMode: 'gps', customOriginPlace: null });
-    const nav = get().navigationState;
-    if (nav.status === 'CONFIRMING' && nav.selectedPlace) {
-      void get().loadRouteOptionsForSelectedPlace();
-    }
   },
   nearbyFacilities: [],
   selectedFacilityCategory: 'all',
@@ -1547,7 +1522,16 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
         : isFresh
           ? { lat: cached.lat, lon: cached.lon }
           : await getCurrentFix(Location, Location.Accuracy.Balanced);
-      const facilities = await fetchNearbyFacilities(origin, targetCategory, 2500);
+      const result = await fetchNearbyFacilities(origin, targetCategory, 2500);
+      const facilities = result.places;
+      const phrases = getTranslation(get().activeLanguageCode).navigation || getTranslation('en').navigation!;
+      if (result.status === 'unavailable' || result.status === 'outside_service_area') {
+        const message = result.status === 'outside_service_area' ? phrases.outsideServiceArea : phrases.nearbyUnavailable;
+        set({ nearbyFacilities: [], selectedFacilityId: null, isLoadingFacilities: false, facilitiesError: message });
+        get().speakNavigationMessage(message);
+        return;
+      }
+      if (result.source === 'local') get().speakNavigationMessage(phrases.nearbyLocal);
       set({
         nearbyFacilities: facilities,
         selectedFacilityId: facilities[0]?.id ?? null,
@@ -1562,12 +1546,13 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
         );
       } else {
         triggerWarningHaptic();
-        announceForScreenReader('No matching nearby facilities found nearby.');
+        announceForScreenReader(phrases.noResults);
+        get().speakNavigationMessage(phrases.noResults);
       }
     } catch (error) {
-      const msg = error instanceof LocationFixError
-        ? 'Location access is required to find nearby facilities. Enable GPS or choose a starting point.'
-        : (error instanceof Error ? error.message : 'Could not load nearby facilities.');
+      const phrases = getTranslation(get().activeLanguageCode).navigation || getTranslation('en').navigation!;
+      const msg = error instanceof LocationFixError ? phrases.locationUnavailable : phrases.nearbyUnavailable;
+      get().speakNavigationMessage(msg);
       triggerWarningHaptic();
       announceForScreenReader(msg);
       set({
@@ -1579,6 +1564,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
   selectFacilityById: (facilityId) => set({ selectedFacilityId: facilityId }),
   navigateToFacility: (facility) => {
     unlockWebSpeech();
+    cancelNavigationListening();
     const destinationPlace: PlaceResult = {
       id: facility.id,
       name: facility.name,
@@ -1617,66 +1603,6 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     facilitiesError: null,
     showFacilitiesSheet: false,
   }),
-  routeOptions: [],
-  selectedRouteOptionId: null,
-  isLoadingRouteOptions: false,
-  selectRouteOption: (routeId) => set({ selectedRouteOptionId: routeId }),
-  loadRouteOptionsForSelectedPlace: async () => {
-    const nav = get().navigationState;
-    const place = nav.selectedPlace;
-    if (!place || nav.status !== 'CONFIRMING') return;
-    const searchIdSnapshot = nav.searchId;
-    const travelMode = get().navigationTravelMode;
-    const language: 'en' | 'hi' = get().activeLanguageCode === 'hi' ? 'hi' : 'en';
-
-    set({ isLoadingRouteOptions: true, routeOptions: [], selectedRouteOptionId: null, navigationError: null });
-    try {
-      const customOrigin = get().navigationOriginMode === 'custom' ? get().customOriginPlace : null;
-      const cached = get().liveUserPosition;
-      const isFresh = cached && (Date.now() - cached.timestamp) < 15000;
-      const origin = customOrigin
-        ? { lat: customOrigin.lat, lon: customOrigin.lon }
-        : isFresh
-          ? { lat: cached.lat, lon: cached.lon }
-          : await getCurrentFix(Location, Location.Accuracy.Balanced);
-      const options = await requestRouteOptions(
-        origin,
-        { lat: place.lat, lon: place.lon },
-        language,
-        { mode: travelMode },
-      );
-      const currentNav = get().navigationState;
-      if (currentNav.status !== 'CONFIRMING' ||
-          currentNav.searchId !== searchIdSnapshot ||
-          currentNav.selectedPlace?.id !== place.id ||
-          get().navigationTravelMode !== travelMode) {
-        return;
-      }
-      set({
-        routeOptions: options,
-        selectedRouteOptionId: options[0]?.id || null,
-        isLoadingRouteOptions: false,
-      });
-      if (options.length > 0) {
-        triggerSuccessHaptic();
-        const best = options[0];
-        const mins = Math.max(1, Math.round(best.durationSeconds / 60));
-        announceForScreenReader(
-          `${options.length} route ${options.length === 1 ? 'option' : 'options'} ready. Primary route is ${Math.round(best.distanceMeters)} meters, about ${mins} minutes.`,
-        );
-      }
-    } catch (error) {
-      const currentNav = get().navigationState;
-      if (currentNav.searchId !== searchIdSnapshot) return;
-      const errMsg = error instanceof Error ? error.message : 'Could not load route options.';
-      triggerWarningHaptic();
-      announceForScreenReader(errMsg);
-      set({
-        isLoadingRouteOptions: false,
-        navigationError: errMsg,
-      });
-    }
-  },
   voiceSearchForNavigationPending: false,
   startNavigationVoiceSearch: async () => {
     if (get().voiceState === 'listening') {
@@ -1701,11 +1627,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get) => {
     }
     dispatchNavigationAction({ type: 'SET_DESTINATION', query });
   },
-  selectNavigationPlace: (index, startImmediately = false) => {
+  selectNavigationPlace: (index) => {
     dispatchNavigationAction({ type: 'SELECT', index });
-    if (startImmediately) {
-      dispatchNavigationAction({ type: 'CONFIRM' });
-    }
   },
   confirmNavigationRoute: () => {
     triggerActionHaptic();

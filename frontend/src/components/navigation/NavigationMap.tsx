@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -35,8 +35,13 @@ import {
 } from 'lucide-react-native';
 import { createInteractiveMapModel } from '../../services/navigation/mapModel';
 import { FACILITY_CATEGORIES, type NearbyFacility } from '../../services/navigation/nearbyFacilities';
-import { searchPlaces, type PlaceResult } from '../../services/navigation/placeSearch';
-import type { RouteOption, TravelMode } from '../../services/navigation/routeService';
+import { getDevelopmentOrigin, searchPlaces, type PlaceResult } from '../../services/navigation/placeSearch';
+import { defaultSearchRadiusMeters, maxLocationAgeMs, confirmationRepeatMs } from '../../services/navigation/puneServiceArea.json';
+import { getTranslation } from '../../utils/translations';
+import { scheduleConfirmationRepeat } from '../../services/navigation/navMachine';
+import { ACCESSIBILITY, getThemeColors, getFontSizes } from '../../theme/designSystem';
+import { announceForScreenReader } from '../../utils/accessibilityUtils';
+import type { TravelMode } from '../../services/navigation/routeService';
 import {
   estimateRemainingSeconds,
   formatEtaClock,
@@ -136,10 +141,6 @@ export function NavigationMap() {
   const navigateToFacility = useNavidoorStore((state) => state.navigateToFacility);
   const isVoiceMuted = useNavidoorStore((state) => state.isVoiceMuted);
   const toggleVoiceMute = useNavidoorStore((state) => state.toggleVoiceMute);
-  const routeOptions = useNavidoorStore((state) => state.routeOptions);
-  const selectedRouteOptionId = useNavidoorStore((state) => state.selectedRouteOptionId);
-  const isLoadingRouteOptions = useNavidoorStore((state) => state.isLoadingRouteOptions);
-  const selectRouteOption = useNavidoorStore((state) => state.selectRouteOption);
   const voiceState = useNavidoorStore((state) => state.voiceState);
   const voiceSearchPending = useNavidoorStore((state) => state.voiceSearchForNavigationPending);
   const startNavigationVoiceSearch = useNavidoorStore((state) => state.startNavigationVoiceSearch);
@@ -147,9 +148,13 @@ export function NavigationMap() {
   const liveUserAddress = useNavidoorStore((state) => state.liveUserAddress);
   const navigationError = useNavidoorStore((state) => state.navigationError);
   const setNavigationError = useNavidoorStore((state) => state.setNavigationError);
+  const speak = useNavidoorStore((state) => state.speakNavigationMessage);
+  const activeLanguageCode = useNavidoorStore((state) => state.activeLanguageCode);
+  const themeMode = useNavidoorStore((state) => state.themeMode);
+  const fontScale = useNavidoorStore((state) => state.fontScale);
+  const dispatchNavigation = useNavidoorStore((state) => state.dispatchNavigation);
   const searchNavigationDestination = useNavidoorStore((state) => state.searchNavigationDestination);
   const selectNavigationPlace = useNavidoorStore((state) => state.selectNavigationPlace);
-  const confirmNavigationRoute = useNavidoorStore((state) => state.confirmNavigationRoute);
   const cancelNavigation = useNavidoorStore((state) => state.cancelNavigation);
   const repeatNavigationInstruction = useNavidoorStore((state) => state.repeatNavigationInstruction);
 
@@ -163,6 +168,7 @@ export function NavigationMap() {
   const [fitRouteSignal, setFitRouteSignal] = useState(0);
   const [zoomDeltaSignal, setZoomDeltaSignal] = useState<{ nonce: number; delta: 1 | -1 }>({ nonce: 0, delta: 1 });
   const [showSteps, setShowSteps] = useState(false);
+  const repeatedConfirmation = useRef<string | null>(null);
 
   const insets = useSafeAreaInsets();
   const footerTotalHeight = FOOTER_NAV_BASE_HEIGHT + Math.max(insets.bottom, Platform.OS === 'web' ? 6 : 8);
@@ -174,8 +180,6 @@ export function NavigationMap() {
         liveUserPosition
           ? { lat: liveUserPosition.lat, lon: liveUserPosition.lon, heading: liveUserPosition.heading }
           : null,
-        routeOptions,
-        selectedRouteOptionId,
         {
           customOrigin: navigationOriginMode === 'custom' && customOriginPlace
             ? { name: customOriginPlace.name, lat: customOriginPlace.lat, lon: customOriginPlace.lon }
@@ -187,8 +191,6 @@ export function NavigationMap() {
     [
       navigation,
       liveUserPosition,
-      routeOptions,
-      selectedRouteOptionId,
       navigationOriginMode,
       customOriginPlace,
       nearbyFacilities,
@@ -206,6 +208,19 @@ export function NavigationMap() {
     return getNextTurnInfo(navigation.route, navigation.navigationProgressMeters);
   }, [navigation.route, navigation.navigationProgressMeters]);
 
+  useEffect(() => {
+    if (navigation.status !== 'CONFIRMING' || !navigation.selectedPlace) return;
+    const phrases = getTranslation(activeLanguageCode).navigation || getTranslation('en').navigation!;
+    const place = navigation.selectedPlace;
+    announceForScreenReader(phrases.confirmDestination(place.name, place.area, place.distanceMeters));
+    const key = `${navigation.searchId}:${place.id}`;
+    if (repeatedConfirmation.current === key) return;
+    return scheduleConfirmationRepeat(() => {
+      repeatedConfirmation.current = key;
+      dispatchNavigation({ type: 'REPEAT' });
+    }, confirmationRepeatMs);
+  }, [navigation.status, navigation.searchId, navigation.selectedPlace?.id, activeLanguageCode, dispatchNavigation]);
+
   const isNavigating = navigation.status === 'NAVIGATING';
 
   const followingStep = useMemo(() => {
@@ -222,12 +237,18 @@ export function NavigationMap() {
   const isRouting = navigation.status === 'ROUTING';
   const isChoosing = navigation.status === 'CHOOSING';
   const isConfirming = navigation.status === 'CONFIRMING';
+  const confirmPhrases = getTranslation(activeLanguageCode).navigation || getTranslation('en').navigation!;
+  const confirmColors = getThemeColors(themeMode);
+  const confirmFonts = getFontSizes(fontScale);
+  const answerConfirmation = (answer: 'CONFIRM' | 'REJECT') => {
+    if (useNavidoorStore.getState().navigationState !== navigation) return;
+    triggerActionHaptic();
+    // Dispatch invalidates the pending microphone session before applying the answer.
+    dispatchNavigation({ type: answer });
+  };
   const isVoiceSearchListening = voiceSearchPending && voiceState === 'listening';
 
-  const selectedRoutePreview: RouteOption | null =
-    routeOptions.find((r) => r.id === selectedRouteOptionId) || routeOptions[0] || null;
-  const activeRoute = navigation.route || selectedRoutePreview;
-  const routeLandmarks = activeRoute?.landmarks || [];
+  const routeLandmarks = navigation.route?.landmarks || [];
 
   const remainingMeters = navigation.remainingRouteDistanceMeters ?? navigation.route?.distanceMeters ?? 0;
   const totalRouteMeters = navigation.route?.distanceMeters ?? 0;
@@ -256,16 +277,28 @@ export function NavigationMap() {
     if (!trimmed) return;
     setIsSearchingOrigin(true);
     try {
-      const anchor = liveUserPosition
-        ? { lat: liveUserPosition.lat, lon: liveUserPosition.lon }
-        : { lat: 28.6139, lon: 77.209 };
-      const results = await searchPlaces(trimmed, anchor, { radiusMeters: 50000 });
-      setOriginCandidates(results);
-      if (results.length === 0) {
-        setNavigationError(`No starting point found matching "${trimmed}".`);
+      const anchor = liveUserPosition && Date.now() >= liveUserPosition.timestamp &&
+        Date.now() - liveUserPosition.timestamp < maxLocationAgeMs
+        ? { lat: liveUserPosition.lat, lon: liveUserPosition.lon, timestamp: liveUserPosition.timestamp }
+        : customOriginPlace || getDevelopmentOrigin();
+      if (!anchor) {
+        const message = (getTranslation(activeLanguageCode).navigation || getTranslation('en').navigation!).locationUnavailable;
+        setNavigationError(message);
+        speak(message);
+        return;
       }
-    } catch (err) {
-      setNavigationError(err instanceof Error ? err.message : 'Could not search starting point.');
+      const result = await searchPlaces(trimmed, anchor, { radiusMeters: defaultSearchRadiusMeters });
+      setOriginCandidates(result.places);
+      if (result.status !== 'ok') {
+        const message = result.status === 'outside_service_area' ? confirmPhrases.outsideServiceArea :
+          result.status === 'location_unavailable' ? confirmPhrases.locationUnavailable :
+          result.status === 'empty' ? confirmPhrases.noResults : confirmPhrases.searchError;
+        setNavigationError(message);
+        speak(message);
+      }
+    } catch {
+      setNavigationError(confirmPhrases.searchError);
+      speak(confirmPhrases.searchError);
     } finally {
       setIsSearchingOrigin(false);
     }
@@ -313,8 +346,7 @@ export function NavigationMap() {
             recenterSignal={recenterSignal}
             fitRouteSignal={fitRouteSignal}
             zoomDeltaSignal={zoomDeltaSignal}
-            onSelectCandidate={(idx) => selectNavigationPlace(idx, false)}
-            onSelectRoute={(routeId) => selectRouteOption(routeId)}
+            onSelectCandidate={(idx) => selectNavigationPlace(idx)}
             onSelectFacility={handleSelectFacilityPin}
           />
         </MapErrorBoundary>
@@ -670,7 +702,7 @@ export function NavigationMap() {
         >
           <LocateFixed size={20} color={followUser ? '#FFFFFF' : '#2563EB'} />
         </TouchableOpacity>
-        {(isNavigating || routeOptions.length > 0 || nearbyFacilities.length > 0) && (
+        {(isNavigating || nearbyFacilities.length > 0) && (
           <TouchableOpacity
             style={styles.mapFab}
             onPress={handleFitRoute}
@@ -845,7 +877,7 @@ export function NavigationMap() {
                   onPress={() => {
                     triggerActionHaptic();
                     unlockWebSpeech();
-                    selectNavigationPlace(index + 1, false);
+                    selectNavigationPlace(index + 1);
                   }}
                   accessibilityLabel={`${place.name}, ${place.area}, ${formatNavDistance(place.distanceMeters)} away`}
                 >
@@ -867,15 +899,15 @@ export function NavigationMap() {
             </View>
           )}
 
-          {/* B. MULTIPLE ROUTE SUGGESTIONS + SAFETY & LANDMARK PREVIEW */}
-          {(isConfirming || isRouting) && navigation.selectedPlace && (
-            <View style={styles.sheetCard}>
+          {/* B. DESTINATION CONFIRMATION */}
+          {isConfirming && navigation.selectedPlace && (
+            <View style={[styles.sheetCard, { backgroundColor: confirmColors.bgCard }]}>
               <View style={styles.sheetHeaderRow}>
                 <View style={styles.destTitleGroup}>
                   <MapPin size={17} color="#DC2626" />
                   <View style={styles.placeTextCol}>
-                    <Text style={styles.placeName} numberOfLines={1}>{navigation.selectedPlace.name}</Text>
-                    <Text style={styles.placeMeta} numberOfLines={1}>
+                    <Text style={[styles.placeName, { color: confirmColors.textPrimary, fontSize: confirmFonts.base }]}>{navigation.selectedPlace.name}</Text>
+                    <Text style={[styles.placeMeta, { color: confirmColors.textPrimary, fontSize: confirmFonts.sm }]}>
                       {navigation.selectedPlace.area ? `${navigation.selectedPlace.area} • ` : ''}
                       {formatNavDistance(navigation.selectedPlace.distanceMeters)} straight-line
                     </Text>
@@ -884,116 +916,49 @@ export function NavigationMap() {
                 <TouchableOpacity
                   onPress={cancelNavigation}
                   style={styles.closeCircleBtn}
-                  accessibilityLabel="Cancel route preview"
+                  accessibilityLabel={confirmPhrases.confirmNo}
                 >
                   <X size={16} color="#475569" />
                 </TouchableOpacity>
               </View>
 
-              {isLoadingRouteOptions ? (
-                <View style={styles.loadingRoutesRow}>
-                  <ActivityIndicator size="small" color="#153E35" />
-                  <Text style={styles.loadingRoutesText}>Finding safe pedestrian routes...</Text>
-                </View>
-              ) : routeOptions.length > 0 ? (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.routesScrollContent}
-                >
-                  {routeOptions.map((option) => {
-                    const isSelected = option.id === (selectedRoutePreview?.id || '');
-                    const primaryTag = option.tags[0] || 'Route';
-                    const isFastest = option.tags.includes('Fastest');
-                    const isShortest = option.tags.includes('Shortest');
-                    return (
-                      <TouchableOpacity
-                        key={option.id}
-                        style={[styles.routeOptionCard, isSelected && styles.routeOptionCardSelected]}
-                        onPress={() => {
-                          triggerSelectionHaptic();
-                          selectRouteOption(option.id);
-                        }}
-                        accessibilityLabel={`${primaryTag} route, ${formatNavDuration(option.durationSeconds)}, ${formatNavDistance(option.distanceMeters)}, ${option.summaryLabel}`}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: isSelected }}
-                      >
-                        <View style={styles.routeTagRow}>
-                          <View
-                            style={[
-                              styles.routeTagBadge,
-                              isFastest
-                                ? styles.tagFastest
-                                : isShortest
-                                  ? styles.tagShortest
-                                  : styles.tagAlt,
-                            ]}
-                          >
-                            <Text style={styles.routeTagText}>
-                              {option.tags.join(' • ')}
-                            </Text>
-                          </View>
-                        </View>
-                        <Text style={[styles.routeTimeText, isSelected && styles.routeTimeTextSelected]}>
-                          {formatNavDuration(option.durationSeconds)}
-                        </Text>
-                        <Text style={styles.routeDistText}>
-                          {formatNavDistance(option.distanceMeters)}
-                        </Text>
-                        <Text style={styles.routeViaText} numberOfLines={1}>
-                          {option.summaryLabel}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </ScrollView>
-              ) : null}
-
-              {routeLandmarks.length > 0 && (
-                <View style={styles.previewLandmarksWrap}>
-                  <Text style={styles.previewLandmarksLabel}>Via landmarks:</Text>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.landmarkChipsRow}>
-                    {routeLandmarks.slice(0, 4).map((lm) => (
-                      <View key={`prev-lm-${lm.id}`} style={styles.landmarkChip}>
-                        <Text style={styles.landmarkChipText}>{lm.name}</Text>
-                      </View>
-                    ))}
-                  </ScrollView>
-                </View>
-              )}
-
               <View style={styles.previewActionRow}>
                 <TouchableOpacity
-                  style={styles.cancelActionBtn}
-                  onPress={cancelNavigation}
-                  accessibilityLabel="Cancel destination"
+                  style={[styles.cancelActionBtn, { minHeight: ACCESSIBILITY.largeTouchTargetSize, backgroundColor: confirmColors.bgCard }]}
+                  onPress={() => answerConfirmation('REJECT')}
+                  accessibilityRole="button"
+                  accessibilityLabel={confirmPhrases.confirmNo}
+                  accessibilityHint={confirmPhrases.confirmNoHint}
                 >
-                  <Text style={styles.cancelActionText}>Back</Text>
+                  <Text style={[styles.cancelActionText, { color: confirmColors.textPrimary, fontSize: confirmFonts.base }]}>{confirmPhrases.confirmNo}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
-                  style={styles.startActionBtn}
+                  style={[styles.startActionBtn, { minHeight: ACCESSIBILITY.largeTouchTargetSize, backgroundColor: confirmColors.buttonPrimary }]}
                   onPress={() => {
                     unlockWebSpeech();
-                    confirmNavigationRoute();
+                    answerConfirmation('CONFIRM');
                   }}
-                  disabled={isRouting || isLoadingRouteOptions}
-                  accessibilityLabel="Start navigation on selected route"
+                  accessibilityRole="button"
+                  accessibilityLabel={`${confirmPhrases.confirmYes}, ${navigation.selectedPlace.name}`}
+                  accessibilityHint={confirmPhrases.confirmYesHint}
                 >
-                  {isRouting ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
-                  ) : (
-                    <>
-                      <Navigation size={15} color="#FFFFFF" />
-                      <Text style={styles.startActionText}>
-                        {travelMode === 'bicycle'
-                          ? 'Start Cycling'
-                          : travelMode === 'auto'
-                            ? 'Start Driving'
-                            : 'Start Walking'}
-                        {selectedRoutePreview ? ` (${formatNavDuration(selectedRoutePreview.durationSeconds)})` : ''}
-                      </Text>
-                    </>
-                  )}
+                  <Navigation size={15} color={confirmColors.buttonText} />
+                  <Text style={[styles.startActionText, { color: confirmColors.buttonText, fontSize: confirmFonts.base }]}>
+                    {confirmPhrases.confirmYes}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          {isRouting && (
+            <View style={styles.sheetCard}>
+              <View style={styles.sheetHeaderRow}>
+                <ActivityIndicator color={confirmColors.textPrimary} />
+                <Text style={styles.sheetTitle}>{navigation.selectedPlace?.name}</Text>
+                <TouchableOpacity onPress={cancelNavigation} style={styles.closeCircleBtn}
+                  accessibilityRole="button" accessibilityLabel={confirmPhrases.confirmNo}>
+                  <X size={16} color={confirmColors.textPrimary} />
                 </TouchableOpacity>
               </View>
             </View>
@@ -1793,73 +1758,6 @@ const styles = StyleSheet.create({
     color: '#334155',
     fontSize: 13,
     fontWeight: '700',
-  },
-  routesScrollContent: {
-    gap: 8,
-    paddingVertical: 2,
-  },
-  routeOptionCard: {
-    width: 152,
-    backgroundColor: '#F8FAFC',
-    borderRadius: 14,
-    borderWidth: 1.5,
-    borderColor: '#CBD5E1',
-    padding: 10,
-    gap: 3,
-  },
-  routeOptionCardSelected: {
-    backgroundColor: '#EFF6FF',
-    borderColor: '#2563EB',
-  },
-  routeTagRow: {
-    flexDirection: 'row',
-    marginBottom: 2,
-  },
-  routeTagBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  tagFastest: {
-    backgroundColor: '#DCFCE7',
-  },
-  tagShortest: {
-    backgroundColor: '#DBEAFE',
-  },
-  tagAlt: {
-    backgroundColor: '#E2E8F0',
-  },
-  routeTagText: {
-    color: '#0F172A',
-    fontSize: 9.5,
-    fontWeight: '900',
-    letterSpacing: 0.3,
-  },
-  routeTimeText: {
-    color: '#0F172A',
-    fontSize: 16,
-    fontWeight: '900',
-  },
-  routeTimeTextSelected: {
-    color: '#1D4ED8',
-  },
-  routeDistText: {
-    color: '#334155',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  routeViaText: {
-    color: '#64748B',
-    fontSize: 10.5,
-    fontWeight: '600',
-  },
-  previewLandmarksWrap: {
-    gap: 4,
-  },
-  previewLandmarksLabel: {
-    color: '#5B21B6',
-    fontSize: 11,
-    fontWeight: '800',
   },
   progressTrack: {
     height: 4,

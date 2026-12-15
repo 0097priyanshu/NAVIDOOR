@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import Svg, { Circle, Path, Polyline } from 'react-native-svg';
-import type { InteractiveMapModel, MapCoordinate } from '../../services/navigation/mapModel';
+import { puneMapCenter, type InteractiveMapModel, type MapCoordinate } from '../../services/navigation/mapModel';
 import { triggerSelectionHaptic } from '../../utils/hapticUtils';
 
 export interface ZoomDeltaSignal {
@@ -142,7 +142,7 @@ function chooseZoomAndCenter(
   }
 
   if (pts.length === 0) {
-    return { center: [77.209, 28.6139], zoom: 12 };
+    return { center: puneMapCenter, zoom: 12 };
   }
 
   if (pts.length === 1 || model.navigationStatus === 'NAVIGATING') {

@@ -1,10 +1,11 @@
 const DEFAULT_PHOTON_URL = 'https://photon.komoot.io';
+const { bbox, defaultSearchRadiusMeters, providerTimeoutMs } = require('../../frontend/src/services/navigation/puneServiceArea.json');
 const USER_AGENT = 'NAVIDOOR/1.0 (https://github.com/rahulYUV/NAVIDOOR; place search)';
 const MAX_PROVIDER_RESULTS = 15;
 const MAX_RESULTS = 3;
-const MAX_DISTANCE_METERS = 10000;
+const MAX_DISTANCE_METERS = defaultSearchRadiusMeters;
 const MAX_RADIUS_METERS = 50000;
-const DEFAULT_TIMEOUT_MS = 8000;
+const DEFAULT_TIMEOUT_MS = providerTimeoutMs;
 const DEFAULT_CACHE_TTL_MS = 30000;
 const DEFAULT_MIN_INTERVAL_MS = 1000;
 const MAX_CACHE_ENTRIES = 200;
@@ -148,6 +149,9 @@ function createPlaceSearchService(options = {}) {
   return {
     async search(input) {
       const request = validateInput(input);
+      if (request.lat < bbox.south || request.lat > bbox.north || request.lon < bbox.west || request.lon > bbox.east) {
+        throw new PlaceSearchError(400, 'OUTSIDE_SERVICE_AREA', 'Place search is available in Pune only.');
+      }
       const cacheKey = `${request.q.toLocaleLowerCase()}|${request.lat}|${request.lon}|${request.radiusMeters}`;
       const now = Date.now();
       const cached = cache.get(cacheKey);
@@ -165,6 +169,7 @@ function createPlaceSearchService(options = {}) {
       url.searchParams.set('lat', String(request.lat));
       url.searchParams.set('lon', String(request.lon));
       url.searchParams.set('limit', String(MAX_PROVIDER_RESULTS));
+      url.searchParams.set('bbox', [bbox.west, bbox.south, bbox.east, bbox.north].join(','));
 
       const controller = new AbortController();
       let timedOut = false;
@@ -203,8 +208,9 @@ function createPlaceSearchService(options = {}) {
             place: featureToPlace(feature, index, request),
             relevance: index,
           }))
-          .filter(({ place }) => place && place.distanceMeters <= request.radiusMeters)
-          .sort((a, b) => a.relevance - b.relevance || a.place.distanceMeters - b.place.distanceMeters)
+          .filter(({ place }) => place && place.lat >= bbox.south && place.lat <= bbox.north &&
+            place.lon >= bbox.west && place.lon <= bbox.east && place.distanceMeters <= request.radiusMeters)
+          .sort((a, b) => a.place.distanceMeters - b.place.distanceMeters)
           .slice(0, MAX_RESULTS)
           .map(({ place }) => place);
         pruneCache(Date.now());

@@ -5,7 +5,7 @@ import type { WalkingRoute } from './routeService';
 export type NavigationStatus = 'IDLE' | 'SEARCHING' | 'CHOOSING' | 'CONFIRMING' | 'ROUTING' | 'NAVIGATING' | 'ARRIVED';
 export type NavSpeechKey =
   | 'noResults' | 'searchError' | 'locationPermissionDenied' | 'locationServicesDisabled'
-  | 'locationTimeout' | 'locationUnavailable' | 'confirmDestination' | 'chooseDestination'
+  | 'locationTimeout' | 'locationUnavailable' | 'outsideServiceArea' | 'confirmDestination' | 'chooseDestination'
   | 'routeReady' | 'routeError' | 'routeNotFound' | 'routeTooLong' | 'unsupportedLanguage'
   | 'gpsWeak' | 'turnPrompt' | 'nearDestination' | 'repeatInstruction'
   | 'remainingRouteDistance' | 'initialDirection' | 'initialDirectionUnreliable'
@@ -41,11 +41,11 @@ export interface NavigationState {
 
 export type RouteFailureReason =
   | 'permissionDenied' | 'servicesDisabled' | 'timeout' | 'unavailable'
-  | 'tooLong' | 'notFound' | 'unsupportedLanguage' | 'failed';
+  | 'outsideServiceArea' | 'tooLong' | 'notFound' | 'unsupportedLanguage' | 'failed';
 
 export type NavigationAction = NavIntent
   | { type: 'SEARCH_COMPLETE'; searchId: number; places: PlaceResult[] }
-  | { type: 'SEARCH_FAILED'; searchId: number }
+  | { type: 'SEARCH_FAILED'; searchId: number; outsideServiceArea?: boolean }
   | { type: 'LOCATION_FAILED'; searchId: number; reason: 'permissionDenied' | 'servicesDisabled' | 'timeout' | 'unavailable' }
   | {
     type: 'ROUTE_COMPLETE';
@@ -85,6 +85,11 @@ export const initialNavigationState: NavigationState = {
   lastSpeech: null,
 };
 
+export function scheduleConfirmationRepeat(callback: () => void, delayMs: number): () => void {
+  const timer = setTimeout(callback, delayMs);
+  return () => clearTimeout(timer);
+}
+
 const say = (
   state: NavigationState,
   key: NavSpeechKey,
@@ -111,6 +116,7 @@ const routeFailureSpeech: Record<Exclude<RouteFailureReason, 'permissionDenied' 
   tooLong: 'routeTooLong',
   notFound: 'routeNotFound',
   unsupportedLanguage: 'unsupportedLanguage',
+  outsideServiceArea: 'outsideServiceArea',
   failed: 'routeError',
 };
 
@@ -158,7 +164,7 @@ export function reduceNavigation(
     }
     case 'SEARCH_FAILED':
       if (state.status !== 'SEARCHING' || action.searchId !== state.searchId) return { state, effects: [] };
-      return say({ ...state, status: 'IDLE', query: null, places: [], selectedPlace: null }, 'searchError');
+      return say({ ...state, status: 'IDLE', query: null, places: [], selectedPlace: null }, action.outsideServiceArea ? 'outsideServiceArea' : 'searchError');
     case 'LOCATION_FAILED':
       if (state.status !== 'SEARCHING' || action.searchId !== state.searchId) return { state, effects: [] };
       return say(

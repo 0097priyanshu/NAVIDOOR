@@ -18,6 +18,24 @@ const points = [
   { lat: 18.522, lon: 73.852 },
 ];
 
+test('rejects routes outside Pune before contacting providers', async () => {
+  let calls = 0;
+  const service = createRouteService({
+    minIntervalMs: 0,
+    fetchImpl: async () => { calls++; return { ok: true, json: async () => valhallaPayload() }; },
+  });
+  for (const changes of [
+    { destination: { lat: 43.65, lon: -79.38 } },
+    { destination: { lat: 19.076, lon: 72.8777 } },
+    { origin: { lat: 19.076, lon: 72.8777 } },
+  ]) {
+    await assert.rejects(service.getRoute({ ...request, ...changes }), { code: 'OUTSIDE_SERVICE_AREA', status: 422 });
+  }
+  assert.equal(calls, 0);
+  await service.getRoute(request);
+  assert.equal(calls, 1);
+});
+
 function encodeSigned(value) {
   let encoded = value < 0 ? ~(value << 1) : value << 1;
   let output = '';
@@ -348,4 +366,26 @@ test('sends safe pedestrian walkway/sidewalk costing options and exposes transpa
   assert.equal(route.safetyInfo?.provider, 'valhalla');
   assert.equal(route.safetyInfo?.pedestrianPrioritized, true);
   assert.equal(route.safetyInfo?.sidewalksVerified, false);
+});
+
+test('Valhalla and OSRM reject a detour outside Pune with both endpoints inside', async () => {
+  const geometry = encodePolyline6([request.origin, { lat: 19.076, lon: 72.8777 }, request.destination]);
+  for (const osrm of [false, true]) {
+    let calls = 0;
+    const service = createRouteService({
+      minIntervalMs: 0, enableOsrmFallback: true,
+      fetchImpl: async (url) => {
+        calls++;
+        if (String(url).includes('project-osrm')) {
+          return Response.json({ code: 'Ok', routes: [{ geometry, distance: 300, duration: 220 }] });
+        }
+        if (osrm) return new Response('', { status: 503 });
+        const payload = valhallaPayload();
+        payload.trip.legs[0].shape = geometry;
+        return Response.json(payload);
+      },
+    });
+    await assert.rejects(service.getRoute(request), { status: 422, code: 'OUTSIDE_SERVICE_AREA' });
+    assert.equal(calls, osrm ? 2 : 1);
+  }
 });

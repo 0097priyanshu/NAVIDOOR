@@ -49,6 +49,13 @@ function destinationQuery(text: string): string | null {
   return null;
 }
 
+/** Match mode commands locally, after destination and cancellation intents. */
+export function isNavigationModeCommand(input: string): boolean {
+  const text = normalize(input);
+  return /\b(?:navigate|navigation|guide|path|walk|route)\b/u.test(text) ||
+    /(?:^|\s)(?:नेविगेट|नेविगेशन|रास्ता|दिशा)(?:\s|$)/u.test(text);
+}
+
 /** Extracts a place query from typed or spoken direction requests. */
 export function extractDestinationQuery(rawInput: string): string {
   const normalized = normalize(rawInput || '');

@@ -2,6 +2,40 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createNearbyFacilitiesService, createNearbyFacilitiesHandler } = require('./nearbyFacilitiesService');
 
+test('nearby providers distinguish empty, unavailable, and outside Pune', async () => {
+  const request = { lat: 18.52, lon: 73.85, category: 'all' };
+  const empty = createNearbyFacilitiesService({
+    fetchImpl: async () => ({ ok: true, json: async () => ({ elements: [] }) }),
+  });
+  assert.equal((await empty.findNearby(request)).status, 'empty');
+  let calls = 0;
+  const outside = createNearbyFacilitiesService({ fetchImpl: async () => { calls++; } });
+  assert.equal((await outside.findNearby({ ...request, lat: 43.65, lon: -79.38 })).status, 'outside_service_area');
+  assert.equal(calls, 0);
+  for (const fetchImpl of [
+    async () => ({ ok: true, json: async () => ({ malformed: true }) }),
+    async (_url, { signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+    }),
+  ]) {
+    const service = createNearbyFacilitiesService({ fetchImpl, timeoutMs: 5 });
+    assert.equal((await service.findNearby(request)).status, 'unavailable');
+  }
+});
+
+test('nearby provider results outside the service area are filtered', async () => {
+  const service = createNearbyFacilitiesService({
+    fetchImpl: async () => ({ ok: true, json: async () => ({
+      elements: [
+        { type: 'node', id: 1, lat: 18.521, lon: 73.851, tags: { name: 'Pune', amenity: 'hospital' } },
+        { type: 'node', id: 2, lat: 43.65, lon: -79.38, tags: { name: 'Toronto', amenity: 'hospital' } },
+      ],
+    }) }),
+  });
+  const result = await service.findNearby({ lat: 18.52, lon: 73.85, category: 'all', radius: 10000 });
+  assert.deepEqual(result.places.map((place) => place.name), ['Pune']);
+});
+
 test('discovers nearby facilities sorted by distance with walking minutes', async () => {
   const service = createNearbyFacilitiesService({
     overpassUrl: 'https://overpass.example/api/interpreter',
@@ -28,7 +62,9 @@ test('discovers nearby facilities sorted by distance with walking minutes', asyn
     }),
   });
 
-  const results = await service.findNearby({ lat: '18.52', lon: '73.85', category: 'hospital', radius: '2000' });
+  const { places: results, status, source } = await service.findNearby({ lat: '18.52', lon: '73.85', category: 'hospital', radius: '2000' });
+  assert.equal(status, 'ok');
+  assert.equal(source, 'overpass');
   assert.equal(results.length, 2);
   assert.equal(results[0].name, 'Metro Clinic');
   assert.equal(results[0].category, 'hospital');
@@ -77,7 +113,8 @@ test('falls back to Photon when Overpass returns HTTP error', async () => {
     },
   });
 
-  const results = await service.findNearby({ lat: 18.52, lon: 73.85, category: 'atm', radius: 1500 });
+  const { places: results, source } = await service.findNearby({ lat: 18.52, lon: 73.85, category: 'atm', radius: 1500 });
+  assert.equal(source, 'photon');
   assert.equal(results.length, 1);
   assert.equal(results[0].name, 'Station ATM');
   assert.equal(results[0].category, 'atm');
@@ -117,13 +154,26 @@ test('calculates nearest verified Pune hospital, medical, parking, restroom, foo
     photonUrl: 'https://photon.example',
     fetchImpl: async () => ({ ok: false, status: 503 }),
   });
-  const nearbyHospitals = await serviceWithPuneFallback.findNearby({
+  const fallback = await serviceWithPuneFallback.findNearby({
     lat: 18.531,
     lon: 73.876,
     category: 'hospital',
     radius: 3000,
   });
+  const nearbyHospitals = fallback.places;
+  assert.equal(fallback.source, 'local');
   assert.ok(nearbyHospitals.length >= 3);
   assert.equal(nearbyHospitals[0].category, 'hospital');
   assert.ok(nearbyHospitals[0].distanceMeters < 1500);
+});
+
+test('local fallback never expands a small radius for all or specific facilities', async () => {
+  const service = createNearbyFacilitiesService({
+    includePuneCatalog: true,
+    fetchImpl: async () => { throw new Error('offline'); },
+  });
+  for (const category of ['all', 'hospital']) {
+    const result = await service.findNearby({ lat: 18.52, lon: 73.85, category, radius: 200 });
+    assert.ok(result.places.every((item) => item.distanceMeters <= 200));
+  }
 });
