@@ -12,7 +12,7 @@ export const VoiceMicOverlay: React.FC = () => {
   const {
     voiceState,
     isFirstTimeUser,
-    isProfileModalOpen,
+    isProfileOpen,
     userRole,
     activeMode,
     navigationState,
@@ -21,14 +21,14 @@ export const VoiceMicOverlay: React.FC = () => {
     toggleVoiceLoop,
   } = useNavidoorStore();
   const insets = useSafeAreaInsets();
-  const loopEnabled = isVoiceLoopActive && !isFirstTimeUser && !isProfileModalOpen && userRole === 'navidoor_user';
+  const loopEnabled = isVoiceLoopActive && !isFirstTimeUser && !isProfileOpen && userRole === 'navidoor_user';
 
   useContinuousVoiceLoop(loopEnabled);
   useNavigationTracking();
 
   // On Home, the dedicated "Ask NAVIDOOR by voice" button inside the hero card drives the same voice loop,
   // preventing any floating mic overlap over Home cards or the Emergency SOS bar.
-  if (isFirstTimeUser || isProfileModalOpen || activeMode === 'home') {
+  if (isFirstTimeUser || isProfileOpen || activeMode === 'home') {
     return null;
   }
 

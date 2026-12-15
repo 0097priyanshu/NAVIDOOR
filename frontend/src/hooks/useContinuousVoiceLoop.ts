@@ -30,7 +30,7 @@ export function useContinuousVoiceLoop(enabled: boolean): ContinuousVoiceState {
     const startListening = async (oneShot = false) => {
       if (disposed || (!enabledRef.current && !oneShot) || startInFlightRef.current) return;
       const store = useNavidoorStore.getState();
-      if (store.voiceState !== 'idle' || store.isFirstTimeUser || store.userRole !== 'navidoor_user') return;
+      if (store.isProfileOpen || store.voiceState !== 'idle' || store.isFirstTimeUser || store.userRole !== 'navidoor_user') return;
 
       startInFlightRef.current = true;
       console.log('[VOICE LOOP] Restarting listening');

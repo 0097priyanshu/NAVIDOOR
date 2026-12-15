@@ -2,6 +2,8 @@ import { useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 import * as Location from 'expo-location';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
+import { confirmationRepeatMs } from '../services/navigation/puneServiceArea.json';
+import { scheduleConfirmationRepeat } from '../services/navigation/navMachine';
 import { continuousVisionManager } from '../services/continuousVisionManager';
 import { distanceBetween, getInitialRelativeDirection } from '../services/navigation/routeTracker';
 import { useNavidoorStore } from '../store/useNavidoorStore';
@@ -20,6 +22,20 @@ export function useNavigationTracking(): void {
   const syncNavigationLanguage = useNavidoorStore((state) => state.syncNavigationLanguage);
   const initialDirectionAnnounced = useRef(false);
   const lastGeocodedCoords = useRef<{ lat: number; lon: number } | null>(null);
+
+  // A round trip through Profile remounts the map. Preserve the once-only repeat
+  // here and pause the question while the confirmation controls are off screen.
+  const profileOpen = useNavidoorStore(state => state.isProfileOpen);
+  const repeatedConfirmation = useRef<string | null>(null);
+  useEffect(() => {
+    if (profileOpen || activeMode !== 'navigate' || navigation.status !== 'CONFIRMING' || !navigation.selectedPlace) return;
+    const key = `${navigation.searchId}:${navigation.selectedPlace.id}`;
+    if (repeatedConfirmation.current === key) return;
+    return scheduleConfirmationRepeat(() => {
+      repeatedConfirmation.current = key;
+      useNavidoorStore.getState().dispatchNavigation({ type: 'REPEAT' });
+    }, confirmationRepeatMs);
+  }, [profileOpen, activeMode, navigation.status, navigation.searchId, navigation.selectedPlace?.id, activeLanguageCode]);
 
   // Passive real-time location tracking whenever the Map Navigation section is open
   useEffect(() => {

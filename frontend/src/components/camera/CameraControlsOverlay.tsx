@@ -17,7 +17,7 @@ export const CameraControlsOverlay: React.FC = () => {
     speak,
     lastAnnouncement,
     isFirstTimeUser,
-    isProfileModalOpen,
+    isProfileOpen,
     isSosModalOpen,
     isFamilyCompanionOpen,
     isDesignSystemOpen,
@@ -27,7 +27,7 @@ export const CameraControlsOverlay: React.FC = () => {
   const isVisionMode = ['assist', 'read', 'medicine', 'transport'].includes(activeMode);
   const isProfileOrModalActive = 
     isFirstTimeUser || 
-    isProfileModalOpen || 
+    isProfileOpen ||
     isSosModalOpen || 
     isFamilyCompanionOpen || 
     isDesignSystemOpen || 

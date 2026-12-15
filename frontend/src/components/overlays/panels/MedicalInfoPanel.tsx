@@ -102,7 +102,7 @@ export const MedicalInfoPanel = () => {
           </View>
           <View style={styles.textContainer}>
             <Text style={styles.infoLabel}>Blood Type</Text>
-            <Text style={styles.infoValue}>{medicalProfile?.bloodGroup || 'O Positive (O+)'}</Text>
+            <Text style={styles.infoValue}>{medicalProfile?.bloodGroup || 'Not provided'}</Text>
           </View>
         </View>
 

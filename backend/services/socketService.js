@@ -1,3 +1,4 @@
+const { createHash } = require('node:crypto');
 const aiAssistantService = require('./aiAssistantService');
 const translationService = require('./translationService');
 const databaseService = require('./databaseService');
@@ -20,6 +21,9 @@ function setupSocketIO(io) {
       const { phone, role, name, uid } = data || {};
       if (phone) {
         const cleanPhone = phone.replace(/[\s\-\(\)]/g, '');
+        const previous = io.socketPhones[socket.id];
+        if (previous && io.phoneSockets[previous] === socket.id) delete io.phoneSockets[previous];
+        if (previous !== cleanPhone) socket.data.locationSubscription = null;
         io.phoneSockets[cleanPhone] = socket.id;
         io.socketPhones[socket.id] = cleanPhone;
         console.log(`[Socket.IO] Registered client ${role} (${cleanPhone}) on socket ${socket.id}`);
@@ -79,7 +83,7 @@ function setupSocketIO(io) {
         alertType: 'SOS_TRIGGERED',
         socketId: socket.id,
         phone: phone,
-        location: data ? data.location : 'Oak Lane',
+        location: data?.location || 'Location unavailable',
         timestamp: new Date().toISOString()
       });
 
@@ -102,18 +106,34 @@ function setupSocketIO(io) {
     });
 
     // 5. Family live tracking events
-    socket.on('family:locationUpdate', (data) => {
-      const { userPhone, location } = data || {};
-      if (userPhone && location) {
-        io.emit(`family:location:${userPhone}`, { location, timestamp: Date.now() });
-        databaseService.logLocationSnapshot({
-          phone: userPhone,
-          latitude: location.latitude,
-          longitude: location.longitude,
-          address: location.address,
-          speed: location.speed,
-          batteryPct: location.battery ? String(location.battery) : undefined,
-        }).catch(() => {});
+    // GPS is ephemeral. Send only to the approved companion viewing this connection.
+    socket.on('family:watchLocation', (request) => {
+      const { connectionId, locationKey } = request || {};
+      socket.data.locationSubscription = typeof connectionId === 'string' &&
+        typeof locationKey === 'string' && /^[a-f0-9]{64}$/.test(locationKey)
+        ? { connectionId, keyHash: createHash('sha256').update(locationKey).digest('hex') }
+        : null;
+    });
+
+    socket.on('family:locationUpdate', async (data, acknowledge) => {
+      if (typeof acknowledge !== 'function') return;
+      const { connectionId, latitude, longitude, timestamp } = data || {};
+      const sender = io.socketPhones[socket.id];
+      if (!sender || typeof connectionId !== 'string' ||
+          !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+          Math.abs(latitude) > 90 || Math.abs(longitude) > 180 || (!latitude && !longitude) ||
+          !Number.isFinite(timestamp) || Math.abs(Date.now() - timestamp) > 30000) return acknowledge('unavailable');
+      try {
+        const grant = await databaseService.locationRecipient(connectionId, sender);
+        if (!grant || io.socketPhones[socket.id] !== sender) return acknowledge('unpaired');
+        const recipient = io.sockets.sockets.get(io.phoneSockets[grant.phone]);
+        const subscription = recipient?.data.locationSubscription;
+        if (!subscription || subscription.connectionId !== connectionId || subscription.keyHash !== grant.keyHash ||
+            io.socketPhones[recipient.id] !== grant.phone) return acknowledge('waiting');
+        recipient.emit('family:position', { connectionId, latitude, longitude, timestamp });
+        acknowledge('sent');
+      } catch {
+        acknowledge('offline');
       }
     });
 
@@ -140,9 +160,8 @@ function setupSocketIO(io) {
 
     // 6. Real-time Family Companion QR Pairing & Connection Events
     socket.on('family:connectionRequest', (data) => {
-      console.log('[Socket.IO] Real-time family:connectionRequest received:', data);
-      // Broadcast to all clients or specific phone
-      io.emit('family:connectionRequest', data);
+      const phone = typeof data?.navidoorPhone === 'string' && data.navidoorPhone.replace(/[\s\-\(\)]/g, '');
+      if (phone) io.sockets.sockets.get(io.phoneSockets[phone])?.emit('family:connectionRequest', data);
     });
 
     socket.on('family:connectionApproved', (data) => {
@@ -188,7 +207,7 @@ function setupSocketIO(io) {
       const phone = io.socketPhones[socket.id];
       if (phone) {
         console.log(`[Socket.IO] Unregistered phone ${phone}`);
-        delete io.phoneSockets[phone];
+        if (io.phoneSockets[phone] === socket.id) delete io.phoneSockets[phone];
         delete io.socketPhones[socket.id];
       }
       console.log(`[Socket.IO] Client disconnected: ${socket.id}`);

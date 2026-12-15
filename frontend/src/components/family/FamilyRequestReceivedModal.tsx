@@ -2,8 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Modal } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { socketClient } from '../../services/socketClient';
-import { familyPairingService, ConnectionData } from '../../services/familyPairingService';
+import { familyPairingService } from '../../services/familyPairingService';
 import { BACKEND_URL } from '../../services/voiceAssistantBackend';
+import { cleanPhone } from '../../services/profile';
 import { Users, Check, X, ShieldAlert } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 
@@ -27,19 +28,22 @@ export const FamilyRequestReceivedModal: React.FC = () => {
 
   useEffect(() => {
     // Only active when in navidoor_user mode
-    if (userRole !== 'navidoor_user') return;
+    setPendingRequest(null);
+    const phone = cleanPhone(userPhone);
+    if (userRole !== 'navidoor_user' || !phone) return;
+    let disposed = false;
 
     // 1. Fetch any pending requests immediately at launch from backend
     const checkPending = async () => {
       try {
-        const queryParam = userPhone ? `phone=${encodeURIComponent(userPhone)}` : '';
+        const queryParam = `phone=${encodeURIComponent(phone)}`;
         const res = await fetch(`${BACKEND_URL}/api/user/pending-requests?${queryParam}`);
         if (!res.ok) return;
         const contentType = res.headers.get('content-type');
         if (!contentType || !contentType.includes('application/json')) return;
 
         const data = await res.json();
-        if (data.success && data.requests && data.requests.length > 0) {
+        if (!disposed && data.success && data.requests && data.requests.length > 0) {
           const req = data.requests[0];
           setPendingRequest({
             connectionId: req.id,
@@ -56,8 +60,8 @@ export const FamilyRequestReceivedModal: React.FC = () => {
     checkPending();
 
     // 2. Subscribe to familyPairingService for immediate zero-lag local & firestore requests
-    const unsubPairingService = familyPairingService.subscribeToIncomingRequests(userPhone || 'navidoor_device_user', (req) => {
-      if (req && req.status === 'pending') {
+    const unsubPairingService = familyPairingService.subscribeToIncomingRequests(phone, (req) => {
+      if (req && !disposed && cleanPhone(req.navidoorPhone || '') === phone && req.status === 'pending') {
         try {
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
         } catch (e) {}
@@ -73,36 +77,15 @@ export const FamilyRequestReceivedModal: React.FC = () => {
     });
 
     // 3. Register socket to listen for real-time connection requests
-    socketClient.connect();
-    if (userPhone) {
-      socketClient.registerPhone(userPhone, 'navidoor_user');
-    }
-
     const socket = socketClient.getSocket();
-    let handleSocketRequest: any = null;
-    if (socket) {
-      handleSocketRequest = (data: any) => {
-        try {
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-        } catch (e) {}
-
-        setPendingRequest({
-          connectionId: data.connectionId || data.id,
-          familyPhone: data.familyPhone || data.companionPhone,
-          familyName: data.familyName || data.companionName || 'Caregiver',
-          relationship: data.relationship || data.companionRelationship || 'Family Companion',
-        });
-        speak(`${data.familyName || 'A family companion'} wants to connect with you as ${data.relationship || 'companion'}. Tap Accept or Reject.`);
-      };
-
-      socket.on('family:connectionRequest', handleSocketRequest);
-    }
+    const register = () => socketClient.registerPhone(phone, 'navidoor_user');
+    if (socket?.connected) register();
+    socket?.on('connect', register);
 
     return () => {
+      disposed = true;
+      socket?.off('connect', register);
       unsubPairingService();
-      if (socket && handleSocketRequest) {
-        socket.off('family:connectionRequest', handleSocketRequest);
-      }
     };
   }, [userRole, userPhone]);
 

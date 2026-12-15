@@ -118,7 +118,7 @@ export const SettingsPanel = () => {
         <View style={styles.settingItem}>
           <Text style={styles.settingLabel}>High Contrast Theme</Text>
           <Switch 
-            value={themeMode === 'highContrastAmber'} 
+            value={themeMode !== 'standard'}
             onValueChange={(val) => {
               triggerSelectionHaptic();
               setThemeMode(val ? 'highContrastAmber' : 'standard');
@@ -127,7 +127,7 @@ export const SettingsPanel = () => {
             accessibilityRole="switch"
             accessibilityLabel="High Contrast Theme"
             accessibilityHint="Switches interface to high-contrast colors for low vision"
-            accessibilityState={{ checked: themeMode === 'highContrastAmber' }}
+            accessibilityState={{ checked: themeMode !== 'standard' }}
           />
         </View>
 

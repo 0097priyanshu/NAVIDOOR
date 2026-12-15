@@ -2,7 +2,6 @@ import React from 'react';
 import { View, StyleSheet, TouchableOpacity, Platform, Text } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { AlertCircle, ArrowLeft, User } from 'lucide-react-native';
-import { UserProfileModal } from '../profile/UserProfileModal';
 import { COLORS } from '../../theme/designSystem';
 import { triggerSelectionHaptic, triggerWarningHaptic } from '../../utils/hapticUtils';
 
@@ -10,8 +9,7 @@ export const CameraHeader: React.FC = () => {
   const {
     triggerSosAlert,
     userName,
-    isProfileModalOpen,
-    setIsProfileModalOpen,
+    setProfileOpen,
     isFirstTimeUser,
     activeMode,
     goBackMode,
@@ -46,7 +44,7 @@ export const CameraHeader: React.FC = () => {
                 triggerSosAlert();
               }}
               accessibilityLabel="Emergency SOS button"
-              accessibilityHint="Tap to broadcast emergency location"
+              accessibilityHint="Triggers an emergency SOS alert"
               accessibilityRole="button"
             >
               <AlertCircle size={22} color="#FFFFFF" />
@@ -58,9 +56,9 @@ export const CameraHeader: React.FC = () => {
             style={styles.profileCircleFab}
             onPress={() => {
               triggerSelectionHaptic();
-              setIsProfileModalOpen(true);
+              setProfileOpen(true);
             }}
-            accessibilityLabel={`User Profile and Account for ${userName}`}
+            accessibilityLabel={userName ? `User profile for ${userName}` : 'Open user profile'}
             accessibilityHint="Tap to view or edit profile, medical ID, language, and role settings"
             accessibilityRole="button"
           >
@@ -69,11 +67,6 @@ export const CameraHeader: React.FC = () => {
         </View>
       )}
 
-      {/* User Profile & Preferences Modal */}
-      <UserProfileModal
-        visible={isProfileModalOpen}
-        onClose={() => setIsProfileModalOpen(false)}
-      />
     </View>
   );
 };
@@ -131,9 +124,9 @@ const styles = StyleSheet.create({
     elevation: 8,
   },
   profileCircleFab: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
     backgroundColor: COLORS.forestGreen,
     borderWidth: 1.5,
     borderColor: COLORS.sageBorder,
