@@ -7,6 +7,7 @@ let currentAudioElement: HTMLAudioElement | null = null;
 export type SpeechCompletionEvent = 'done' | 'error' | 'stopped';
 type SpeechCompletionHandler = (event: SpeechCompletionEvent, speechId: number) => void;
 const speechCompletionHandlers = new Set<SpeechCompletionHandler>();
+let nextSpeechId = 0;
 let activeSpeechId = 0;
 export const getActiveSpeechId = () => activeSpeechId;
 
@@ -63,7 +64,8 @@ export const speakAnnouncement = async (
   options: { rate?: number; pitch?: number; interrupt?: boolean; languageCode?: SupportedLanguageCode } = {}
 ) => {
   const spokenText = normalizeSpeechText(text);
-  const speechId = ++activeSpeechId;
+  const speechId = ++nextSpeechId;
+  activeSpeechId = speechId;
   const { rate = 1.0, pitch = 1.0, interrupt = true, languageCode = 'en' } = options;
   const targetLang = LANG_CODE_MAP[languageCode] || 'en-US';
 

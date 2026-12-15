@@ -72,6 +72,7 @@ interface QueuedSpeechItem {
   trackId?: string;
   interrupt: boolean;
   speechId?: number;
+  listenOnceAfterSpeech?: boolean;
 }
 
 // Multilingual labels for common everyday navigation objects
@@ -689,19 +690,18 @@ class SpeechQueueManager {
         this.activeItem = null;
         this.isProcessing = false;
       }
-      this.processNext();
-      if (!this.activeItem && useNavidoorStore.getState().voiceState === 'speaking') {
+      if (useNavidoorStore.getState().voiceState === 'speaking') {
         useNavidoorStore.setState({ voiceState: 'idle' });
       }
+      this.processNext();
     });
   }
 
-  enqueue(text: string, priority: HazardPriority, options: { trackId?: string; interrupt?: boolean } = {}) {
+  enqueue(text: string, priority: HazardPriority, options: { trackId?: string; interrupt?: boolean; listenOnceAfterSpeech?: boolean } = {}) {
     const clean = (text || '').trim();
     if (!clean) return;
 
     const store = useNavidoorStore.getState();
-    const userIsSpeaking = store.voiceState === 'listening' || store.voiceState === 'thinking';
 
     // Recover if voiceState was externally reset to idle (e.g. voice assistant stopVoice())
     if (this.activeItem && store.voiceState === 'idle') {
@@ -717,33 +717,6 @@ class SpeechQueueManager {
     const existing = this.pendingQueue.get(priority);
     if (existing && existing.text === clean) return;
 
-    if (priority === 'CRITICAL' && this.activeItem?.priority === 'TURN') {
-      this.pendingQueue.delete('TURN');
-      const item: QueuedSpeechItem = {
-        id: `spch_${this.nextItemId++}`,
-        text: clean,
-        priority,
-        timestamp: Date.now(),
-        trackId: options.trackId,
-        interrupt: false,
-      };
-      this.interruptAndPlay(item);
-      return;
-    }
-
-    // Do NOT cut off currently playing speech! Let the sentence finish speaking naturally.
-    if (userIsSpeaking || this.activeItem || this.isProcessing || store.voiceState === 'speaking') {
-      this.pendingQueue.set(priority, {
-        id: `spch_${this.nextItemId++}`,
-        text: clean,
-        priority,
-        timestamp: Date.now(),
-        trackId: options.trackId,
-        interrupt: false,
-      });
-      return;
-    }
-
     const item: QueuedSpeechItem = {
       id: `spch_${this.nextItemId++}`,
       text: clean,
@@ -751,8 +724,16 @@ class SpeechQueueManager {
       timestamp: Date.now(),
       trackId: options.trackId,
       interrupt: false,
+      listenOnceAfterSpeech: options.listenOnceAfterSpeech,
     };
-
+    if (priority === 'CRITICAL' && this.activeItem?.priority === 'TURN') {
+      // Resume an unanswered question after the hazard, never an obsolete turn.
+      if (this.activeItem.listenOnceAfterSpeech && !this.pendingQueue.has('TURN')) {
+        this.pendingQueue.set('TURN', this.activeItem);
+      }
+      this.interruptAndPlay(item);
+      return;
+    }
     this.pendingQueue.set(priority, item);
     this.processNext();
   }
@@ -814,6 +795,7 @@ class SpeechQueueManager {
     useNavidoorStore.setState({
       lastAnnouncement: item.text,
       voiceState: 'speaking',
+      listenOnceAfterSpeech: !!item.listenOnceAfterSpeech,
     });
 
     const speechRequest = speakAnnouncement(item.text, {
@@ -912,8 +894,8 @@ class ContinuousVisionManager {
     }
   }
 
-  enqueueNavigationPrompt(text: string) {
-    this.speechQueue.enqueue(text, 'TURN');
+  enqueueNavigationPrompt(text: string, listenOnceAfterSpeech = false) {
+    this.speechQueue.enqueue(text, 'TURN', { listenOnceAfterSpeech });
   }
 
   clearNavigationPrompts() {

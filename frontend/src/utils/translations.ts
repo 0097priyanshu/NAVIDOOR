@@ -28,6 +28,13 @@ export interface TranslationDictionary {
     locationServicesDisabled: string;
     locationTimeout: string;
     locationUnavailable: string;
+    outsideServiceArea: string;
+    nearbyUnavailable: string;
+    nearbyLocal: string;
+    confirmYes: string;
+    confirmNo: string;
+    confirmYesHint: string;
+    confirmNoHint: string;
     placeChoice: (number: number, name: string, area: string, distanceMeters: number) => string;
     confirmDestination: (name: string, area: string, distanceMeters: number) => string;
     chooseDestination: (choices: string) => string;
@@ -101,6 +108,13 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       locationServicesDisabled: 'Turn on device location services and try again.',
       locationTimeout: 'Getting your location timed out. Please try again.',
       locationUnavailable: 'Your current location is unavailable. Please try again.',
+      outsideServiceArea: 'NAVIDOOR place search is available only in Pune and Pimpri-Chinchwad.',
+      nearbyUnavailable: 'Nearby places are unavailable. Please try again.',
+      nearbyLocal: 'Showing saved nearby places. This information may be out of date.',
+      confirmYes: 'Yes, navigate',
+      confirmNo: 'No, choose another',
+      confirmYesHint: 'Starts navigation to the selected destination.',
+      confirmNoHint: 'Returns to destination selection.',
       placeChoice: (number, name, area, distanceMeters) =>
         `${number}. ${name}, ${area}, approximately ${formatEnglishDistance(distanceMeters)} away in a straight line`,
       confirmDestination: (name, area, distanceMeters) =>
@@ -170,6 +184,13 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       locationServicesDisabled: 'डिवाइस की लोकेशन सेवा चालू करके फिर कोशिश करें।',
       locationTimeout: 'आपकी लोकेशन मिलने में समय समाप्त हो गया। कृपया फिर कोशिश करें।',
       locationUnavailable: 'आपकी वर्तमान लोकेशन उपलब्ध नहीं है। कृपया फिर कोशिश करें।',
+      outsideServiceArea: 'नेवीडोर स्थान खोज केवल पुणे और पिंपरी-चिंचवड़ में उपलब्ध है।',
+      nearbyUnavailable: 'आसपास के स्थान उपलब्ध नहीं हैं। कृपया फिर कोशिश करें।',
+      nearbyLocal: 'सहेजे गए आसपास के स्थान दिखाए जा रहे हैं। यह जानकारी पुरानी हो सकती है।',
+      confirmYes: 'हाँ, रास्ता शुरू करें',
+      confirmNo: 'नहीं, दूसरा चुनें',
+      confirmYesHint: 'चुने हुए स्थान के लिए रास्ता शुरू करता है।',
+      confirmNoHint: 'स्थान चुनने के लिए वापस जाता है।',
       placeChoice: (number, name, area, distanceMeters) =>
         `${number}. ${name}, ${area}, सीधी रेखा में लगभग ${formatHindiDistance(distanceMeters)} दूर`,
       confirmDestination: (name, area, distanceMeters) =>

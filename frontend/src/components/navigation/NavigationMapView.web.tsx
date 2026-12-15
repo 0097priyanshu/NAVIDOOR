@@ -3,7 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import * as maplibregl from 'maplibre-gl';
 import type { GeoJSONSource, MapLayerMouseEvent, StyleSpecification } from 'maplibre-gl';
 import type { Feature, FeatureCollection, LineString, Point } from 'geojson';
-import type { InteractiveMapModel, MapCoordinate } from '../../services/navigation/mapModel';
+import { puneMapCenter, type InteractiveMapModel, type MapCoordinate } from '../../services/navigation/mapModel';
 import type { NavigationStatus } from '../../services/navigation/navMachine';
 
 interface MapFeatureProperties {
@@ -441,7 +441,7 @@ export default function NavigationMapView({
   const latestModelRef = useRef(model);
   latestModelRef.current = model;
 
-  const fallbackCenter: MapCoordinate = [77.209, 28.6139];
+  const fallbackCenter: MapCoordinate = puneMapCenter;
   const initialCenter =
     model.customOriginCoordinate ||
     model.currentPosition ||
@@ -516,7 +516,7 @@ export default function NavigationMapView({
         container,
         style: CONFIGURED_STYLE_URL,
         center: initialCenter,
-        zoom: hasRealCenter ? 16 : 4,
+        zoom: hasRealCenter ? 16 : 12,
         attributionControl: { compact: true },
         touchZoomRotate: true,
         dragPan: true,

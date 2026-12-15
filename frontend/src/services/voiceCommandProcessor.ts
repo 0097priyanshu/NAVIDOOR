@@ -1,3 +1,4 @@
+import { isNavigationModeCommand, parseNavIntent } from './navigation/navIntent';
 import { NavMode, SupportedLanguageCode, ThemeMode, FontScale } from '../types';
 
 export interface CommandParseResult {
@@ -140,7 +141,7 @@ export function parseEmergencyCommand(query: string): CommandParseResult | null 
   if (!q) return null;
   const normalized = q.replace(/[.,!?;:]/g, ' ').replace(/\s+/g, ' ');
 
-  const isDestinationRequest = /^(?:(?:please )?(?:take me(?: to)?|navigate to|go to|walk to)\b|नेविगेट करो\s+|(?:मुझे )?.+\s+(?:तक\s+)?(?:ले चलो|ले चलिए|ले जाओ|जाना है))/.test(q);
+  const isDestinationRequest = parseNavIntent(q, { status: 'IDLE' })?.type === 'SET_DESTINATION';
   const hasTaskHelpRequest =
     /\b(?:help me|i need help)\s+(?:to\s+)?(?:find|read|search|navigate|go\s+to)\b/.test(normalized) ||
     /(?:ढूंढने|ढूँढने|खोजने|पढ़ने|पढने|नेविगेट करने|जाने)\s+में\s+(?:(?:कृपया\s+)?(?:मुझे|मेरी)\s+)?(?:मदद\s+चाहिए|मदद\s+करो|मदद\s+करें)/u.test(normalized);
@@ -460,8 +461,7 @@ export class VoiceCommandProcessor {
     }
 
     if (
-      q.includes('navigate') || q.includes('navigation') || q.includes('guide') || q.includes('path') || q.includes('walk') || q.includes('route') ||
-      q.includes('नेविगेट') || q.includes('नेविगेशन') || q.includes('नेव्हिगेशन') || q.includes('नेव्हिगेट') || q.includes('मार्ग') || q.includes('रास्ता') || q.includes('रस्ता') || q.includes('दिशा') ||
+      isNavigationModeCommand(q) || q.includes('नेव्हिगेशन') || q.includes('नेव्हिगेट') || q.includes('मार्ग') || q.includes('रस्ता') ||
       q.includes('નેવિગેશન') || q.includes('નેવિગેટ') || q.includes('રસ્તો') || q.includes('માર્ગ') || q.includes('வழி') || q.includes('பாதை') ||
       q.includes('నేవిగేషన్') || q.includes('మార్గం') || q.includes('దారి') || q.includes('ನೇವಿಗೇಷನ್') || q.includes('ದಾರಿ') || q.includes('നാവിഗേഷൻ') || q.includes('വഴി') || q.includes('নেভিগেশন')
     ) {

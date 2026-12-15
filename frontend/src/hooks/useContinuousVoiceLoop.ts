@@ -59,7 +59,8 @@ export function useContinuousVoiceLoop(enabled: boolean): ContinuousVoiceState {
         return;
       }
 
-      if (store.voiceState !== 'speaking') {
+      // The priority queue can finish and release the speaker before this listener runs.
+      if (store.voiceState !== 'speaking' && !(store.voiceState === 'idle' && store.listenOnceAfterSpeech)) {
         stateRef.current = 'IDLE';
         return;
       }
@@ -98,8 +99,8 @@ export function useContinuousVoiceLoop(enabled: boolean): ContinuousVoiceState {
       else if (store.voiceState === 'speaking') stateRef.current = 'SPEAKING';
       else {
         stateRef.current = 'IDLE';
+        continuousVisionManager.flushQueuedGuidance();
         if (enabledRef.current) {
-          continuousVisionManager.flushQueuedGuidance();
           scheduleListening(600);
         }
       }

@@ -3,7 +3,9 @@ import test from 'node:test';
 import { parseEmergencyCommand, voiceCommandProcessor } from '../voiceCommandProcessor';
 import { isVoiceExitCommand } from '../../utils/voiceExit';
 import { NavIntent, extractDestinationQuery, parseNavIntent } from './navIntent';
-import { initialNavigationState, NavigationAction, NavigationState, reduceNavigation } from './navMachine';
+import { initialNavigationState, NavigationAction, NavigationState, reduceNavigation, scheduleConfirmationRepeat } from './navMachine';
+import { findNearestPuneFacilities } from './puneFacilitiesCatalog';
+import { fetchNearbyFacilities } from './nearbyFacilities';
 import { getCurrentFix, LocationFixError, searchPlaces } from './placeSearch';
 import { requestRouteOptions, requestWalkingRoute, RouteRequestError, type WalkingRoute } from './routeService';
 
@@ -268,6 +270,77 @@ test('late results after cancel or a newer search are ignored', () => {
   assert.equal(afterCancelledResult, cancelled);
 });
 
+test('confirmation stays pending until yes and voice and button actions match', () => {
+  const searching = reduce(initialNavigationState, { type: 'SET_DESTINATION', query: 'facility' }).state;
+  const pending = reduce(searching, { type: 'SEARCH_COMPLETE', searchId: searching.searchId, places: [choosingState.places[0]] });
+  assert.equal(pending.state.status, 'CONFIRMING');
+  assert.equal(pending.effects.some((effect) => effect.type === 'requestRoute'), false);
+  assert.deepEqual(reduceNavigation(pending.state, parseNavIntent('yes', pending.state)), reduce(pending.state, { type: 'CONFIRM' }));
+  assert.deepEqual(reduceNavigation(pending.state, parseNavIntent('no', pending.state)), reduce(pending.state, { type: 'REJECT' }));
+  assert.notEqual(reduce(pending.state, { type: 'REJECT' }).state.status, 'ROUTING');
+});
+
+test('unanswered confirmation repeats once and never requests a route', async () => {
+  const searching = reduce(initialNavigationState, { type: 'SET_DESTINATION', query: 'facility' }).state;
+  const pending = reduce(searching, { type: 'SEARCH_COMPLETE', searchId: searching.searchId, places: [choosingState.places[0]] });
+  const repeats: ReturnType<typeof reduce>[] = [];
+  scheduleConfirmationRepeat(() => repeats.push(reduce(pending.state, { type: 'REPEAT' })), 5);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(repeats.length, 1);
+  assert.equal(repeats[0].state.status, 'CONFIRMING');
+  assert.equal(repeats[0].effects[0].type, 'speak');
+});
+
+test('direct nearby fallback filters and orders Overpass and Photon results', async () => {
+  const origin = { lat: 18.819, lon: 73.85 };
+  const gateway = async () => { throw new Error('gateway down'); };
+  const overpass = await fetchNearbyFacilities(origin, 'hospital', 5000, {
+    resolveBackendUrl: async () => 'http://backend.test', fetchImpl: gateway, includeLocal: false,
+    directFetchImpl: async () => new Response(JSON.stringify({ elements: [
+      { type: 'node', id: 1, lat: 18.821, lon: 73.85, tags: { name: 'Outside', amenity: 'hospital' } },
+      { type: 'node', id: 2, lat: 18.818, lon: 73.85, tags: { name: 'Inside', amenity: 'hospital' } },
+    ] })),
+  });
+  assert.equal(overpass.source, 'overpass');
+  assert.deepEqual(overpass.places.map((place) => place.name), ['Inside']);
+  const photon = await fetchNearbyFacilities(origin, 'hospital', 5000, {
+    resolveBackendUrl: async () => 'http://backend.test', fetchImpl: gateway, includeLocal: false,
+    directFetchImpl: async (url) => String(url).includes('overpass')
+      ? new Response('', { status: 503 })
+      : new Response(JSON.stringify({ features: [
+        { geometry: { coordinates: [73.85, 18.821] }, properties: { name: 'Outside' } },
+        { geometry: { coordinates: [73.85, 18.818] }, properties: { name: 'Inside' } },
+      ] })),
+  });
+  assert.equal(photon.source, 'photon');
+  assert.deepEqual(photon.places.map((place) => place.name), ['Inside']);
+});
+
+test('nearby search exposes empty, unavailable, outside and local fallback results', async () => {
+  const origin = { lat: 18.52, lon: 73.85 };
+  const empty = await fetchNearbyFacilities(origin, 'all', 1500, {
+    resolveBackendUrl: async () => 'http://backend.test',
+    fetchImpl: async () => new Response(JSON.stringify({ status: 'empty', places: [], source: 'overpass' })),
+  });
+  assert.equal(empty.status, 'empty');
+  const unavailable = await fetchNearbyFacilities(origin, 'all', 1500, {
+    resolveBackendUrl: async () => 'http://backend.test',
+    fetchImpl: async () => new Response('{}'),
+  });
+  assert.equal(unavailable.status, 'unavailable');
+  const outside = await fetchNearbyFacilities({ lat: 43.65, lon: -79.38 }, 'all', 1500, {
+    resolveBackendUrl: async () => { throw new Error('must not resolve'); },
+  });
+  assert.equal(outside.status, 'outside_service_area');
+  const local = await fetchNearbyFacilities(origin, 'hospital', 1500, {
+    resolveBackendUrl: async () => { throw new Error('gateway offline'); },
+    directFetchImpl: async () => { throw new Error('must use local'); },
+  });
+  assert.equal(local.status, 'ok');
+  assert.equal(local.source, 'local');
+  assert.ok(local.places.length > 0);
+});
+
 test('cancel invalidates an in-flight route response and stops route state', () => {
   const searching = reduce(initialNavigationState, { type: 'SET_DESTINATION', query: 'pharmacy' }).state;
   const confirming = reduce(searching, {
@@ -310,7 +383,7 @@ test('location failures return to IDLE with a specific spoken reason', () => {
 
 test('place search calls the resolved backend and returns its real-result shape', async () => {
   const place = {
-    id: 'N-123', name: 'Pune Pharmacy', area: 'Pune', lat: 18.52, lon: 73.85, distanceMeters: 350,
+    id: 'N-123', name: 'Pune Pharmacy', area: 'Pune', lat: 18.52, lon: 73.85, distanceMeters: 0,
   };
   let requestUrl: URL | undefined;
   const results = await searchPlaces('फार्मेसी', { lat: 18.52, lon: 73.85 }, {
@@ -326,7 +399,7 @@ test('place search calls the resolved backend and returns its real-result shape'
   assert.equal(requestUrl?.searchParams.get('q'), 'फार्मेसी');
   assert.equal(requestUrl?.searchParams.get('lat'), '18.52');
   assert.equal(requestUrl?.searchParams.get('lon'), '73.85');
-  assert.deepEqual(results, [place]);
+  assert.deepEqual(results, { status: 'ok', places: [place] });
 });
 
 test('no nearby Photon results are treated as an empty result set for spoken feedback', async () => {
@@ -337,7 +410,89 @@ test('no nearby Photon results are treated as an empty result set for spoken fee
       error: { code: 'NO_NEARBY_PLACE_FOUND', message: 'No nearby place found.' },
     }), { status: 404 }),
   });
-  assert.deepEqual(results, []);
+  assert.deepEqual(results, { status: 'empty', places: [] });
+});
+
+test('gateway and direct Photon fallback filter and order the same candidates', async () => {
+  const origin = { lat: 18.52, lon: 73.85 };
+  const features = [
+    { geometry: { coordinates: [-79.38, 43.65] }, properties: { osm_id: 1, name: 'Toronto' } },
+    { geometry: { coordinates: [73.86, 18.53] }, properties: { osm_id: 2, name: 'Far' } },
+    { geometry: { coordinates: [73.851, 18.521] }, properties: { osm_id: 3, name: 'Near' } },
+  ];
+  const gatewayPlaces = features.map((feature) => ({
+    id: `place-${feature.properties.osm_id}`, name: feature.properties.name, area: '',
+    lat: feature.geometry.coordinates[1], lon: feature.geometry.coordinates[0], distanceMeters: 1,
+  }));
+  const gateway = await searchPlaces('station', origin, {
+    resolveBackendUrl: async () => 'http://backend.test',
+    fetchImpl: async () => new Response(JSON.stringify({ results: gatewayPlaces })),
+  });
+  let photonUrl = '';
+  const direct = await searchPlaces('station', origin, {
+    resolveBackendUrl: async () => 'http://backend.test',
+    fetchImpl: async () => { throw new Error('gateway offline'); },
+    directFetchImpl: async (url) => { photonUrl = String(url); return new Response(JSON.stringify({ features })); },
+  });
+  assert.deepEqual(direct, gateway);
+  assert.deepEqual(direct.places.map((place) => place.name), ['Near', 'Far']);
+  assert.ok(new URL(photonUrl).searchParams.has('bbox'));
+});
+
+test('place search returns explicit location and provider statuses', async () => {
+  let calls = 0;
+  const dependencies = {
+    resolveBackendUrl: async () => { calls++; return 'http://backend.test'; },
+    fetchImpl: async () => new Response('{}', { status: 503 }),
+  };
+  assert.equal((await searchPlaces('x', null, dependencies)).status, 'location_unavailable');
+  assert.equal((await searchPlaces('x', { lat: 0, lon: 0 }, dependencies)).status, 'location_unavailable');
+  assert.equal((await searchPlaces('x', { lat: 18.52, lon: 73.85, timestamp: Date.now() - 60000 }, dependencies)).status, 'location_unavailable');
+  assert.equal((await searchPlaces('x', { lat: 19.076, lon: 72.8777 }, dependencies)).status, 'outside_service_area');
+  assert.equal(calls, 0);
+  assert.equal((await searchPlaces('x', { lat: 18.52, lon: 73.85 }, dependencies)).status, 'provider_error');
+});
+
+test('fixed development origin is ignored in production', async () => {
+  let calls = 0;
+  const previousNodeEnv = process.env.NODE_ENV;
+  const previousFlag = process.env.EXPO_PUBLIC_PUNE_DEV_ORIGIN;
+  try {
+    process.env.NODE_ENV = 'production';
+    process.env.EXPO_PUBLIC_PUNE_DEV_ORIGIN = 'true';
+    const result = await searchPlaces('x', { lat: 43.65, lon: -79.38 }, {
+      resolveBackendUrl: async () => { calls++; return 'http://backend.test'; },
+    });
+    assert.equal(result.status, 'outside_service_area');
+    assert.equal(calls, 0);
+  } finally {
+    if (previousNodeEnv === undefined) Reflect.deleteProperty(process.env, 'NODE_ENV');
+    else process.env.NODE_ENV = previousNodeEnv;
+    if (previousFlag === undefined) delete process.env.EXPO_PUBLIC_PUNE_DEV_ORIGIN;
+    else process.env.EXPO_PUBLIC_PUNE_DEV_ORIGIN = previousFlag;
+  }
+});
+
+test('fixed development origin supplies configured coordinates when enabled', async () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  const previousFlag = process.env.EXPO_PUBLIC_PUNE_DEV_ORIGIN;
+  try {
+    process.env.NODE_ENV = 'development';
+    process.env.EXPO_PUBLIC_PUNE_DEV_ORIGIN = 'true';
+    let url: URL | undefined;
+    const result = await searchPlaces('x', null, {
+      resolveBackendUrl: async () => 'http://backend.test',
+      fetchImpl: async (input) => { url = new URL(String(input)); return new Response(JSON.stringify({ results: [] })); },
+    });
+    assert.equal(result.status, 'empty');
+    assert.equal(url?.searchParams.get('lat'), '18.5204');
+    assert.equal(url?.searchParams.get('lon'), '73.8567');
+  } finally {
+    if (previousNodeEnv === undefined) Reflect.deleteProperty(process.env, 'NODE_ENV');
+    else process.env.NODE_ENV = previousNodeEnv;
+    if (previousFlag === undefined) delete process.env.EXPO_PUBLIC_PUNE_DEV_ORIGIN;
+    else process.env.EXPO_PUBLIC_PUNE_DEV_ORIGIN = previousFlag;
+  }
 });
 
 test('confirmed destination posts a localized route request and parses Valhalla data', async () => {
@@ -377,7 +532,7 @@ test('confirmed destination posts a localized route request and parses Valhalla 
   });
   assert.deepEqual(result, route);
   await assert.rejects(
-    requestWalkingRoute({ lat: 0, lon: 0 }, { lat: 1, lon: 1 }, 'en', {
+    requestWalkingRoute({ lat: 18.52, lon: 73.85 }, { lat: 18.53, lon: 73.86 }, 'en', {
       resolveBackendUrl: async () => 'http://backend.test:5001',
       fetchImpl: async () => new Response(JSON.stringify({
         success: false,
@@ -386,6 +541,22 @@ test('confirmed destination posts a localized route request and parses Valhalla 
     }),
     (error: unknown) => error instanceof RouteRequestError && error.code === 'ROUTE_TOO_LONG',
   );
+});
+
+test('route entry points reject locations outside Pune before network access', async () => {
+  let calls = 0;
+  const dependencies = {
+    resolveBackendUrl: async () => { calls++; return 'http://backend.test'; },
+    fetchImpl: async () => { calls++; return new Response('{}'); },
+  };
+  const pune = { lat: 18.52, lon: 73.85 };
+  for (const outside of [{ lat: 43.65, lon: -79.38 }, { lat: 19.076, lon: 72.8777 }]) {
+    for (const route of [requestWalkingRoute, requestRouteOptions]) {
+      await assert.rejects(route(pune, outside, 'en', dependencies), { code: 'OUTSIDE_SERVICE_AREA', status: 422 });
+      await assert.rejects(route(outside, pune, 'en', dependencies), { code: 'OUTSIDE_SERVICE_AREA', status: 422 });
+    }
+  }
+  assert.equal(calls, 0);
 });
 
 test('location acquisition reports disabled services, denied permission and timeout', async () => {
@@ -442,4 +613,101 @@ test('requestRouteOptions parses multiple route suggestions and falls back on 40
   assert.equal(options.length, 2);
   assert.deepEqual(options[0].tags, ['Fastest']);
   assert.deepEqual(options[1].tags, ['Shortest']);
+});
+
+test('English and Hindi navigation modes are local commands, unrelated substrings are not', () => {
+  for (const command of ['navigate mode', 'open navigation mode', 'दिशा मोड', 'नेविगेशन मोड']) {
+    assert.equal(voiceCommandProcessor.parseCommand(command).targetMode, 'navigate', command);
+  }
+  assert.notEqual(voiceCommandProcessor.parseCommand('sidewalk').targetMode, 'navigate');
+  assert.equal(parseEmergencyCommand('directions to emergency ward'), null);
+});
+
+test('outside Pune search speaks the specific error once', () => {
+  const searching = reduce(initialNavigationState, { type: 'SET_DESTINATION', query: 'station' }).state;
+  const result = reduce(searching, { type: 'SEARCH_FAILED', searchId: searching.searchId, outsideServiceArea: true });
+  assert.equal(result.state.lastSpeech?.key, 'outsideServiceArea');
+  assert.equal(result.effects.length, 1);
+});
+
+test('direct nearby retries Photon when Overpass is empty or all results are filtered', async () => {
+  for (const category of ['hospital', 'all'] as const) {
+    const calls: string[] = [];
+    const result = await fetchNearbyFacilities(testRoute.shape[0], category, 500, {
+      resolveBackendUrl: async () => { throw new Error('offline'); },
+      includeLocal: false,
+      directFetchImpl: async (url) => {
+        calls.push(new URL(String(url)).hostname);
+        if (String(url).includes('overpass')) {
+          return Response.json({ elements: category === 'all' ? [] : [{ lat: 18.53, lon: 73.85 }] });
+        }
+        return Response.json({ features: [
+          { geometry: { coordinates: [73.85, 18.521] }, properties: { name: 'Near' } },
+          { geometry: { coordinates: [73.85, 18.53] }, properties: { name: 'Far' } },
+        ] });
+      },
+    });
+    assert.deepEqual(calls, ['overpass-api.de', 'photon.komoot.io']);
+    assert.equal(result.source, 'photon');
+    assert.deepEqual(result.places.map((place) => place.name), ['Near']);
+  }
+});
+
+test('local and gateway facilities respect the actual requested radius', async () => {
+  const origin = testRoute.shape[0];
+  for (const category of ['all', 'hospital'] as const) {
+    const local = findNearestPuneFacilities(origin, category, 200);
+    assert.ok(local.every((p) => p.distanceMeters <= 200));
+    const result = await fetchNearbyFacilities(origin, category, 200, {
+      resolveBackendUrl: async () => { throw new Error('offline'); },
+      directFetchImpl: async () => Response.json({ elements: [], features: [] }),
+    });
+    assert.deepEqual(result.places, local);
+  }
+  const result = await fetchNearbyFacilities(origin, 'hospital', 200, {
+    resolveBackendUrl: async () => 'https://gateway.test',
+    fetchImpl: async () => Response.json({ status: 'ok', source: 'local', places: [
+      { name: 'Far', lat: 18.54, lon: 73.85, distanceMeters: 2 },
+    ] }),
+  });
+  assert.equal(result.status, 'empty');
+  assert.deepEqual(result.places, []);
+});
+
+test('gateway route and alternate options reject out-of-area intermediate points', async () => {
+  const [start, end] = testRoute.shape;
+  const detour = { ...testRoute, shape: [start, { lat: 19.076, lon: 72.8777 }, end] };
+  const dependencies = (data: unknown) => ({
+    resolveBackendUrl: async () => 'https://gateway.test', fetchImpl: async () => Response.json(data),
+  });
+  const error = { status: 422, code: 'OUTSIDE_SERVICE_AREA' };
+  await assert.rejects(requestWalkingRoute(start, end, 'en', dependencies(detour)), error);
+  const routes = [testRoute, detour].map((r, i) => ({ ...r, id: String(i), summaryLabel: 'Route', tags: [] }));
+  await assert.rejects(requestRouteOptions(start, end, 'hi', dependencies({ routes })), error);
+});
+
+test('direct Valhalla and OSRM reject encoded geometry leaving Pune', async () => {
+  // Polyline6 from testRoute via Mumbai, with both endpoints in Pune.
+  const geometry = '_{jib@_hmzkC_}|`@v_jz@n~z`@g~kz@';
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const provider of ['valhalla', 'osrm']) {
+      let calls = 0;
+      globalThis.fetch = async (url) => {
+        calls++;
+        if (String(url).includes('gateway')) throw new Error('offline');
+        if (String(url).includes('valhalla')) {
+          if (provider === 'osrm') return new Response('', { status: 503 });
+          return Response.json({ trip: { status: 0, legs: [{ shape: geometry, maneuvers: [] }] } });
+        }
+        return Response.json({ code: 'Ok', routes: [{ geometry, distance: 250 }] });
+      };
+      await assert.rejects(requestWalkingRoute(testRoute.shape[0], testRoute.shape[1], 'en', {
+        resolveBackendUrl: async () => 'https://gateway.test',
+      }), { status: 422, code: 'OUTSIDE_SERVICE_AREA' });
+      assert.equal(calls, provider === 'osrm' ? 3 : 2);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

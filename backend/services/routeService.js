@@ -1,4 +1,5 @@
 const { landmarkService } = require('./landmarkService');
+const { bbox } = require('../../frontend/src/services/navigation/puneServiceArea.json');
 const DEFAULT_VALHALLA_URL = 'https://valhalla1.openstreetmap.de';
 const DEFAULT_OSRM_URL = 'https://router.project-osrm.org';
 const USER_AGENT = 'NAVIDOOR/1.0 (https://github.com/rahulYUV/NAVIDOOR; walking navigation)';
@@ -24,6 +25,9 @@ function parsePoint(value, name) {
       typeof value.lat !== 'number' || !Number.isFinite(value.lat) || value.lat < -90 || value.lat > 90 ||
       typeof value.lon !== 'number' || !Number.isFinite(value.lon) || value.lon < -180 || value.lon > 180) {
     throw new RouteServiceError(400, 'INVALID_LOCATION', `Provide valid ${name} latitude and longitude coordinates.`);
+  }
+  if (value.lat < bbox.south || value.lat > bbox.north || value.lon < bbox.west || value.lon > bbox.east) {
+    throw new RouteServiceError(422, 'OUTSIDE_SERVICE_AREA', `The ${name} is outside the Pune service area.`);
   }
   return { lat: value.lat, lon: value.lon };
 }
@@ -96,7 +100,7 @@ function decodePolyline6(encoded) {
     if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180) {
       throw new RouteServiceError(502, 'INVALID_ROUTE_RESPONSE', 'The route provider returned invalid coordinates.');
     }
-    points.push({ lat, lon });
+    points.push(parsePoint({ lat, lon }, 'route point'));
   }
   if (points.length < 2) {
     throw new RouteServiceError(502, 'INVALID_ROUTE_RESPONSE', 'The route provider returned an incomplete route shape.');
@@ -514,7 +518,7 @@ function createRouteService(options = {}) {
         const built = buildRoute(payload.trip, mode, 'valhalla');
         return maybeEnrichLandmarks(built, mode, request.language);
       } catch (error) {
-        if (enableOsrmFallback && error?.code !== 'ROUTE_TOO_LONG' && error?.code !== 'INVALID_LOCATION' && error?.code !== 'UNSUPPORTED_LANGUAGE') {
+        if (enableOsrmFallback && error?.code !== 'OUTSIDE_SERVICE_AREA' && error?.code !== 'ROUTE_TOO_LONG' && error?.code !== 'INVALID_LOCATION' && error?.code !== 'UNSUPPORTED_LANGUAGE') {
           const osrmRoutes = await fetchOsrmRoutes(request, false);
           return maybeEnrichLandmarks(osrmRoutes[0], request.mode, request.language);
         }
@@ -531,7 +535,7 @@ function createRouteService(options = {}) {
         }
         return list;
       } catch (error) {
-        if (enableOsrmFallback && error?.code !== 'ROUTE_TOO_LONG' && error?.code !== 'INVALID_LOCATION' && error?.code !== 'UNSUPPORTED_LANGUAGE') {
+        if (enableOsrmFallback && error?.code !== 'OUTSIDE_SERVICE_AREA' && error?.code !== 'ROUTE_TOO_LONG' && error?.code !== 'INVALID_LOCATION' && error?.code !== 'UNSUPPORTED_LANGUAGE') {
           const osrmRoutes = await fetchOsrmRoutes(request, true);
           const list = formatRouteList(osrmRoutes);
           if (enableLandmarks && request.mode === 'pedestrian' && list.routes.length > 0) {

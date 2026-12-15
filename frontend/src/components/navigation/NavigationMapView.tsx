@@ -6,7 +6,7 @@ import type {
   StyleSpecification,
 } from '@maplibre/maplibre-react-native';
 import type { Feature, FeatureCollection, GeoJsonProperties, LineString, Point } from 'geojson';
-import type { InteractiveMapModel, MapCoordinate } from '../../services/navigation/mapModel';
+import { puneMapCenter, type InteractiveMapModel, type MapCoordinate } from '../../services/navigation/mapModel';
 import { getNativeMapLibre } from './mapLibreRuntime';
 import { ExpoGoOsmMapFallback, type ZoomDeltaSignal } from './ExpoGoOsmMapFallback';
 
@@ -93,7 +93,7 @@ export default function NavigationMapView({
   const [mapFailed, setMapFailed] = useState(false);
   const [mapReadyTick, setMapReadyTick] = useState(0);
 
-  const fallbackCenter: MapCoordinate = [77.209, 28.6139];
+  const fallbackCenter: MapCoordinate = puneMapCenter;
   const center =
     model.currentPosition ||
     model.routeCoordinates[0] ||
@@ -309,7 +309,7 @@ export default function NavigationMapView({
       >
         <Camera
           ref={cameraRef}
-          initialViewState={{ center, zoom: hasRealCenter ? 16 : 4 }}
+          initialViewState={{ center, zoom: hasRealCenter ? 16 : 12 }}
         />
         <GeoJSONSource id="navigation-map-data" data={data}>
           <Layer

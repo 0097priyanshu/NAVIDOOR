@@ -1,4 +1,5 @@
 // Verified real Pune facility coordinates sourced from OpenStreetMap / Nominatim & official PMC hubs.
+const { bbox, nearbyResultCap } = require('../../frontend/src/services/navigation/puneServiceArea.json');
 const PUNE_FACILITIES_CATALOG = [
   {
     "id": "pune-hospital-web-sassoon",
@@ -2273,7 +2274,7 @@ const PUNE_FACILITIES_CATALOG = [
 ];
 
 function isInPuneRegion(lat, lon) {
-  return lat >= 18.39 && lat <= 18.70 && lon >= 73.68 && lon <= 74.01;
+  return lat >= bbox.south && lat <= bbox.north && lon >= bbox.west && lon <= bbox.east;
 }
 
 function haversineMeters(aLat, aLon, bLat, bLon) {
@@ -2288,7 +2289,7 @@ function haversineMeters(aLat, aLon, bLat, bLon) {
 
 const ESSENTIAL_CATEGORIES = ['hospital', 'medical', 'restroom', 'parking', 'restaurant', 'cafe', 'atm'];
 
-function findNearestPuneFacilities(origin, category = 'all', radiusMeters = 5000, limit = 25) {
+function findNearestPuneFacilities(origin, category = 'all', radiusMeters = 5000, limit = nearbyResultCap) {
   if (!isInPuneRegion(origin.lat, origin.lon)) return [];
 
   const scored = PUNE_FACILITIES_CATALOG
@@ -2307,27 +2308,17 @@ function findNearestPuneFacilities(origin, category = 'all', radiusMeters = 5000
   if (category === 'all') {
     const picked = new Map();
     for (const cat of ESSENTIAL_CATEGORIES) {
-      const closest = scored.find((item) => item.category === cat && item.distanceMeters <= 12000);
+      const closest = withinRadius.find((item) => item.category === cat);
       if (closest) picked.set(closest.id, closest);
     }
     for (const item of withinRadius) {
       if (picked.size >= limit) break;
       if (!picked.has(item.id)) picked.set(item.id, item);
     }
-    if (picked.size < Math.min(10, limit)) {
-      for (const item of scored) {
-        if (picked.size >= Math.min(12, limit)) break;
-        if (!picked.has(item.id) && item.distanceMeters <= 12000) picked.set(item.id, item);
-      }
-    }
     return Array.from(picked.values()).sort((a, b) => a.distanceMeters - b.distanceMeters).slice(0, limit);
   }
 
-  if (withinRadius.length >= 3) {
-    return withinRadius.slice(0, limit);
-  }
-  const expanded = scored.filter((item) => item.distanceMeters <= 12000);
-  return (expanded.length > 0 ? expanded : scored.slice(0, 3)).slice(0, limit);
+  return withinRadius.slice(0, limit);
 }
 
 module.exports = {

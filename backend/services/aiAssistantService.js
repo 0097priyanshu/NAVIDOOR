@@ -432,7 +432,7 @@ class AIAssistantService {
     if (q.includes('assist mode') || q.includes('assistance mode') || q.includes('मदत मोड') || q.includes('सहायता मोड')) {
       return { action: 'switchMode', targetMode: 'assist', suggestedAnswer: 'Assist mode active.' };
     }
-    if (q.includes('navigate mode') || q.includes('navigation mode') || q.includes('नेव्हिगेशन मोड') || q.includes('दिशा मोड')) {
+    if (q.includes('नेव्हिगेशन मोड')) {
       return { action: 'switchMode', targetMode: 'navigate', suggestedAnswer: 'Navigation mode active.' };
     }
     if (q.includes('read mode') || q.includes('reading mode') || q.includes('वाचन मोड') || q.includes('पढ़ने का मोड')) {

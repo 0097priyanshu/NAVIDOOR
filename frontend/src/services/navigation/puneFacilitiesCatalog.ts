@@ -1,5 +1,6 @@
 // Verified real Pune facility coordinates sourced from OpenStreetMap / Nominatim & official PMC hubs.
 import type { FacilityCategory, NearbyFacility } from './nearbyFacilities';
+import { bbox, nearbyResultCap } from './puneServiceArea.json';
 
 export interface PuneFacilitySeed {
   id: string;
@@ -2286,7 +2287,7 @@ export const PUNE_FACILITIES_CATALOG: PuneFacilitySeed[] = [
 ];
 
 export function isInPuneRegion(lat: number, lon: number): boolean {
-  return lat >= 18.39 && lat <= 18.70 && lon >= 73.68 && lon <= 74.01;
+  return lat >= bbox.south && lat <= bbox.north && lon >= bbox.west && lon <= bbox.east;
 }
 
 function haversineMeters(aLat: number, aLon: number, bLat: number, bLon: number): number {
@@ -2313,7 +2314,7 @@ export function findNearestPuneFacilities(
   origin: { lat: number; lon: number },
   category: FacilityCategory = 'all',
   radiusMeters = 5000,
-  limit = 25,
+  limit = nearbyResultCap,
 ): NearbyFacility[] {
   if (!isInPuneRegion(origin.lat, origin.lon)) return [];
 
@@ -2334,26 +2335,15 @@ export function findNearestPuneFacilities(
     // Guarantee the closest match from each essential category (hospital, medical, restroom, parking, food, cafe, atm)
     const picked = new Map<string, NearbyFacility>();
     for (const cat of ESSENTIAL_CATEGORIES) {
-      const closest = scored.find((item) => item.category === cat && item.distanceMeters <= 12000);
+      const closest = withinRadius.find((item) => item.category === cat);
       if (closest) picked.set(closest.id, closest);
     }
     for (const item of withinRadius) {
       if (picked.size >= limit) break;
       if (!picked.has(item.id)) picked.set(item.id, item);
     }
-    if (picked.size < Math.min(10, limit)) {
-      for (const item of scored) {
-        if (picked.size >= Math.min(12, limit)) break;
-        if (!picked.has(item.id) && item.distanceMeters <= 12000) picked.set(item.id, item);
-      }
-    }
     return Array.from(picked.values()).sort((a, b) => a.distanceMeters - b.distanceMeters).slice(0, limit);
   }
 
-  if (withinRadius.length >= 3) {
-    return withinRadius.slice(0, limit);
-  }
-  // If fewer than 3 inside initial radius, still suggest the closest verified Pune options within 12 km
-  const expanded = scored.filter((item) => item.distanceMeters <= 12000);
-  return (expanded.length > 0 ? expanded : scored.slice(0, 3)).slice(0, limit);
+  return withinRadius.slice(0, limit);
 }

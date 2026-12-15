@@ -1,4 +1,5 @@
 import type { LocationCoordinates } from './placeSearch';
+import { bbox } from './puneServiceArea.json';
 
 export type RouteLanguage = 'en' | 'hi';
 export type TravelMode = 'pedestrian' | 'bicycle' | 'auto';
@@ -122,7 +123,9 @@ function decodePolyline6Client(encoded: string): LocationCoordinates[] {
   while (index < encoded.length) {
     lat += readDelta();
     lon += readDelta();
-    points.push({ lat: lat / 1e6, lon: lon / 1e6 });
+    const point = { lat: lat / 1e6, lon: lon / 1e6 };
+    validateServiceArea(point);
+    points.push(point);
   }
   return points;
 }
@@ -245,7 +248,9 @@ async function fetchDirectOpenSourceRoutes(
     } finally {
       clearTimeout(timer);
     }
-  } catch {}
+  } catch (error) {
+    if (error instanceof RouteRequestError && error.code === 'OUTSIDE_SERVICE_AREA') throw error;
+  }
 
   // 2. Fallback to OSRM directly
   const profile = mode === 'bicycle' ? 'bicycle' : mode === 'auto' ? 'driving' : 'foot';
@@ -332,12 +337,23 @@ async function fetchDirectOpenSourceRoutes(
   }
 }
 
+function validateServiceArea(...points: LocationCoordinates[]): void {
+  for (const point of points) {
+    if (!point || !Number.isFinite(point.lat) || !Number.isFinite(point.lon) ||
+        point.lat < bbox.south || point.lat > bbox.north ||
+        point.lon < bbox.west || point.lon > bbox.east) {
+      throw new RouteRequestError('OUTSIDE_SERVICE_AREA', 'Routing is available within Pune only.', 422);
+    }
+  }
+}
+
 export async function requestWalkingRoute(
   origin: LocationCoordinates,
   destination: LocationCoordinates,
   language: RouteLanguage,
   dependencies: RouteRequestDependencies = {},
 ): Promise<WalkingRoute> {
+  validateServiceArea(origin, destination);
   const resolveBackendUrl = dependencies.resolveBackendUrl || defaultBackendUrlResolver;
   const fetchImpl = dependencies.fetchImpl || fetch;
   const allowDirectFallback = !dependencies.fetchImpl;
@@ -373,6 +389,7 @@ export async function requestWalkingRoute(
       );
     }
     if (!isRoute(payload)) throw new Error('Walking route request returned invalid route data.');
+    for (const point of payload.shape) validateServiceArea(point);
     return payload;
   } catch (err) {
     const isClientValidationOrLimit = err instanceof RouteRequestError && (err.status === 400 || err.status === 422);
@@ -407,6 +424,7 @@ export async function requestRouteOptions(
   language: RouteLanguage,
   dependencies: RouteRequestDependencies = {},
 ): Promise<RouteOption[]> {
+  validateServiceArea(origin, destination);
   const resolveBackendUrl = dependencies.resolveBackendUrl || defaultBackendUrlResolver;
   const fetchImpl = dependencies.fetchImpl || fetch;
   const allowDirectFallback = !dependencies.fetchImpl;
@@ -453,6 +471,9 @@ export async function requestRouteOptions(
     const routes = payload && typeof payload === 'object' ? (payload as { routes?: unknown }).routes : undefined;
     if (!Array.isArray(routes) || routes.length === 0 || !routes.every(isRouteOption)) {
       throw new Error('Route suggestions request returned invalid route data.');
+    }
+    for (const route of routes) {
+      for (const point of route.shape) validateServiceArea(point);
     }
     return routes;
   } catch (err) {
