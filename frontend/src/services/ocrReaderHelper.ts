@@ -1,5 +1,11 @@
 import { FontScale, OCRLine } from '../types';
 
+// Expo applies JPEG quality on native. The web canvas also limits capture width.
+export const OCR_CAPTURE = {
+  glance: { quality: 0.65, maxWidth: 1280 },
+  deep: { quality: 0.8, maxWidth: 1920 },
+} as const;
+
 /**
  * Splits scanned OCR text into clean, ordered sentences/chunks suitable for
  * step-by-step screen reader and voice navigation.
@@ -23,7 +29,15 @@ export function splitIntoReadableChunks(rawText: string, _lines?: OCRLine[]): st
       .filter(Boolean);
 
     for (const part of parts) {
-      chunks.push(part);
+      const previous = chunks[chunks.length - 1];
+      // A lowercase continuation of unpunctuated prose is a soft line break.
+      // Preserve independent labels, numbers and headings as separate steps.
+      if (part === parts[0] && previous && /[a-z,]$/.test(previous) &&
+          /^[a-z]/.test(part) && previous.includes(' ')) {
+        chunks[chunks.length - 1] = previous + ' ' + part;
+      } else {
+        chunks.push(part);
+      }
     }
   }
 

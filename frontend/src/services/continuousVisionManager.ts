@@ -19,7 +19,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as Haptics from 'expo-haptics';
 import { yoloVisionService, YoloAnalysisResult, YoloDetection, NavigationPathState } from './yoloVisionService';
 import { ocrVisionService } from './ocrVisionService';
-import { splitIntoReadableChunks } from './ocrReaderHelper';
+import { OCR_CAPTURE, splitIntoReadableChunks } from './ocrReaderHelper';
 import {
   OcrAnnouncementTracker,
   computeFrameSignature,
@@ -1104,6 +1104,7 @@ class ContinuousVisionManager {
         this.isRequestInFlight ||
         ocrVisionService.isBusy ||
         store.isOcrScanning ||
+        store.isDocumentReaderOpen ||
         store.voiceState !== 'idle'
       ) {
         this.scheduleNextFrame(600);
@@ -1248,16 +1249,21 @@ class ContinuousVisionManager {
    */
   private async runContinuousOcrTick(currentSession: number) {
     const store = useNavidoorStore.getState();
+    const shouldDiscard = () => {
+      const current = useNavidoorStore.getState();
+      return !this.isRunning || this.sessionId !== currentSession ||
+        current.isOcrScanning || current.isDocumentReaderOpen;
+    };
     this.isRequestInFlight = true;
     this.lastOcrFrameAt = Date.now();
     let cleanupFn: (() => Promise<void>) | undefined;
 
     try {
-      const captured = await this.captureFrameBase64({ quality: 0.45, maxWidth: 960 });
+      const captured = await this.captureFrameBase64(OCR_CAPTURE.glance);
       cleanupFn = captured?.cleanup;
       const base64 = captured?.base64;
 
-      if (!this.isRunning || this.sessionId !== currentSession || useNavidoorStore.getState().isOcrScanning) {
+      if (shouldDiscard()) {
         return;
       }
 
@@ -1282,7 +1288,7 @@ class ContinuousVisionManager {
           true // fastGlance: skip slow LLM call on background loop
         );
 
-        if (!this.isRunning || this.sessionId !== currentSession || useNavidoorStore.getState().isOcrScanning) {
+        if (shouldDiscard()) {
           return;
         }
 

@@ -12,6 +12,7 @@ import time
 import warnings
 from collections import OrderedDict
 from pathlib import Path
+import cv2
 import numpy as np
 import torch
 import easyocr
@@ -40,7 +41,7 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-from .preprocessor import preprocess_frame
+from .preprocessor import decode_image_payload, preprocess_frame, trim_flat_margins
 from .spatial_sorter import sort_reading_order
 from .category_classifier import classify_text_category, normalize_mixed_numerals
 
@@ -230,14 +231,19 @@ class OCREngine:
             }
 
     def process_image(self, image_payload, mode="glance", category_hint=None, language="en"):
-        """
-        Main OCR processing pipeline.
-        """
+        """Retry the whole frame once if a candidate sign was actually background."""
         start_time = time.time()
+        image = decode_image_payload(image_payload)
+        result = self._read_image(image, mode, category_hint, language, start_time, allow_crop=True)
+        if not result["text"] and "source_region" in result["quality"]:
+            return self._read_image(image, mode, category_hint, language, start_time, allow_crop=False)
+        return result
+
+    def _read_image(self, image, mode, category_hint, language, start_time, *, allow_crop):
         lang_preview = resolve_ocr_languages(language)
 
         # 1. Preprocess + fast empty-frame gate
-        processed_bgr, quality, scale, has_text = preprocess_frame(image_payload, mode=mode)
+        processed_bgr, quality, _, has_text = preprocess_frame(image, mode=mode, allow_crop=allow_crop)
 
         if not has_text:
             return {
@@ -258,37 +264,55 @@ class OCREngine:
                 "inference_time_ms": round((time.time() - start_time) * 1000, 1),
             }
 
-        # If image is critically blurry in deep mode, return warning early
-        if quality["is_blurry"] and mode == "deep":
-            return {
-                "success": False,
-                "error": "image_blurry",
-                "quality": quality,
-                "spoken_summary": quality["user_guidance"],
-                "text": "",
-                "lines": [],
-                "inference_time_ms": round((time.time() - start_time) * 1000, 1),
-            }
-
+        # Sparse text can have low global variance even when perfectly readable.
+        # Offer focus guidance only if recognition actually fails.
         reader, language_info = self.get_reader_for_language(language)
         h, w = processed_bgr.shape[:2]
 
         # 2. Run text detection and recognition (BGR -> RGB) with mode-tuned inference profile
-        rgb_img = processed_bgr[:, :, ::-1]
-        is_glance = mode != "deep"
+        region, left, top = trim_flat_margins(processed_bgr)
+        rgb_img = region[:, :, ::-1]
+        # Enlarged sign crops already have sufficient contrast for greedy decoding.
+        is_glance = mode != "deep" or "source_region" in quality
         with torch.inference_mode():
             raw_results = reader.readtext(
                 rgb_img,
                 paragraph=False,
                 detail=1,
                 batch_size=8,
-                canvas_size=640 if is_glance else 1920,
+                canvas_size=960 if is_glance else 1440,
+                # Faint strokes can bridge gaps when entire lines are recognized.
+                width_ths=0.2 if quality["contrast_stretched"] or "source_region" in quality else 1.0,
                 mag_ratio=1.0,
                 decoder="greedy" if is_glance else "beamsearch",
             )
 
+        if left or top:
+            raw_results = [(np.asarray(box) + [left, top], text, score)
+                           for box, text, score in raw_results]
+
         # 3. Spatial Sorting into natural reading order
         sorted_lines, full_text = sort_reading_order(raw_results, img_width=w, img_height=h)
+
+        # Sort in deskewed coordinates, then map highlights back to the camera.
+        angle = quality["skew_angle_deg"]
+        if angle and sorted_lines:
+            inverse = cv2.getRotationMatrix2D((w / 2, h / 2), -angle, 1.0)
+            for line in sorted_lines:
+                x1, y1, x2, y2 = line["normalized_bbox"]
+                corners = np.array([[x1, y1], [x1, y2], [x2, y1], [x2, y2]]) * [w, h]
+                original = cv2.transform(corners[None], inverse)[0] / [w, h]
+                bounds = np.concatenate((original.min(axis=0), original.max(axis=0)))
+                line["normalized_bbox"] = np.clip(bounds, 0, 1).round(4).tolist()
+
+        if "source_region" in quality:
+            left, top, right, bottom = quality["source_region"]
+            for line in sorted_lines:
+                x1, y1, x2, y2 = line["normalized_bbox"]
+                line["normalized_bbox"] = [
+                    left + x1 * (right - left), top + y1 * (bottom - top),
+                    left + x2 * (right - left), top + y2 * (bottom - top),
+                ]
 
         inference_time_ms = round((time.time() - start_time) * 1000, 1)
 
@@ -299,7 +323,8 @@ class OCREngine:
                 "lines": [],
                 "category": category_hint or "none",
                 "quality": quality,
-                "spoken_summary": "No text detected in front of camera.",
+                "spoken_summary": (quality["user_guidance"] if quality["is_blurry"]
+                                   else "No text detected in front of camera."),
                 "language_info": language_info,
                 "inference_time_ms": inference_time_ms,
             }

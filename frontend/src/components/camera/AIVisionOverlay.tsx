@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Dimensions, Platform } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Platform } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { COLORS, getThemeColors } from '../../theme/designSystem';
 import { getAccessibleFontMultiplier } from '../../services/ocrReaderHelper';
@@ -19,7 +19,7 @@ import {
 } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
+
 
 const CATEGORY_META: Record<string, { label: string; icon: string; color: string }> = {
   hospital_department: { label: 'HOSPITAL DEPT', icon: '🏢', color: '#D9533F' },
@@ -33,7 +33,12 @@ const CATEGORY_META: Record<string, { label: string; icon: string; color: string
   signboard: { label: 'SIGNBOARD', icon: '🛑', color: '#153E35' },
 };
 
-export const AIVisionOverlay: React.FC = () => {
+type VisionOverlayProps = {
+  signZoom: boolean;
+  onToggleSignZoom?: () => void;
+};
+
+export const AIVisionOverlay: React.FC<VisionOverlayProps> = ({ signZoom, onToggleSignZoom }) => {
   const { 
     lastAnnouncement, 
     speak, 
@@ -46,7 +51,6 @@ export const AIVisionOverlay: React.FC = () => {
     isDesignSystemOpen,
     userRole,
     detectedObjects,
-    ocrLines,
     ocrSentences,
     ocrSentenceIndex,
     nextOcrSentence,
@@ -80,14 +84,15 @@ export const AIVisionOverlay: React.FC = () => {
   const isMedicineMode = activeMode === 'medicine';
   const isTransportMode = activeMode === 'transport';
   const isVisionSectionTab = activeMode === 'assist' || activeMode === 'read' || activeMode === 'medicine';
-  const showOcrBoxes = ['read', 'medicine', 'transport'].includes(activeMode);
+  const transcript = activeReadText || lastAnnouncement;
 
   const handleSpeechReplay = () => {
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch (e) {}
-    if (lastAnnouncement) {
-      speak(lastAnnouncement, true);
+    const text = isReadMode ? transcript : lastAnnouncement;
+    if (text) {
+      speak(text, true);
     }
   };
 
@@ -111,43 +116,7 @@ export const AIVisionOverlay: React.FC = () => {
 
   return (
     <>
-      {/* 1. VISUAL BOUNDING BOXES */}
-      {/* A. In READ, MEDICINE, and TRANSPORT modes, display real OCR text bounding boxes */}
-      {showOcrBoxes && ocrLines && ocrLines.length > 0 && (
-        <View style={StyleSheet.absoluteFill} pointerEvents="none">
-          {ocrLines.slice(0, 6).map((line, idx) => {
-            const bbox = line.normalized_bbox || [0.1, 0.2 + idx * 0.1, 0.9, 0.28 + idx * 0.1];
-            const left = Math.max(12, Math.min(SCREEN_WIDTH - 80, bbox[0] * SCREEN_WIDTH));
-            const top = Math.max(80, Math.min(SCREEN_HEIGHT - 260, bbox[1] * SCREEN_HEIGHT));
-            const width = Math.max(70, Math.min(SCREEN_WIDTH - 24, (bbox[2] - bbox[0]) * SCREEN_WIDTH));
-            const height = Math.max(30, (bbox[3] - bbox[1]) * SCREEN_HEIGHT);
-
-            return (
-              <View
-                key={`ocr-box-${idx}`}
-                style={[
-                  styles.ocrBoundingBox,
-                  {
-                    top,
-                    left,
-                    width,
-                    minHeight: height,
-                    borderColor: catMeta.color,
-                  }
-                ]}
-              >
-                <View style={[styles.ocrBadge, { backgroundColor: catMeta.color }]}>
-                  <Text style={styles.ocrBadgeText} numberOfLines={1}>
-                    {catMeta.icon} {line.text}
-                  </Text>
-                </View>
-              </View>
-            );
-          })}
-        </View>
-      )}
-
-      {/* B. If in YOLO mode, display only the single primary YOLO Obstacle Bounding Box */}
+      {/* OCR text is shown once, in reading order, below the camera preview. */}
       {!isReadMode && activeMode !== 'medicine' && detectedObjects && detectedObjects.length > 0 && (
         <View style={StyleSheet.absoluteFill} pointerEvents="none">
           {detectedObjects.slice(0, 1).map((obj) => {
@@ -228,7 +197,21 @@ export const AIVisionOverlay: React.FC = () => {
                   {catMeta.icon} {catMeta.label}
                 </Text>
               </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                {onToggleSignZoom && (
+                  <TouchableOpacity
+                    onPress={onToggleSignZoom}
+                    style={[styles.signZoom, { backgroundColor: signZoom ? '#FFD700' : '#153E35' }]}
+                    accessibilityRole="switch"
+                    accessibilityState={{ checked: signZoom }}
+                    accessibilityLabel="Zoom for distant signs"
+                    accessibilityHint="Center the sign in the camera before zooming"
+                  >
+                    <Text style={[styles.ocrOpenReaderText, { color: signZoom ? '#153E35' : '#FFFFFF' }]}>
+                      {signZoom ? 'ZOOM OUT' : 'ZOOM IN'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
                 {isOcrScanning && <Text style={styles.ocrScanningTag}>SCANNING...</Text>}
                 {ocrSentences.length > 0 && (
                   <TouchableOpacity
@@ -255,7 +238,7 @@ export const AIVisionOverlay: React.FC = () => {
             <TouchableOpacity
               style={styles.ocrTextContainer}
               onPress={handleSpeechReplay}
-              accessibilityLabel={`Read aloud: ${lastAnnouncement || activeReadText}`}
+              accessibilityLabel={`Read aloud: ${transcript}`}
               accessibilityHint="Tap to listen to scanned text again"
               accessibilityRole="button"
             >
@@ -265,12 +248,12 @@ export const AIVisionOverlay: React.FC = () => {
                   {
                     fontSize: Math.round(14 * fontMult),
                     lineHeight: Math.round(20 * fontMult),
-                    color: themeMode === 'highContrastAmber' ? '#FFD700' : COLORS.forestGreenDark,
+                    color: themeMode === 'highContrastAmber' ? '#FFD700' : themeMode === 'highContrastDark' ? '#FFFFFF' : COLORS.forestGreenDark,
                   },
                 ]}
-                numberOfLines={3}
+                numberOfLines={4}
               >
-                {lastAnnouncement || activeReadText || 'Point camera at any sign, label, or document to read.'}
+                {transcript || 'Point camera at any sign, label, or document to read.'}
               </Text>
             </TouchableOpacity>
 
@@ -578,25 +561,6 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   // OCR Specialized Styles
-  ocrBoundingBox: {
-    position: 'absolute',
-    borderWidth: 2,
-    borderRadius: 8,
-    backgroundColor: 'rgba(21, 62, 53, 0.15)',
-    padding: 4,
-    zIndex: 16,
-  },
-  ocrBadge: {
-    alignSelf: 'flex-start',
-    borderRadius: 4,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-  },
-  ocrBadgeText: {
-    color: '#FFFFFF',
-    fontSize: 11,
-    fontWeight: '800',
-  },
   ocrHudCard: {
     width: '100%',
     backgroundColor: 'rgba(255, 255, 255, 0.96)',
@@ -615,6 +579,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 6,
   },
   ocrCatPill: {
     borderRadius: 8,
@@ -686,6 +652,12 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '900',
     letterSpacing: 0.5,
+  },
+  signZoom: {
+    justifyContent: 'center',
+    minHeight: 44,
+    paddingHorizontal: 10,
+    borderRadius: 10,
   },
   ocrOpenReaderPill: {
     flexDirection: 'row',

@@ -32,6 +32,8 @@ export const CameraViewCanvas: React.FC = () => {
   
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const cameraRef = useRef<any>(null);
+  const [signZoom, setSignZoom] = useState(false);
+  useEffect(() => setSignZoom(false), [activeMode, cameraFacing]);
   const [webCameraError, setWebCameraError] = useState<string | null>(null);
 
   // Hook for Native Camera permissions from expo-camera
@@ -76,8 +78,8 @@ export const CameraViewCanvas: React.FC = () => {
           const stream = await navigator.mediaDevices.getUserMedia({
             video: {
               facingMode: cameraFacing === 'front' ? 'user' : 'environment',
-              width: { ideal: 1280 },
-              height: { ideal: 720 },
+              width: { ideal: isOcrMode ? 1920 : 1280 },
+              height: { ideal: isOcrMode ? 1080 : 720 },
             },
             audio: false,
           });
@@ -120,7 +122,7 @@ export const CameraViewCanvas: React.FC = () => {
       }
       continuousVisionManager.setVideoRef(null);
     };
-  }, [isCameraNeeded, cameraFacing]);
+  }, [isCameraNeeded, cameraFacing, isOcrMode]);
 
   // Clean up native cameraRef when camera is not needed
   useEffect(() => {
@@ -266,6 +268,7 @@ export const CameraViewCanvas: React.FC = () => {
         }}
         style={styles.cameraView}
         facing={cameraFacing}
+        zoom={activeMode === 'read' && signZoom ? 0.12 : 0}
         enableTorch={torchOn}
         animateShutter={false}
       />
@@ -358,7 +361,14 @@ export const CameraViewCanvas: React.FC = () => {
       {isCameraNeeded && <CameraControlsOverlay />}
 
       {/* Vision Overlay (Scoped to active vision modes when camera is needed) */}
-      {isCameraNeeded && <AIVisionOverlay />}
+      {isCameraNeeded && (
+        <AIVisionOverlay
+          signZoom={signZoom}
+          onToggleSignZoom={Platform.OS !== 'web' && !isSimulatedCamera && permission?.granted
+            ? () => setSignZoom(value => !value)
+            : undefined}
+        />
+      )}
 
       {/* Captured Photo Scan Preview Modal */}
       <CapturedPhotoPreviewModal />

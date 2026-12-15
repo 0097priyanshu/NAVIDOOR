@@ -78,6 +78,15 @@ class OCRVisionService {
       };
     }
 
+    // Match the Python payload ceiling before uploading large native photos.
+    if (imageBase64.length > 8 * 1024 * 1024) {
+      return {
+        success: false, text: '', lines: [], category: 'unknown',
+        spokenSummary: 'This image is too large to read. Try a lower camera resolution.',
+        error: 'OCR image exceeds the 8 MB base64 limit',
+      };
+    }
+
     this.isProcessing = true;
     const timeoutController = new AbortController();
     this.activeController = timeoutController;

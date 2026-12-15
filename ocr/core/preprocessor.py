@@ -7,7 +7,7 @@ and lightweight OpenCV perspective deskewing for mobile camera frames.
 
 import cv2
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 import io
 import base64
 
@@ -24,7 +24,7 @@ def decode_image_payload(image_payload):
         if "," in raw_b64:
             raw_b64 = raw_b64.split(",")[1]
         image_bytes = base64.b64decode(raw_b64)
-        pil_img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+        pil_img = ImageOps.exif_transpose(Image.open(io.BytesIO(image_bytes))).convert("RGB")
         return np.array(pil_img)[:, :, ::-1]
 
     raise ValueError("Unsupported image payload format. Expected base64 string or numpy ndarray.")
@@ -90,8 +90,8 @@ def resize_for_inference(image_bgr, max_dim=1280):
         return image_bgr, 1.0
 
     scale = max_dim / float(max(h, w))
-    new_w = int(w * scale)
-    new_h = int(h * scale)
+    new_w = max(1, int(w * scale))
+    new_h = max(1, int(h * scale))
     resized = cv2.resize(image_bgr, (new_w, new_h), interpolation=cv2.INTER_AREA)
     return resized, scale
 
@@ -176,6 +176,16 @@ def deskew_image(image_bgr, max_angle=15.0):
     if abs(median_angle) < 1.5:
         return image_bgr, 0.0
 
+    # Short lines can produce diagonal Hough segments even on a level page.
+    # Only rotate if the edge pixels become more concentrated in horizontal rows.
+    ys, xs = np.nonzero(edges)
+    radians = np.radians(median_angle)
+    projected = np.rint(ys * np.cos(radians) - xs * np.sin(radians)).astype(int)
+    before = np.bincount(ys).astype(float)
+    after = np.bincount(projected - projected.min()).astype(float)
+    if after @ after < 1.08 * (before @ before):
+        return image_bgr, 0.0
+
     center = (w / 2.0, h / 2.0)
     rot_mat = cv2.getRotationMatrix2D(center, median_angle, 1.0)
     rotated = cv2.warpAffine(
@@ -188,32 +198,95 @@ def deskew_image(image_bgr, max_angle=15.0):
     return rotated, round(median_angle, 2)
 
 
-def preprocess_frame(image_payload, mode="glance"):
-    """
-    Full preprocessing pipeline.
-    mode: 'glance' (fast for live scan) or 'deep' (full enhancement + deskew)
-    Returns:
-        processed_bgr, quality_dict, scale, has_text
-    """
-    img_bgr = decode_image_payload(image_payload)
+def stretch_faint_text(image):
+    """Stretch only narrow luminance ranges. Avoid amplifying nearly flat noise."""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    histogram = np.bincount(gray.ravel(), minlength=256).cumsum()
+    lo, hi = np.searchsorted(histogram, gray.size * np.array([0.001, 0.999]))
+    span = int(hi - lo)
+    if not 12 <= span < 100:
+        return image
+    values = (np.arange(256) - lo) * min(8.0, 220.0 / span) + 16
+    return cv2.LUT(image, np.clip(values, 0, 255).astype(np.uint8))
 
-    # 1. Quality & blur check
-    quality = check_blur(img_bgr, threshold=40.0 if mode == "glance" else 55.0)
 
-    # 2. Fast empty-wall / uniform surface gate
-    has_text = has_text_like_edges(img_bgr)
-    if not has_text:
-        return img_bgr, quality, 1.0, False
+def trim_flat_margins(image):
+    """Keep every visible edge plus padding. Return the crop origin for OCR boxes."""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    edges = cv2.Canny(gray, 12, 32)
+    x, y, w, h = cv2.boundingRect(edges)
+    if not w or not h:
+        return image, 0, 0
+    pad = 48
+    left, top = max(0, x - pad), max(0, y - pad)
+    return image[top:y + h + pad, left:x + w + pad], left, top
 
-    # 3. Resize to production mobile/CPU dimensions (640px for fast glance, 1440px for deep)
-    max_dim = 640 if mode == "glance" else 1440
-    processed, scale = resize_for_inference(img_bgr, max_dim=max_dim)
 
-    # 4. Deep enhancements & lightweight deskew
-    if mode == "deep":
-        processed = suppress_glare(processed)
+def distant_text_region(image):
+    """Look for a compact group of small characters before downsampling."""
+    h, w = image.shape[:2]
+    longest = max(h, w)
+    if longest < 800:
+        return None
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    low, high, _, _ = cv2.minMaxLoc(gray)
+    if high - low < 20:
+        return None
+    # Connected stroke edges work for both light and dark text. Discard
+    # borders, poles and other shapes too large to be individual letters.
+    edges = cv2.Canny(gray, 60, 150)
+    count, _, stats, _ = cv2.connectedComponentsWithStats(edges, connectivity=8)
+    if count < 5 or count > 12000:
+        return None
+    x, y, widths, heights, areas = stats[1:].T
+    glyphs = ((heights >= 6) & (heights <= longest * 0.055) &
+              (widths >= 2) & (widths <= heights * 2.5) & (areas >= heights))
+    if not 4 <= glyphs.sum() <= 80:
+        return None
+    # Avoid cropping a page or mixed-size signage down to a single word.
+    height = float(np.median(heights[glyphs]))
+    if height > longest * 0.013 or np.any(heights[glyphs] > height * 2.8):
+        return None
+    x1, y1 = int(x[glyphs].min()), int(y[glyphs].min())
+    x2, y2 = int((x + widths)[glyphs].max()), int((y + heights)[glyphs].max())
+    if x2 - x1 > w * 0.45 or y2 - y1 > min(h * 0.25, height * 8):
+        return None
+    # Require a row of at least four similarly sized components.
+    centers = (y + heights / 2)[glyphs & (heights >= height * 0.65)]
+    if not any(np.count_nonzero(abs(centers - cy) < height * 0.6) >= 4 for cy in centers):
+        return None
+    pad = int(3 * height)
+    return max(0, x1 - pad), max(0, y1 - pad), min(w, x2 + pad), min(h, y2 + pad)
+
+
+def preprocess_frame(image_payload, mode="glance", *, allow_crop=True):
+    """Bound work first so blur scores are comparable across camera resolutions."""
+    original = decode_image_payload(image_payload)
+    region = None
+    if allow_crop:
+        image, source_scale = resize_for_inference(original, 1920)
+        h, w = image.shape[:2]
+        region = distant_text_region(image)
+    if region:
+        x1, y1, x2, y2 = region
+        image = image[y1:y2, x1:x2]
+        scale = min(3.0, 960 / max(image.shape[:2]))
+        processed = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        scale *= source_scale
+    else:
+        processed, scale = resize_for_inference(original, 960 if mode == "glance" else 1440)
+    enhanced = stretch_faint_text(processed)
+    quality = check_blur(enhanced, threshold=40.0 if mode == "glance" else 55.0)
+    quality["contrast_stretched"] = enhanced is not processed
+    if region:
+        quality["source_region"] = [x1 / w, y1 / h, x2 / w, y2 / h]
+    processed = enhanced
+    if not has_text_like_edges(processed):
+        return processed, quality, scale, False
+
+    # Bright characters are indistinguishable from glare by intensity alone.
+    if mode == "deep" and not region:
         processed = enhance_contrast(processed)
-        processed, skew_angle = deskew_image(processed)
-        quality["skew_angle_deg"] = skew_angle
-
+    processed, angle = deskew_image(processed)
+    quality["skew_angle_deg"] = angle
     return processed, quality, scale, True

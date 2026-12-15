@@ -35,7 +35,16 @@ def _cluster_into_lines(items):
 
     for item in sorted_items[1:]:
         y_diff = abs(item["center_y"] - current_line_y)
-        threshold = max(current_line_h, item["height"]) * 0.65
+        # Recognition boxes include padding. A tall box must not pull the
+        # following row into this one, especially when the left edges align.
+        threshold = min(current_line_h, item["height"]) * 0.45
+        x1, _, x2, _ = item["bbox_px"]
+        for other in current_line:
+            left, _, right, _ = other["bbox_px"]
+            overlap = min(right, x2) - max(left, x1)
+            if overlap > 0.5 * min(right - left, x2 - x1):
+                threshold *= 0.5
+                break
 
         if y_diff <= threshold:
             current_line.append(item)

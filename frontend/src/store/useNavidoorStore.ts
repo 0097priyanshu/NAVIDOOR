@@ -20,7 +20,7 @@ import {
   OcrHistoryEntry
 } from '../types';
 import { ocrVisionService } from '../services/ocrVisionService';
-import { splitIntoReadableChunks } from '../services/ocrReaderHelper';
+import { OCR_CAPTURE, splitIntoReadableChunks } from '../services/ocrReaderHelper';
 import { offlineSyncService } from '../services/offlineSyncService';
 import { speakAnnouncement, isCriticalSpeechActive, stopSpeech, playObstacleBeep, unlockWebSpeech, playBase64Audio } from '../utils/speechUtils';
 import { getTranslation, recordingFailure, voiceMessages } from '../utils/translations';
@@ -615,7 +615,9 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
   return ({
   // Voice System
   voiceState: 'idle',
-  setVoiceState: (state) => set({ voiceState: state }),
+  setVoiceState: (state) => set(state === 'idle'
+    ? { voiceState: state, isReadingAloud: false }
+    : { voiceState: state }),
   continuousVoiceEnabled: false,
   setContinuousVoiceEnabled: (enabled) => get().setVoiceLoopActive(enabled),
   lastAnnouncement: 'NAVIDOOR AI Vision Assist Ready. Tap mic or rotate wheel.',
@@ -1316,12 +1318,13 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     const activeMode = get().activeMode;
     const captureFn = get().frameCaptureHandler;
     const camera = get().cameraRef;
+    const reading = ['read', 'medicine', 'transport'].includes(activeMode);
     let photoUri = 'https://images.unsplash.com/photo-1544717305-2782549b5136?w=800&auto=format&fit=crop&q=80';
     let base64Data: string | undefined = undefined;
 
     if (captureFn) {
       try {
-        const cap = await captureFn({ quality: 0.7, maxWidth: 1280 });
+        const cap = await captureFn(reading ? OCR_CAPTURE.deep : { quality: 0.7, maxWidth: 1280 });
         if (cap?.uri) photoUri = cap.uri;
         if (cap?.base64) base64Data = cap.base64;
       } catch (err) {
@@ -1329,7 +1332,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       }
     } else if (camera && typeof camera.takePictureAsync === 'function') {
       try {
-        const photo = await camera.takePictureAsync({ base64: true, quality: 0.6, shutterSound: false });
+        const photo = await camera.takePictureAsync({ base64: true, quality: reading ? OCR_CAPTURE.deep.quality : 0.6, shutterSound: false });
         if (photo?.uri) photoUri = photo.uri;
         if (photo?.base64) base64Data = photo.base64;
       } catch (err) {
@@ -1339,7 +1342,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
 
     set({ capturedPhotoUri: photoUri, isCapturedPhotoModalOpen: true });
 
-    if (activeMode === 'read' || activeMode === 'medicine' || activeMode === 'transport') {
+    if (reading) {
       const hint = activeMode === 'medicine' ? 'medicine_label' : (activeMode === 'transport' ? 'bus_board' : undefined);
       await get().runOcrScan('deep', hint, base64Data);
       return;
@@ -1716,24 +1719,20 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     return listenOnce;
   },
 
-  activeReadText: 'PHARMACY PRESCRIPTION - DR. SMITH. TAKE 1 TABLET DAILY WITH WATER AFTER MEAL.',
+  activeReadText: '',
   isReadingAloud: false,
   toggleReadAloud: () => {
-    const next = !get().isReadingAloud;
-    if (!next) {
+    if (get().isReadingAloud) {
       get().stopVoice();
       return;
     }
-    set({ isReadingAloud: true });
-    const sentences = get().ocrSentences;
-    const idx = Math.max(0, Math.min(get().ocrSentenceIndex, sentences.length - 1));
-    const currentText = sentences[idx] || get().activeReadText || get().lastAnnouncement || 'No text detected to read.';
-    get().speak(currentText, true);
+    const text = get().activeReadText.trim();
+    if (text && !get().isVoiceMuted) set({ isReadingAloud: true });
+    get().speak(text || 'No text detected to read.', true);
   },
 
-  // Module 5 — OCR Reading Assistant Implementation
   ocrLines: [] as OCRLine[],
-  ocrSentences: splitIntoReadableChunks('PHARMACY PRESCRIPTION - DR. SMITH. TAKE 1 TABLET DAILY WITH WATER AFTER MEAL.'),
+  ocrSentences: [] as string[],
   ocrSentenceIndex: 0,
   isDocumentReaderOpen: false,
   setDocumentReaderOpen: (open: boolean) => set({ isDocumentReaderOpen: open }),
@@ -1822,8 +1821,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       if (!base64Data) {
         const captureFn = get().frameCaptureHandler;
         const camera = get().cameraRef;
-        const quality = mode === 'deep' ? 0.7 : 0.45;
-        const maxWidth = mode === 'deep' ? 1280 : 960;
+        const { quality, maxWidth } = OCR_CAPTURE[mode];
 
         if (captureFn) {
           const cap = await captureFn({ quality, maxWidth });
