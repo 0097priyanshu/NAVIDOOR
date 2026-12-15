@@ -1,8 +1,7 @@
 import React from 'react';
-import { View, StyleSheet, TouchableOpacity, Platform, Text } from 'react-native';
+import { View, StyleSheet, TouchableOpacity, Platform, Text, useColorScheme } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { AlertCircle, ArrowLeft, User } from 'lucide-react-native';
-import { UserProfileModal } from '../profile/UserProfileModal';
 import { COLORS } from '../../theme/designSystem';
 import { triggerSelectionHaptic, triggerWarningHaptic } from '../../utils/hapticUtils';
 
@@ -10,12 +9,14 @@ export const CameraHeader: React.FC = () => {
   const {
     triggerSosAlert,
     userName,
-    isProfileModalOpen,
-    setIsProfileModalOpen,
+    setProfileOpen,
     isFirstTimeUser,
     activeMode,
     goBackMode,
+    appearance,
   } = useNavidoorStore();
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
 
   if (isFirstTimeUser) return null;
 
@@ -26,7 +27,7 @@ export const CameraHeader: React.FC = () => {
           {/* Top-Left: Back navigation + Emergency SOS */}
           <View style={styles.leftActionsGroup}>
             <TouchableOpacity
-              style={styles.backPillBtn}
+              style={[styles.backPillBtn, dark && styles.backPillBtnDark]}
               onPress={() => {
                 triggerSelectionHaptic();
                 goBackMode();
@@ -35,8 +36,8 @@ export const CameraHeader: React.FC = () => {
               accessibilityHint="Returns to previous screen or Home"
               accessibilityRole="button"
             >
-              <ArrowLeft size={18} color={COLORS.forestGreenDark} strokeWidth={2.5} />
-              <Text style={styles.backPillText}>Back</Text>
+              <ArrowLeft size={18} color={dark ? '#F1F1ED' : COLORS.forestGreenDark} strokeWidth={2.5} />
+              <Text style={[styles.backPillText, dark && styles.backPillTextDark]}>Back</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -46,7 +47,7 @@ export const CameraHeader: React.FC = () => {
                 triggerSosAlert();
               }}
               accessibilityLabel="Emergency SOS button"
-              accessibilityHint="Tap to broadcast emergency location"
+              accessibilityHint="Triggers an emergency SOS alert"
               accessibilityRole="button"
             >
               <AlertCircle size={22} color="#FFFFFF" />
@@ -58,9 +59,9 @@ export const CameraHeader: React.FC = () => {
             style={styles.profileCircleFab}
             onPress={() => {
               triggerSelectionHaptic();
-              setIsProfileModalOpen(true);
+              setProfileOpen(true);
             }}
-            accessibilityLabel={`User Profile and Account for ${userName}`}
+            accessibilityLabel={userName ? `User profile for ${userName}` : 'Open user profile'}
             accessibilityHint="Tap to view or edit profile, medical ID, language, and role settings"
             accessibilityRole="button"
           >
@@ -69,11 +70,6 @@ export const CameraHeader: React.FC = () => {
         </View>
       )}
 
-      {/* User Profile & Preferences Modal */}
-      <UserProfileModal
-        visible={isProfileModalOpen}
-        onClose={() => setIsProfileModalOpen(false)}
-      />
     </View>
   );
 };
@@ -112,10 +108,17 @@ const styles = StyleSheet.create({
     shadowRadius: 6,
     elevation: 6,
   },
+  backPillBtnDark: {
+    backgroundColor: 'rgba(40, 46, 43, 0.96)',
+    borderColor: '#36423D',
+  },
   backPillText: {
     color: COLORS.forestGreenDark,
     fontSize: 13.5,
     fontWeight: '900',
+  },
+  backPillTextDark: {
+    color: '#F1F1ED',
   },
   sosCircleFab: {
     width: 44,
@@ -131,9 +134,9 @@ const styles = StyleSheet.create({
     elevation: 8,
   },
   profileCircleFab: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
     backgroundColor: COLORS.forestGreen,
     borderWidth: 1.5,
     borderColor: COLORS.sageBorder,

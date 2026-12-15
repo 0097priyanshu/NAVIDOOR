@@ -17,7 +17,7 @@ export const CameraControlsOverlay: React.FC = () => {
     speak,
     lastAnnouncement,
     isFirstTimeUser,
-    isProfileModalOpen,
+    isProfileOpen,
     isSosModalOpen,
     isFamilyCompanionOpen,
     isDesignSystemOpen,
@@ -27,7 +27,7 @@ export const CameraControlsOverlay: React.FC = () => {
   const isVisionMode = ['assist', 'read', 'medicine', 'transport'].includes(activeMode);
   const isProfileOrModalActive = 
     isFirstTimeUser || 
-    isProfileModalOpen || 
+    isProfileOpen ||
     isSosModalOpen || 
     isFamilyCompanionOpen || 
     isDesignSystemOpen || 
@@ -133,11 +133,11 @@ const styles = StyleSheet.create({
     gap: isNarrowScreen ? 4 : 6,
     height: isNarrowScreen ? 42 : 46,
     borderRadius: 23,
-    backgroundColor: '#0284C7',
+    backgroundColor: '#153E35',
     paddingHorizontal: isNarrowScreen ? 4 : 6,
-    shadowColor: '#0284C7',
+    shadowColor: '#0F2E27',
     shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.35,
+    shadowOpacity: 0.3,
     shadowRadius: 5,
     elevation: 5,
   },

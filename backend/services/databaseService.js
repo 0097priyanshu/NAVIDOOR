@@ -4,6 +4,7 @@
  * OCR History, SOS Alerts, and Location Snapshots.
  */
 
+const { createHash, randomBytes } = require('node:crypto');
 const bcrypt = require('bcryptjs');
 const { getPrismaClient } = require('../lib/prisma');
 const { normalizePhone } = require('../lib/phoneUtils');
@@ -385,7 +386,12 @@ class DatabaseService {
     const navidoorUid = tokenData?.navidoorUid || 'navidoor_default_user';
     const navidoorName = tokenData?.navidoorName || 'NAVIDOOR User';
     const navidoorPhone = tokenData?.navidoorPhone || DEFAULT_USER_PHONE;
+    // Only the device claiming a registered QR token gets the location viewing key.
+    // Keep just its digest on the connection. A new claim invalidates the old key.
+    const locationKey = tokenData && tokenData.navidoorPhone && companionPhone
+      ? randomBytes(32).toString('hex') : undefined;
     const defaultPerms = {
+      ...(locationKey ? { locationKeyHash: createHash('sha256').update(locationKey).digest('hex') } : {}),
       canViewLocation: true,
       canViewActivity: true,
       canReceiveSOSAlerts: true,
@@ -409,7 +415,7 @@ class DatabaseService {
         updatedAt: Date.now(),
       };
       memoryStore.connections.push(conn);
-      return { success: true, connection: conn };
+      return { success: true, connection: conn, locationKey };
     }
 
     try {
@@ -440,7 +446,7 @@ class DatabaseService {
         include: { caregiver: true, assistedUser: true },
       });
 
-      return { success: true, connection: formatConnection(conn) };
+      return { success: true, connection: formatConnection(conn), locationKey };
     } catch (err) {
       console.warn('[DatabaseService.claimPairingToken] DB error:', err.message);
       return { success: false, statusCode: 500, error: err.message };
@@ -682,7 +688,7 @@ class DatabaseService {
     return user?.emergencyContacts || [];
   }
 
-  async addEmergencyContact({ phone, uid, name, relation, contactPhone, isPrimary = false }) {
+  async addEmergencyContact({ phone, uid, name, relation, contactPhone, clientId, isPrimary = false }) {
     const db = this.db;
     if (!db) {
       return { id: `ec_${Date.now()}`, name, relation, phone: contactPhone, isPrimary };
@@ -692,6 +698,8 @@ class DatabaseService {
       data: {
         userId: user.id,
         name,
+        // Keep the same ID for an offline add followed by a queued removal.
+        ...(/^ec-\d+-[a-z0-9]+$/.test(clientId) ? { id: clientId } : {}),
         relation: relation || 'Family',
         phone: normalizePhone(contactPhone) || contactPhone,
         isPrimary: Boolean(isPrimary),
@@ -1045,6 +1053,24 @@ class DatabaseService {
       where: { id },
       data: { status: 'RESOLVED', resolvedAt: new Date() },
     });
+  }
+
+  async locationRecipient(connectionId, sender) {
+    if (!connectionId || !sender) return null;
+    const db = this.db;
+    const row = db ? await db.caregiverConnection.findUnique({
+      where: { id: connectionId },
+      include: { caregiver: true, assistedUser: true },
+    }) : null;
+    // UI defaults must never grant access to a live location.
+    if (row && row.permissions?.canViewLocation !== true) return null;
+    const connection = row ? formatConnection(row) :
+      !db ? memoryStore.connections.find(c => c.id === connectionId) : null;
+    if (connection?.status !== 'connected' || connection.permissions?.canViewLocation !== true ||
+        normalizePhone(connection.navidoorPhone) !== sender) return null;
+    const phone = normalizePhone(connection.companionPhone);
+    const keyHash = connection.permissions.locationKeyHash;
+    return phone && keyHash ? { phone, keyHash } : null;
   }
 
   async logLocationSnapshot({ phone, uid, latitude, longitude, address, speed, batteryPct }) {

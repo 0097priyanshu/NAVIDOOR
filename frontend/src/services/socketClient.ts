@@ -7,7 +7,10 @@ class NavidoorSocketClient {
   private isConnected: boolean = false;
 
   connect() {
-    if (this.socket && this.isConnected) return;
+    if (this.socket) {
+      if (!this.socket.connected) this.socket.connect();
+      return;
+    }
 
     this.socket = io(BACKEND_URL, {
       transports: ['websocket', 'polling'],
@@ -44,7 +47,7 @@ class NavidoorSocketClient {
     }
   }
 
-  emitEmergencySOS(locationInfo: string = 'Oak Lane') {
+  emitEmergencySOS(locationInfo: string = 'Location unavailable') {
     if (!this.socket) this.connect();
     this.socket?.emit('emergency:sos', { location: locationInfo });
   }
@@ -68,6 +71,7 @@ class NavidoorSocketClient {
   disconnect() {
     if (this.socket) {
       this.socket.disconnect();
+      this.socket = null;
       this.isConnected = false;
     }
   }

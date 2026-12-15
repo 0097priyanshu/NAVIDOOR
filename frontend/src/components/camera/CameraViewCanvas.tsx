@@ -22,7 +22,7 @@ export const CameraViewCanvas: React.FC = () => {
     isDetectionActive,
     userRole,
     isFirstTimeUser,
-    isProfileModalOpen,
+    isProfileOpen,
     isSosModalOpen,
     isFamilyCompanionOpen,
     isDesignSystemOpen,
@@ -46,7 +46,7 @@ export const CameraViewCanvas: React.FC = () => {
   // Camera & YOLO perception should NOT run during profile setup, modals, role selection, map navigation, or non-vision modes
   const isProfileOrModalActive = 
     isFirstTimeUser || 
-    isProfileModalOpen || 
+    isProfileOpen ||
     isSosModalOpen || 
     isFamilyCompanionOpen || 
     isDesignSystemOpen || 
@@ -143,6 +143,15 @@ export const CameraViewCanvas: React.FC = () => {
       continuousVisionManager.stop();
     };
   }, [isYoloNeeded, isLiveReadNeeded]);
+
+  // Release the camera services when the app switches to a standalone screen.
+  useEffect(() => () => {
+    continuousVisionManager.setCameraRef(null);
+    void fetch(`${getBackendUrl()}/api/services/mode`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ yolo: false, ocr: false, mode: 'inactive' }),
+    }).catch(() => {});
+  }, []);
 
   // Keep heavy Python services (YOLO / OCR) off when not needed by the active mode
   useEffect(() => {

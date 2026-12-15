@@ -38,12 +38,12 @@ export const FamilyProfileTab: React.FC = () => {
     // Disconnect socket
     socketClient.disconnect();
 
-    // Clear state and return to NAVIDOOR Home Screen
+    // Clear state and return to Landing Page
     setFamilyUser(null);
     setFamilyConnectedUserPhone(null);
     setFamilyConnectedUserData(null);
     setFamilyConnectionStatus('idle');
-    setUserRole('navidoor_user');
+    setUserRole('undecided');
     setActiveMode('home');
     setIsFirstTimeUser(false);
   };

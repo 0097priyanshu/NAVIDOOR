@@ -1,17 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import {
   Platform,
+  useColorScheme,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
+  Image,
 } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 import {
   Activity,
   AlertTriangle,
-  Bus,
   Check,
   ChevronRight,
   Clock,
@@ -40,25 +41,12 @@ let hasGreetedOnLaunch = false;
 
 function NavidoorBrandMark() {
   return (
-    <Svg width={36} height={36} viewBox="0 0 36 36" fill="none">
-      {/* Ground / directional arc */}
-      <Path
-        d="M5 29C7.5 21 13.5 16.5 21.5 16.5"
-        stroke="#2E6F5E"
-        strokeWidth={2.5}
-        strokeLinecap="round"
-      />
-      {/* Head */}
-      <Circle cx={17.5} cy={7.5} r={3} fill="#153E35" />
-      {/* Walking figure & cane */}
-      <Path
-        d="M17.5 11.5L15.5 19.5M15.5 19.5L12 29M15.5 19.5L20 29M17.5 13.5L22.5 17L27.5 28.5"
-        stroke="#153E35"
-        strokeWidth={2.4}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </Svg>
+    <Image
+      source={require('../../../assets/navidoor-logo.png')}
+      style={{ width: 42, height: 42 }}
+      resizeMode="contain"
+      accessibilityLabel="NAVIDOOR logo"
+    />
   );
 }
 
@@ -99,18 +87,26 @@ export const HomeDashboard: React.FC = () => {
     userName,
     userRole,
     isFirstTimeUser,
-    isProfileModalOpen,
-    setIsProfileModalOpen,
+    setProfileOpen,
     triggerSosAlert,
     isVoiceLoopActive,
     toggleVoiceLoop,
     voiceState,
     fontScale,
+    appearance,
+    themeMode,
     activeLanguageCode,
     isVoiceMuted,
     speak,
   } = useNavidoorStore();
 
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
+  const ink = dark ? { color: '#F1F1ED' } : themeMode !== 'standard' ? { color: '#000000' } : null;
+  const surface = {
+    ...(dark ? { backgroundColor: '#282E2B' } : {}),
+    ...(themeMode !== 'standard' ? { borderWidth: 2, borderColor: dark ? '#FFFFFF' : '#111111' } : {}),
+  };
   const [showAllModules, setShowAllModules] = useState(false);
   const [backendOnline, setBackendOnline] = useState(false);
   const insets = useSafeAreaInsets();
@@ -176,25 +172,25 @@ export const HomeDashboard: React.FC = () => {
       id: 'read',
       label: 'Read text',
       accessibilityHint: 'Opens OCR camera to read signs, labels, and documents aloud',
-      icon: <FileText size={26} color={COLORS.forestGreen} strokeWidth={2.2} />,
+      icon: <FileText size={26} color={dark ? '#91DFBC' : COLORS.forestGreen} strokeWidth={2.2} />,
     },
     {
-      id: 'transport',
-      label: 'Find a bus',
-      accessibilityHint: 'Opens public transport assistant for bus detection and transit',
-      icon: <Bus size={26} color={COLORS.forestGreen} strokeWidth={2.2} />,
+      id: 'medical',
+      label: 'Medical ID',
+      accessibilityHint: 'Opens Emergency Medical ID, blood group, allergies, and medical profile',
+      icon: <Activity size={26} color={dark ? '#91DFBC' : COLORS.forestGreen} strokeWidth={2.2} />,
     },
     {
       id: 'medicine',
       label: 'Medicine assistant',
       accessibilityHint: 'Opens Medicine Assistant to manage schedules, voice reminders, and adherence',
-      icon: <Pill size={26} color={COLORS.forestGreen} strokeWidth={2.2} />,
+      icon: <Pill size={26} color={dark ? '#91DFBC' : COLORS.forestGreen} strokeWidth={2.2} />,
     },
     {
       id: 'assist',
       label: 'Indoor & vision guide',
       accessibilityHint: 'Opens live AI camera vision for obstacle, stairs, and elevator guidance',
-      icon: <Eye size={26} color={COLORS.forestGreen} strokeWidth={2.2} />,
+      icon: <Eye size={26} color={dark ? '#91DFBC' : COLORS.forestGreen} strokeWidth={2.2} />,
     },
   ];
 
@@ -203,16 +199,15 @@ export const HomeDashboard: React.FC = () => {
     label: string;
     icon: React.ReactNode;
   }> = [
-    { id: 'location', label: 'Nearby & GPS', icon: <MapPin size={16} color={COLORS.forestGreen} /> },
-    { id: 'medical', label: 'Medical ID', icon: <Activity size={16} color={COLORS.forestGreen} /> },
-    { id: 'family', label: 'Family Link', icon: <Users size={16} color={COLORS.forestGreen} /> },
-    { id: 'history', label: 'Scan History', icon: <Clock size={16} color={COLORS.forestGreen} /> },
-    { id: 'emergency', label: 'Emergency Call', icon: <AlertTriangle size={16} color={COLORS.forestGreen} /> },
-    { id: 'settings', label: 'Settings & Language', icon: <Settings size={16} color={COLORS.forestGreen} /> },
+    { id: 'location', label: 'Nearby & GPS', icon: <MapPin size={16} color={dark ? '#91DFBC' : COLORS.forestGreen} /> },
+    { id: 'family', label: 'Family Link', icon: <Users size={16} color={dark ? '#91DFBC' : COLORS.forestGreen} /> },
+    { id: 'history', label: 'Scan History', icon: <Clock size={16} color={dark ? '#91DFBC' : COLORS.forestGreen} /> },
+    { id: 'emergency', label: 'Emergency Call', icon: <AlertTriangle size={16} color={dark ? '#91DFBC' : COLORS.forestGreen} /> },
+    { id: 'settings', label: 'Settings & Language', icon: <Settings size={16} color={dark ? '#91DFBC' : COLORS.forestGreen} /> },
   ];
 
   return (
-    <View style={styles.root} pointerEvents={isProfileModalOpen ? 'none' : 'auto'}>
+    <View style={[styles.root, dark && { backgroundColor: '#161615' }]}>
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={[styles.scrollContent, { paddingBottom: bottomScrollPad }]}
@@ -223,15 +218,15 @@ export const HomeDashboard: React.FC = () => {
           <View style={styles.brandGroup}>
             <NavidoorBrandMark />
             <View>
-              <Text style={styles.brandName} accessibilityLabel="Navidoor">NAVIDOOR</Text>
-              <Text style={styles.brandTagline}>AI Vision Assist</Text>
+              <Text style={[styles.brandName, ink]} accessibilityLabel="Navidoor">NAVIDOOR</Text>
+              <Text style={[styles.brandTagline, ink]}>AI Vision Assist</Text>
             </View>
           </View>
 
           <TouchableOpacity
             style={styles.profileCircleBtn}
-            onPress={() => setIsProfileModalOpen(true)}
-            accessibilityLabel={`Open user profile and accessibility settings for ${userName}`}
+            onPress={() => setProfileOpen(true)}
+            accessibilityLabel={userName ? `Open profile for ${userName}` : 'Open profile and accessibility settings'}
             accessibilityRole="button"
           >
             <User size={21} color={COLORS.forestGreen} strokeWidth={2.3} />
@@ -241,12 +236,12 @@ export const HomeDashboard: React.FC = () => {
         {/* 2. PERSONALIZED WELCOME */}
         <View style={styles.welcomeBlock}>
           <View style={styles.greetingRow}>
-            <Text style={[styles.greetingTitle, { fontSize: Math.min(30, fonts.xl + 2) }]}>
+            <Text style={[styles.greetingTitle, ink, { fontSize: Math.min(30, fonts.xl + 2) }]}>
               {greeting}
             </Text>
             <Sun size={22} color="#EAB308" />
           </View>
-          <Text style={[styles.welcomeSub, { fontSize: fonts.sm }]}>
+          <Text style={[styles.welcomeSub, ink, { fontSize: fonts.sm }]}>
             Your everyday companion
           </Text>
         </View>
@@ -299,14 +294,14 @@ export const HomeDashboard: React.FC = () => {
 
         {/* 4. QUICK ASSISTANCE GRID */}
         <View style={styles.sectionHeaderRow}>
-          <Text style={[styles.sectionTitle, { fontSize: fonts.lg }]}>Quick assistance</Text>
+          <Text style={[styles.sectionTitle, ink, { fontSize: fonts.lg }]}>Quick assistance</Text>
           <TouchableOpacity
             onPress={() => setShowAllModules((prev) => !prev)}
             style={styles.seeAllBtn}
             accessibilityLabel={showAllModules ? 'Show fewer assistance options' : 'See all assistance features'}
             accessibilityRole="button"
           >
-            <Text style={styles.seeAllText}>{showAllModules ? 'Show less' : 'See all →'}</Text>
+            <Text style={[styles.seeAllText, ink]}>{showAllModules ? 'Show less' : 'See all →'}</Text>
           </TouchableOpacity>
         </View>
 
@@ -314,7 +309,7 @@ export const HomeDashboard: React.FC = () => {
           {quickAssistanceItems.map((item) => (
             <TouchableOpacity
               key={item.id}
-              style={styles.quickCard}
+              style={[styles.quickCard, surface]}
               onPress={() => handleModeLaunch(item.id)}
               activeOpacity={0.85}
               accessibilityLabel={item.label}
@@ -322,7 +317,7 @@ export const HomeDashboard: React.FC = () => {
               accessibilityRole="button"
             >
               <View style={styles.quickIconWrap}>{item.icon}</View>
-              <Text style={styles.quickCardLabel} numberOfLines={2}>
+              <Text style={[styles.quickCardLabel, ink]} numberOfLines={2}>
                 {item.label}
               </Text>
             </TouchableOpacity>
@@ -331,37 +326,31 @@ export const HomeDashboard: React.FC = () => {
 
         {showAllModules && (
           <View style={styles.extraModulesWrap}>
-            {extraModules.map((mod) => (
-              <TouchableOpacity
-                key={mod.id}
-                style={styles.extraModuleChip}
-                onPress={() => handleModeLaunch(mod.id)}
-                activeOpacity={0.85}
-                accessibilityLabel={mod.label}
-                accessibilityRole="button"
-              >
-                {mod.icon}
-                <Text style={styles.extraModuleText}>{mod.label}</Text>
-              </TouchableOpacity>
-            ))}
+            {extraModules.map((mod, idx) => {
+              const isLastOdd = extraModules.length % 2 === 1 && idx === extraModules.length - 1;
+              return (
+                <TouchableOpacity
+                  key={mod.id}
+                  style={[
+                    styles.extraModuleChip,
+                    isLastOdd && styles.extraModuleChipFull,
+                    surface,
+                    dark && { borderColor: '#36423D' },
+                  ]}
+                  onPress={() => handleModeLaunch(mod.id)}
+                  activeOpacity={0.85}
+                  accessibilityLabel={mod.label}
+                  accessibilityRole="button"
+                >
+                  {mod.icon}
+                  <Text style={[styles.extraModuleText, ink]} numberOfLines={1}>
+                    {mod.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
           </View>
         )}
-
-        {/* 5. OFFLINE / LOCAL AI STATUS PILL */}
-        <View style={styles.statusPill} accessibilityLabel="Offline AI ready. Works without internet.">
-          <View style={styles.statusDot} />
-          <View style={styles.statusTextCol}>
-            <Text style={styles.statusTitle}>
-              {backendOnline ? 'Local AI & Offline ready' : 'Offline AI ready'}
-            </Text>
-            <Text style={styles.statusSub}>
-              {backendOnline ? 'Vision, OCR, voice & routing connected' : 'Works without internet'}
-            </Text>
-          </View>
-          <View style={styles.statusCheckCircle}>
-            <Check size={14} color="#FFFFFF" strokeWidth={3} />
-          </View>
-        </View>
 
         {/* 6. EMERGENCY SOS ACTION BAR */}
         <TouchableOpacity
@@ -369,7 +358,7 @@ export const HomeDashboard: React.FC = () => {
           onPress={triggerSosAlert}
           activeOpacity={0.88}
           accessibilityLabel="Emergency SOS"
-          accessibilityHint="Triggers emergency SOS alert and shares live GPS location"
+          accessibilityHint="Triggers an emergency SOS alert"
           accessibilityRole="button"
         >
           <View style={styles.sosLeftGroup}>
@@ -425,9 +414,9 @@ const styles = StyleSheet.create({
     marginTop: -1,
   },
   profileCircleBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
     backgroundColor: COLORS.sageCard,
     borderWidth: 1,
     borderColor: COLORS.sageBorder,
@@ -574,24 +563,30 @@ const styles = StyleSheet.create({
   extraModulesWrap: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 8,
-    marginBottom: 12,
+    justifyContent: 'space-between',
+    gap: 10,
+    marginBottom: 14,
   },
   extraModuleChip: {
+    width: '48.2%',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#FFFFFF',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: COLORS.sageCard,
     borderWidth: 1,
-    borderColor: COLORS.sageBorder,
-    borderRadius: 14,
-    paddingVertical: 9,
+    borderColor: '#D4E0D2',
+    borderRadius: 16,
+    paddingVertical: 12,
     paddingHorizontal: 12,
+  },
+  extraModuleChipFull: {
+    width: '100%',
   },
   extraModuleText: {
     color: '#112A24',
-    fontSize: 12.5,
-    fontWeight: '700',
+    fontSize: 13,
+    fontWeight: '800',
   },
   statusPill: {
     flexDirection: 'row',

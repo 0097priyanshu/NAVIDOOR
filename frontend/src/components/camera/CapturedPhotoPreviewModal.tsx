@@ -83,10 +83,10 @@ export const CapturedPhotoPreviewModal: React.FC = () => {
   const displayUri =
     capturedPhotoUri || 'https://images.unsplash.com/photo-1544717305-2782549b5136?w=800&auto=format&fit=crop&q=80';
 
-  const surfaceBg = isHighContrast ? colors.bgCard : '#CBD5E1';
-  const subCardBg = isHighContrast ? colors.bgHeader : '#E2E8F0';
-  const cardBorder = isHighContrast ? colors.accent : '#64748B';
-  const activeSentenceBg = themeMode === 'highContrastAmber' ? '#332400' : isHighContrast ? '#0F172A' : '#DBEAFE';
+  const surfaceBg = isHighContrast ? colors.bgCard : '#FFFFFF';
+  const subCardBg = isHighContrast ? colors.bgHeader : '#F7F5EE';
+  const cardBorder = isHighContrast ? colors.accent : '#C7D6C4';
+  const activeSentenceBg = themeMode === 'highContrastAmber' ? '#332400' : isHighContrast ? '#153E35' : '#E4ECE2';
 
   return (
     <Modal
@@ -294,21 +294,21 @@ export const CapturedPhotoPreviewModal: React.FC = () => {
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.72)',
+    backgroundColor: 'rgba(15, 46, 39, 0.72)',
     justifyContent: 'flex-end',
     alignItems: 'center',
     zIndex: 9999,
   },
   modalCard: {
     width: '100%',
-    backgroundColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
     padding: 20,
     maxHeight: '90%',
-    shadowColor: '#0284C7',
+    shadowColor: '#0F2E27',
     shadowOffset: { width: 0, height: -8 },
-    shadowOpacity: 0.25,
+    shadowOpacity: 0.2,
     shadowRadius: 16,
     elevation: 12,
   },
@@ -319,7 +319,7 @@ const styles = StyleSheet.create({
     marginBottom: 14,
     paddingBottom: 10,
     borderBottomWidth: 1,
-    borderBottomColor: '#94A3B8',
+    borderBottomColor: '#C7D6C4',
   },
   titleGroup: {
     flexDirection: 'row',
@@ -327,7 +327,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   headerTitle: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 14,
     fontWeight: '900',
     letterSpacing: 1.0,
@@ -345,9 +345,9 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     marginBottom: 14,
     position: 'relative',
-    backgroundColor: '#94A3B8',
+    backgroundColor: '#E4ECE2',
     borderWidth: 1.5,
-    borderColor: '#64748B',
+    borderColor: '#C7D6C4',
   },
   photoImage: {
     width: '100%',
@@ -360,7 +360,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: '#0284C7',
+    backgroundColor: '#153E35',
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 14,
@@ -372,12 +372,12 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
   analysisCard: {
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#F7F5EE',
     borderRadius: 20,
     padding: 16,
     marginBottom: 14,
     borderWidth: 1.5,
-    borderColor: '#64748B',
+    borderColor: '#C7D6C4',
   },
   analysisHeader: {
     flexDirection: 'row',
@@ -386,7 +386,7 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   analysisTag: {
-    color: '#0284C7',
+    color: '#153E35',
     fontSize: 11,
     fontWeight: '900',
     letterSpacing: 1.2,
@@ -409,7 +409,7 @@ const styles = StyleSheet.create({
     borderLeftWidth: 4,
   },
   analysisBodyText: {
-    color: '#0F172A',
+    color: '#0F2E27',
     fontSize: 16,
     fontWeight: '700',
     lineHeight: 24,
@@ -449,7 +449,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    backgroundColor: '#0284C7',
+    backgroundColor: '#153E35',
     borderRadius: 18,
     paddingVertical: 14,
   },
@@ -466,14 +466,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    backgroundColor: '#94A3B8',
+    backgroundColor: '#E4ECE2',
     borderWidth: 1.5,
-    borderColor: '#0284C7',
+    borderColor: '#153E35',
     borderRadius: 18,
     paddingVertical: 14,
   },
   retakeBtnText: {
-    color: '#0284C7',
+    color: '#153E35',
     fontSize: 13,
     fontWeight: '900',
     letterSpacing: 0.8,

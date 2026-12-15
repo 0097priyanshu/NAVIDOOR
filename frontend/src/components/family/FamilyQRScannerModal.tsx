@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
+import { cleanPhone } from '../../services/profile';
 import { familyPairingService } from '../../services/familyPairingService';
 import { ACCESSIBILITY } from '../../theme/designSystem';
 import { 
@@ -61,16 +62,26 @@ export const FamilyQRScannerModal: React.FC = () => {
     setLoading(true);
     setErrorMessage('');
 
+    const phone = cleanPhone(familyUser?.phone || '');
+    if (!phone) {
+      setLoading(false);
+      isScanningLockedRef.current = false;
+      setErrorMessage('Add a valid mobile number to your family profile before pairing.');
+      return;
+    }
     const companionProfile = {
       uid: (familyUser as any)?.id || `fam_${Date.now()}`,
       name: familyUser?.name || 'Caregiver',
-      phone: familyUser?.phone || '+91 98765 43210',
+      phone,
       relationship: familyUser?.relationship || 'Family Companion',
     };
 
     try {
       const connection = await familyPairingService.validateAndClaimPairingToken(codeOrJson, companionProfile);
 
+      useNavidoorStore.getState().setActivePairingConnection({
+        id: connection.id, navidoorPhone: connection.navidoorPhone, locationKey: connection.locationKey,
+      });
       setFamilyConnectionStatus('pending');
       setFamilyConnectedUserPhone(connection.navidoorPhone || 'NAVIDOOR User');
       setFamilyConnectedUserData({

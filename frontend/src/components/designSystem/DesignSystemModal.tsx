@@ -14,11 +14,11 @@ export const DesignSystemModal: React.FC = () => {
   return (
     <Modal visible={isDesignSystemOpen} transparent statusBarTranslucent animationType="fade">
       <View style={styles.modalBackdrop}>
-        <View style={[styles.modalCard, { backgroundColor: '#090D16', borderColor: colors.accent }]}>
+        <View style={[styles.modalCard, { backgroundColor: '#0B1A16', borderColor: colors.accent }]}>
           {/* Header */}
           <View style={styles.headerRow}>
             <View style={styles.headerTitleGroup}>
-              <Palette size={24} color="#38BDF8" />
+              <Palette size={24} color="#34D399" />
               <Text style={styles.headerTitle}>NAVIDOOR DESIGN SYSTEM SPECS</Text>
             </View>
             <TouchableOpacity onPress={() => setDesignSystemOpen(false)} style={styles.closeBtn}>
@@ -31,7 +31,7 @@ export const DesignSystemModal: React.FC = () => {
             <Text style={styles.sectionHeading}>1. ACCESSIBLE COLOR SYSTEM</Text>
             <View style={styles.colorGrid}>
               <View style={[styles.colorSwatch, { backgroundColor: COLORS.primaryBlue }]}>
-                <Text style={styles.swatchLabel}>Primary Blue</Text>
+                <Text style={styles.swatchLabel}>Forest Green</Text>
                 <Text style={styles.swatchHex}>{COLORS.primaryBlue}</Text>
               </View>
               <View style={[styles.colorSwatch, { backgroundColor: COLORS.softGreen }]}>
@@ -65,7 +65,7 @@ export const DesignSystemModal: React.FC = () => {
                 <Text style={styles.specText}>Min Touch Target: {ACCESSIBILITY.minTouchTargetSize}px (WCAG AAA Exceeded)</Text>
               </View>
               <View style={styles.specItem}>
-                <Sparkles size={18} color="#38BDF8" />
+                <Sparkles size={18} color="#34D399" />
                 <Text style={styles.specText}>Voice Agent FAB: {ACCESSIBILITY.fabMicSize}px Tactile Mic Target</Text>
               </View>
               <View style={styles.specItem}>
@@ -91,7 +91,7 @@ export const DesignSystemModal: React.FC = () => {
 
               {/* Status Badge */}
               <View style={styles.demoStatusChip}>
-                <Compass size={16} color="#38BDF8" />
+                <Compass size={16} color="#34D399" />
                 <Text style={styles.demoStatusText}>GPS Status Indicator</Text>
               </View>
             </View>
@@ -146,7 +146,7 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   sectionHeading: {
-    color: '#38BDF8',
+    color: '#34D399',
     fontSize: 12,
     fontWeight: '900',
     letterSpacing: 1,
@@ -174,7 +174,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   typoBox: {
-    backgroundColor: 'rgba(15, 23, 42, 0.8)',
+    backgroundColor: 'rgba(21, 62, 53, 0.45)',
     padding: 12,
     borderRadius: 14,
     gap: 6,
@@ -215,7 +215,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   demoBtnPrimary: {
-    backgroundColor: '#0A59A7',
+    backgroundColor: '#153E35',
     paddingVertical: 12,
     paddingHorizontal: 16,
     borderRadius: 14,
@@ -245,9 +245,9 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   demoStatusChip: {
-    backgroundColor: 'rgba(56, 189, 248, 0.15)',
+    backgroundColor: 'rgba(52, 211, 153, 0.15)',
     borderWidth: 1,
-    borderColor: '#38BDF8',
+    borderColor: '#34D399',
     paddingVertical: 6,
     paddingHorizontal: 12,
     borderRadius: 20,
@@ -257,12 +257,12 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
   },
   demoStatusText: {
-    color: '#38BDF8',
+    color: '#34D399',
     fontWeight: '700',
     fontSize: 12,
   },
   closeBigBtn: {
-    backgroundColor: '#38BDF8',
+    backgroundColor: '#34D399',
     paddingVertical: 12,
     borderRadius: ACCESSIBILITY.borderRadiusButton,
     alignItems: 'center',
