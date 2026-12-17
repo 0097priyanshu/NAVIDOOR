@@ -62,7 +62,8 @@ npm --prefix backend install
 | I want to… | What I need |
 | --- | --- |
 | [Find a place](#voice-commands-and-navigation) | A current location in the Pune service area and internet access for maps and routing |
-| [Read a sign or use Vision Assist](#camera-services) | Python, the relevant model and camera permission for live capture |
+| [Read a sign on Android](#read-a-sign) | Expo Go, camera permission and a loaded language model |
+| [Use Server OCR or Vision Assist](#camera-services) | Python, the relevant model and camera permission for live capture |
 | [Speak to the assistant](#voice-setup) | Microphone permission, speech recognition and an installed voice for playback |
 | [Keep data across backend restarts](#database-and-sync) | A configured PostgreSQL database and generated Prisma client |
 
@@ -78,7 +79,7 @@ Follow a module link to its implementation. The last two rows cover services sha
 | 2 | [Vision Assist](frontend/src/services/continuousVisionManager.ts) | Estimates obstacle distance and direction, reports reduced visibility and prioritizes critical alerts. |
 | 3 | [Outdoor navigation](frontend/src/components/navigation/NavigationMap.tsx) | Finds places and nearby facilities, confirms the destination and tracks walking progress on a map. |
 | 4 | [Medicine assistant](frontend/src/components/overlays/panels/MedicineAssistantPanel.tsx) | Shows scheduled doses and adherence. [Reminders](frontend/src/hooks/useMedicineReminders.ts) and voice search use saved medicines. |
-| 5 | [Reading assistant](ocr/README.md) | Reads signs, documents and labels. The [reader](frontend/src/components/camera/CapturedPhotoPreviewModal.tsx) lets users replay or step through sentences. |
+| 5 | [Reading assistant](#read-a-sign) | Reads signs, documents and labels on Android with offline OCR or through the EasyOCR server. The [reader](frontend/src/components/camera/CapturedPhotoPreviewModal.tsx) lets users replay or step through sentences. |
 | 6 | [Transit assistant](frontend/src/components/camera/CameraViewCanvas.tsx) | Uses camera detection and text recognition to help interpret bus boards. |
 | 7 | [Voice assistant](frontend/src/hooks/useContinuousVoiceLoop.ts) | Listens for commands, looks up saved medicines, handles route choices and answers questions. |
 | 8 | [SOS](frontend/src/components/sos/SOSModal.tsx), [Medical ID](frontend/src/components/overlays/panels/MedicalInfoPanel.tsx) and [Family](frontend/src/components/family/) | Triple-tap anywhere within `425 ms` triggers SOS; double-tap anywhere (or tap Emergency Call) opens a double-tap-confirmed native `tel:` call to the primary family contact. Family tools include QR pairing, location and activity views. |
@@ -110,6 +111,24 @@ The frontend and backend use the same [Pune service area](frontend/src/services/
 
 ## Read a sign
 
+### Offline OCR in Android Expo Go
+
+1. Open **Read**, grant camera permission and select English, Hindi or Marathi in **Settings**. Android starts with automatic reading enabled.
+2. Stay connected to Metro until **Offline OCR - Tap for server** appears. Metro builds the [Tesseract language assets](frontend/scripts/build-offline-ocr.js) at startup. Each language must load once before you disconnect. Keep Expo Go open during offline use. A cold start or cleared cache may require Metro again.
+3. With **AUTO ON**, point the camera at a sign. The app samples photos, reads new text aloud and suppresses repeated announcements. Tap **AUTO ON** to pause. If the text appears without speech, check the mute setting and install an offline voice for the selected language.
+
+| Control | When to use it |
+| --- | --- |
+| **Glance** | Request a single quick reading of a sign or label. |
+| **Deep** | Capture a higher-resolution image for a page or longer passage. Open Reader to replay it sentence by sentence. |
+| **Zoom In** | Center a distant sign first. The preview and OCR capture use a 2x digital center crop. Tap **Zoom Out** to restore the full view. |
+
+The [offline reader](frontend/scripts/ocr-runtime.js) checks word confidence, skips unreliable lines and retries a small, uncertain line once at a larger size. Live reading waits for a matching frame when confidence is borderline. If words are missing, improve the lighting or move closer. Digital zoom cannot restore detail lost to blur.
+
+**Privacy.** Offline Live, Glance and Deep scans stay on the phone. A failed local scan does not automatically upload the image. Tap the engine selector to use **Server OCR**. Medicine and Transport scans use the server. OCR history starts off and saves only manual scans in memory when enabled. Clearing history, signing out or restarting removes those session entries.
+
+### Server OCR with EasyOCR
+
 Try the repository's [sample image](image.png) without a webcam. Start the [OCR service](#camera-services) on port `5004`, wait for [readiness](http://127.0.0.1:5004/ready), then run this command from the repository root.
 
 <p align="center">
@@ -122,7 +141,7 @@ curl.exe -F "image=@image.png" -F "mode=deep" -F "language=en" http://127.0.0.1:
 
 Compare the returned `text` with **Hospital** and **Emergency** in the image. Recognition can vary. For live reading, `glance` skips repeated frames and limits repeated announcements. A `deep` scan handles denser layouts, including two-column documents and menus.
 
-The [OCR language map](ocr/core/ocr_engine.py) uses a shared English and Devanagari reader for English, Hindi and Marathi. Tamil, Telugu, Kannada and Bengali each pair with English. Gujarati, Punjabi and Malayalam fall back to the default reader, so recognition of those scripts is limited.
+The [server OCR language map](ocr/core/ocr_engine.py) uses a shared English and Devanagari reader for English, Hindi and Marathi. Tamil, Telugu, Kannada and Bengali each pair with English. Gujarati, Punjabi and Malayalam fall back to the default reader, so recognition of those scripts is limited.
 
 <p align="right"><a href="#top">Back to top ↑</a></p>
 
@@ -158,7 +177,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r yolo/requirements.txt -r ocr/requirements.txt
 ```
 
-For on-demand startup, set `PYTHON_BIN` in `backend/.env` to the absolute path of `.venv\Scripts\python.exe` and restart the backend. **Assist** requests YOLO, **Read** requests OCR and **Transit** can request both. Initial model downloads can take time.
+For on-demand startup, set `PYTHON_BIN` in `backend/.env` to the absolute path of `.venv\Scripts\python.exe` and restart the backend. **Assist** requests YOLO, **Read** with Server OCR requests EasyOCR and **Transit** can request both. Initial model downloads can take time.
 
 For manual startup, use a separate terminal for each service. Choose either manual or on-demand startup for each port.
 
@@ -237,7 +256,22 @@ For the Python checks below, activate the environment in PowerShell with `.\.ven
 
 </details>
 
+### OCR checks
+
+From the repository root, install frontend dependencies and activate the Python environment described under [Camera services](#camera-services). These checks run the embedded OCR engine with synthetic images and simulated camera input. They do not measure phone latency.
+
+```powershell
+node frontend/scripts/test-live-reading.js
+node frontend/scripts/test-offline-ocr.js --repeat
+```
+
+See the [Android OCR test plan](ocr/ANDROID_TESTING.md) for server checks, language switching and extended device testing.
+
 ### On a phone
+
+- [ ] Wait for Offline OCR to load, disconnect Wi-Fi and mobile data, then check Live, Glance and Deep with a two-line sign.
+- [ ] Hold GATE 204 steady, then change it to GATE 205. Check that the number changes aloud and the same sign is not announced repeatedly.
+- [ ] Center a distant label, tap **Zoom In** and verify both the preview and recognized text. Tap **Zoom Out** and check the full view returns.
 
 - [ ] Try a command in each voice language and check pronunciation with the installed voices.
 - [ ] Cancel while a destination is being transcribed. Check that a late answer cannot start a route.
