@@ -8,6 +8,7 @@ interface UnifiedMicButtonProps {
   voiceState: VoiceState;
   onPress: () => void;
   showLabel?: boolean;
+  compactLabel?: boolean;
   size?: number;
   labelOverride?: string;
   accessibilityLabel?: string;
@@ -18,6 +19,7 @@ export const UnifiedMicButton: React.FC<UnifiedMicButtonProps> = ({
   voiceState,
   onPress,
   showLabel = true,
+  compactLabel = false,
   size = 68,
   labelOverride,
   accessibilityLabel = 'Voice Assistant Microphone',
@@ -132,7 +134,11 @@ export const UnifiedMicButton: React.FC<UnifiedMicButtonProps> = ({
 
       {/* CLEAN PURE WHITE TEXT LABEL BELOW BUTTON (NO BOXY CONTAINER) */}
       {showLabel && (
-        <Text style={styles.labelSubtext}>
+        <Text
+          style={[styles.labelSubtext, compactLabel && styles.compactLabel]}
+          numberOfLines={compactLabel ? 1 : undefined}
+          adjustsFontSizeToFit={compactLabel}
+        >
           {getLabelText()}
         </Text>
       )}
@@ -169,6 +175,7 @@ const styles = StyleSheet.create({
     elevation: 8,
     zIndex: 2,
   },
+  compactLabel: { maxWidth: '100%', paddingHorizontal: 4 },
   labelSubtext: {
     color: '#FFFFFF',
     fontSize: 11,

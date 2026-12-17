@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Platform,
+  Keyboard,
+  useColorScheme,
   ScrollView,
   StyleSheet,
   Text,
@@ -15,6 +16,14 @@ import {
   Bike,
   Car,
   CheckCircle2,
+  ChevronDown,
+  Coffee,
+  Cross,
+  Hospital,
+  Utensils,
+  Banknote,
+  ParkingCircle,
+  Accessibility,
   Compass,
   CornerUpLeft,
   CornerUpRight,
@@ -29,6 +38,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Volume2,
   VolumeX,
   X,
@@ -54,8 +64,7 @@ import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { triggerActionHaptic, triggerSelectionHaptic } from '../../utils/hapticUtils';
 import { unlockWebSpeech } from '../../utils/speechUtils';
 import NavigationMapView from './NavigationMapView';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { FOOTER_NAV_BASE_HEIGHT } from './RotatingAIModeWheel';
+import { VoiceMicButton } from '../common/VoiceMicOverlay';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -112,12 +121,15 @@ function ManeuverIcon({
 }
 
 const TRAVEL_MODES: Array<{ id: TravelMode; label: string; icon: (active: boolean) => React.ReactNode }> = [
-  { id: 'pedestrian', label: 'Walk', icon: (active) => <Footprints size={14} color={active ? '#FFFFFF' : '#0F172A'} /> },
-  { id: 'bicycle', label: 'Cycle', icon: (active) => <Bike size={14} color={active ? '#FFFFFF' : '#0F172A'} /> },
-  { id: 'auto', label: 'Drive', icon: (active) => <Car size={14} color={active ? '#FFFFFF' : '#0F172A'} /> },
+  { id: 'pedestrian', label: 'Walk', icon: (active) => <Footprints size={18} color={active ? '#FFFFFF' : '#25443B'} /> },
+  { id: 'bicycle', label: 'Cycle', icon: (active) => <Bike size={18} color={active ? '#FFFFFF' : '#25443B'} /> },
+  { id: 'auto', label: 'Drive', icon: (active) => <Car size={18} color={active ? '#FFFFFF' : '#25443B'} /> },
 ];
 
-const TOP_OVERLAY_OFFSET = Platform.OS === 'ios' ? 104 : (Platform.OS === 'android' ? 88 : 68);
+const CATEGORY_ICONS = {
+  hospital: Hospital, medical: Cross, restroom: Accessibility, parking: ParkingCircle,
+  restaurant: Utensils, cafe: Coffee, atm: Banknote,
+};
 
 export function NavigationMap() {
   const activeMode = useNavidoorStore((state) => state.activeMode);
@@ -163,13 +175,17 @@ export function NavigationMap() {
   const [originCandidates, setOriginCandidates] = useState<PlaceResult[]>([]);
   const [isSearchingOrigin, setIsSearchingOrigin] = useState(false);
   const [followUser, setFollowUser] = useState(true);
+  const handleMapGesture = React.useCallback(() => setFollowUser(false), []);
   const [recenterSignal, setRecenterSignal] = useState(0);
   const [fitRouteSignal, setFitRouteSignal] = useState(0);
   const [zoomDeltaSignal, setZoomDeltaSignal] = useState<{ nonce: number; delta: 1 | -1 }>({ nonce: 0, delta: 1 });
+  const [showOptions, setShowOptions] = useState(false);
+  const [mapHeight, setMapHeight] = useState(0);
   const [showSteps, setShowSteps] = useState(false);
 
-  const insets = useSafeAreaInsets();
-  const footerTotalHeight = FOOTER_NAV_BASE_HEIGHT + Math.max(insets.bottom, Platform.OS === 'web' ? 6 : 8);
+  const appearance = useNavidoorStore(state => state.appearance);
+  const scheme = useColorScheme();
+  const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
 
   const mapModel = useMemo(
     () =>
@@ -222,6 +238,15 @@ export function NavigationMap() {
     return routeSteps[activeIdx + 1] || null;
   }, [isNavigating, routeSteps]);
 
+  useEffect(() => {
+    if (navigation.status === 'NAVIGATING' || navigation.status === 'CHOOSING' || navigation.status === 'CONFIRMING' || showFacilitiesSheet) {
+      setFitRouteSignal(0);
+      setFollowUser(true);
+    }
+    setShowOptions(false);
+    setShowOriginPicker(false);
+  }, [navigation.status, showFacilitiesSheet]);
+
   if (activeMode !== 'navigate') return null;
 
   const isArrived = navigation.status === 'ARRIVED';
@@ -257,6 +282,7 @@ export function NavigationMap() {
     unlockWebSpeech();
     const trimmed = queryText.trim();
     if (!trimmed) return;
+    Keyboard.dismiss();
     setShowSteps(false);
     setShowFacilitiesSheet(false);
     setShowOriginPicker(false);
@@ -298,6 +324,7 @@ export function NavigationMap() {
 
   const handleRecenter = () => {
     triggerActionHaptic();
+    setFitRouteSignal(0);
     setFollowUser(true);
     setRecenterSignal((c) => c + 1);
   };
@@ -326,26 +353,36 @@ export function NavigationMap() {
   const isWeakGps = accuracyMeters !== null && accuracyMeters > 20;
   const hasRouteSheet = isChoosing || isConfirming || isRouting || isNavigating || isArrived;
   const hasBottomSheet = hasRouteSheet || showFacilitiesSheet;
+  const optionsVisible = !hasBottomSheet || showOptions;
+  const compactMap = mapHeight < 230;
+  const shortMap = mapHeight < 160;
 
   return (
     <View style={styles.fullScreenRoot} pointerEvents="box-none" accessibilityLabel="Full screen map navigation">
-      {/* FULL-SCREEN INTERACTIVE MAP BACKGROUND */}
-      <View style={styles.mapBackdrop} pointerEvents="auto">
-        <MapErrorBoundary>
-          <NavigationMapView
-            model={mapModel}
-            followUser={followUser}
-            recenterSignal={recenterSignal}
-            fitRouteSignal={fitRouteSignal}
-            zoomDeltaSignal={zoomDeltaSignal}
-            onSelectCandidate={(idx) => selectNavigationPlace(idx)}
-            onSelectFacility={handleSelectFacilityPin}
-          />
-        </MapErrorBoundary>
-      </View>
+      <ScrollView
+        style={[styles.topScroll, hasBottomSheet && styles.topScrollWithSheet]}
+        contentContainerStyle={styles.topOverlay}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        showsVerticalScrollIndicator
+      >
+        {navigationError && (
+          <View style={styles.errorBanner} accessibilityLiveRegion="assertive" accessible accessibilityRole="alert">
+            <AlertTriangle size={15} color="#B91C1C" />
+            <Text style={styles.errorText}>{navigationError}</Text>
+            <TouchableOpacity style={styles.iconBtn}
+              onPress={() => {
+                triggerSelectionHaptic();
+                setNavigationError(null);
+              }}
+              accessibilityLabel="Dismiss error"
+              accessibilityRole="button"
+            >
+              <X size={15} color="#B91C1C" />
+            </TouchableOpacity>
+          </View>
+        )}
 
-      {/* TOP FLOATING MOBILE-FIRST NAVIGATION HEADER */}
-      <View style={styles.topOverlay} pointerEvents="box-none">
         {isNavigating && nextTurn ? (
           <View style={styles.turnBannerStack}>
             <View
@@ -408,12 +445,24 @@ export function NavigationMap() {
         ) : (
           <View style={styles.searchStack}>
             <View style={styles.searchPill}>
-              <Search size={18} color="#153E35" />
+              {hasBottomSheet ? (
+                <TouchableOpacity
+                  style={styles.iconBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel="Starting point and travel options"
+                  accessibilityState={{ expanded: showOptions }}
+                  onPress={() => setShowOptions(value => !value)}
+                >
+                  <SlidersHorizontal size={20} color="#153E35" />
+                </TouchableOpacity>
+              ) : (
+                <Search size={21} color="#153E35" />
+              )}
               <TextInput
                 style={styles.searchInput}
                 value={queryText}
                 onChangeText={setQueryText}
-                placeholder="Search destination or place"
+                placeholder={isVoiceSearchListening ? 'Listening…' : 'Where to in Pune?'}
                 placeholderTextColor="#64748B"
                 returnKeyType="search"
                 onSubmitEditing={handleSubmitSearch}
@@ -442,94 +491,102 @@ export function NavigationMap() {
                 accessibilityLabel={isVoiceSearchListening ? 'Stop voice search' : 'Search destination by voice'}
                 accessibilityRole="button"
               >
-                <Mic size={17} color={isVoiceSearchListening ? '#FFFFFF' : '#153E35'} />
+                <Mic size={21} color={isVoiceSearchListening ? '#FFFFFF' : '#153E35'} />
               </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.goSearchBtn, !queryText.trim() && styles.goSearchBtnDisabled]}
-                onPress={handleSubmitSearch}
-                disabled={!queryText.trim() || isSearching}
-                accessibilityLabel="Search destination"
-                accessibilityRole="button"
-              >
-                {isSearching ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <Navigation size={15} color="#FFFFFF" />
-                )}
-              </TouchableOpacity>
+              {(!!queryText.trim() || isSearching) && (
+                <TouchableOpacity
+                  style={styles.goSearchBtn}
+                  onPress={handleSubmitSearch}
+                  disabled={!queryText.trim() || isSearching}
+                  accessibilityLabel="Search destination"
+                  accessibilityRole="button"
+                >
+                  {isSearching ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Navigation size={19} color="#FFFFFF" />
+                  )}
+                </TouchableOpacity>
+              )}
             </View>
 
-            {/* Starting Point Selector Row */}
-            <View style={styles.originRow}>
-              <TouchableOpacity
-                style={styles.originChip}
-                onPress={() => {
-                  triggerSelectionHaptic();
-                  setShowOriginPicker((prev) => !prev);
-                }}
-                accessibilityLabel="Choose starting point"
-                accessibilityRole="button"
-              >
-                <View style={[styles.liveBlueDot, navigationOriginMode === 'custom' && styles.customOriginDot]} />
-                <Text style={styles.originChipText} numberOfLines={1}>
-                  From:{' '}
-                  {navigationOriginMode === 'custom' && customOriginPlace
-                    ? customOriginPlace.name
-                    : liveUserAddress
-                      ? `${liveUserAddress} (GPS)`
-                      : 'Current GPS Location'}
-                </Text>
-                <Text style={styles.originActionLabel}>{showOriginPicker ? 'Close' : 'Change'}</Text>
-              </TouchableOpacity>
+            {optionsVisible && (
+              <View style={styles.originRow}>
+                <TouchableOpacity
+                  style={styles.originChip}
+                  onPress={() => {
+                    triggerSelectionHaptic();
+                    setShowOriginPicker((prev) => !prev);
+                  }}
+                  accessibilityLabel="Choose starting point"
+                  accessibilityState={{ expanded: showOriginPicker }}
+                  accessibilityRole="button"
+                >
+                  <View style={[styles.liveBlueDot, !liveUserPosition && styles.liveGrayDot, navigationOriginMode === 'custom' && styles.customOriginDot]} />
+                  <View style={styles.placeTextCol}>
+                    <Text style={[styles.originChipText, dark && styles.darkText]} numberOfLines={1}>
+                      {navigationOriginMode === 'custom' && customOriginPlace
+                        ? customOriginPlace.name : (liveUserAddress || 'My location')}
+                    </Text>
+                    <Text style={[styles.originStatus, dark && styles.darkMuted]} numberOfLines={1}>
+                      {navigationOriginMode === 'custom' ? 'Custom start' : !liveUserPosition ? 'Finding GPS…'
+                        : accuracyMeters === null ? 'GPS' : `${isWeakGps ? 'Weak GPS' : 'GPS'} · ±${accuracyMeters} m`}
+                    </Text>
+                  </View>
+                  <ChevronDown size={17} color={dark ? '#DCECE5' : '#486357'} />
+                </TouchableOpacity>
 
-              <TouchableOpacity
-                style={[styles.nearbyChip, showFacilitiesSheet && styles.nearbyChipActive]}
-                onPress={() => {
-                  triggerSelectionHaptic();
-                  if (showFacilitiesSheet) {
-                    setShowFacilitiesSheet(false);
-                  } else {
-                    void loadNearbyFacilities(selectedFacilityCategory);
-                  }
-                }}
-                accessibilityLabel="Search nearby facilities"
-                accessibilityRole="button"
-              >
-                <MapPin size={14} color={showFacilitiesSheet ? '#FFFFFF' : '#153E35'} />
-                <Text style={[styles.nearbyChipText, showFacilitiesSheet && styles.nearbyChipTextActive]}>
-                  Nearby
-                </Text>
-              </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.nearbyChip, showFacilitiesSheet && styles.nearbyChipActive]}
+                  onPress={() => {
+                    triggerSelectionHaptic();
+                    if (showFacilitiesSheet) {
+                      setShowFacilitiesSheet(false);
+                    } else {
+                      setShowOriginPicker(false);
+                      void loadNearbyFacilities(selectedFacilityCategory);
+                    }
+                  }}
+                  accessibilityLabel="Search nearby facilities"
+                  accessibilityRole="button"
+                >
+                  <MapPin size={17} color={showFacilitiesSheet ? '#FFFFFF' : '#153E35'} />
+                  <Text style={[styles.nearbyChipText, showFacilitiesSheet && styles.nearbyChipTextActive]}>
+                    Nearby
+                  </Text>
+                </TouchableOpacity>
 
-              <TouchableOpacity
-                style={[styles.muteSmallBtn, isVoiceMuted && styles.muteSmallBtnActive]}
-                onPress={() => {
-                  triggerSelectionHaptic();
-                  unlockWebSpeech();
-                  toggleVoiceMute();
-                }}
-                accessibilityLabel={isVoiceMuted ? 'Unmute voice' : 'Mute voice'}
-                accessibilityRole="button"
-              >
-                {isVoiceMuted ? <VolumeX size={15} color="#FFFFFF" /> : <Volume2 size={15} color="#153E35" />}
-              </TouchableOpacity>
-            </View>
+                <TouchableOpacity
+                  style={[styles.muteSmallBtn, isVoiceMuted && styles.muteSmallBtnActive]}
+                  onPress={() => {
+                    triggerSelectionHaptic();
+                    unlockWebSpeech();
+                    toggleVoiceMute();
+                  }}
+                  accessibilityLabel={isVoiceMuted ? 'Unmute voice' : 'Mute voice'}
+                  accessibilityRole="button"
+                >
+                  {isVoiceMuted ? <VolumeX size={15} color="#FFFFFF" /> : <Volume2 size={15} color="#153E35" />}
+                </TouchableOpacity>
+              </View>
+            )}
 
-            {/* Expandable Starting Point Picker */}
-            {showOriginPicker && (
+            {optionsVisible && showOriginPicker && (
               <View style={styles.originPickerCard}>
                 <View style={styles.originInputRow}>
                   <TextInput
                     style={styles.originInput}
                     value={originQuery}
                     onChangeText={setOriginQuery}
-                    placeholder="Enter starting address or landmark..."
+                    placeholder="Starting point"
+                    accessibilityLabel="Starting address or landmark"
                     placeholderTextColor="#64748B"
                     returnKeyType="search"
                     onSubmitEditing={() => void handleSearchOrigin()}
                   />
                   <TouchableOpacity
                     style={styles.originSearchBtn}
+                    accessibilityRole="button"
                     onPress={() => void handleSearchOrigin()}
                     disabled={isSearchingOrigin}
                   >
@@ -541,6 +598,7 @@ export function NavigationMap() {
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.useGpsBtn}
+                    accessibilityRole="button"
                     onPress={() => {
                       useCurrentLocationAsOrigin();
                       setOriginCandidates([]);
@@ -556,6 +614,7 @@ export function NavigationMap() {
                   <TouchableOpacity
                     key={`orig-${cand.id}`}
                     style={styles.originCandidateRow}
+                    accessibilityRole="button"
                     onPress={() => {
                       setCustomOriginPlace(cand);
                       setShowOriginPicker(false);
@@ -571,19 +630,7 @@ export function NavigationMap() {
               </View>
             )}
 
-            {/* Context Bar: Live Position Pill & Travel Mode Selector */}
-            <View style={styles.contextRow} pointerEvents="box-none">
-              <View style={styles.locationChip}>
-                <View style={[styles.liveBlueDot, !liveUserPosition && styles.liveGrayDot]} />
-                <Text style={styles.locationChipText} numberOfLines={1}>
-                  {isVoiceSearchListening
-                    ? 'Listening for destination...'
-                    : liveUserPosition
-                      ? `${liveUserPosition.lat.toFixed(4)}, ${liveUserPosition.lon.toFixed(4)}${accuracyMeters !== null ? ` (±${accuracyMeters}m)` : ''}`
-                      : 'Locating GPS...'}
-                </Text>
-              </View>
-
+            {optionsVisible && !showOriginPicker && (
               <View style={styles.travelChips}>
                 {TRAVEL_MODES.map((m) => {
                   const active = travelMode === m.id;
@@ -608,7 +655,7 @@ export function NavigationMap() {
                   );
                 })}
               </View>
-            </View>
+            )}
 
             {/* One-Tap Quick Nearby Categories when map is idle */}
             {!hasBottomSheet && !showOriginPicker && (
@@ -617,41 +664,27 @@ export function NavigationMap() {
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.quickNearbyRow}
               >
-                {FACILITY_CATEGORIES.filter((cat) => cat.id !== 'all').slice(0, 7).map((cat) => (
-                  <TouchableOpacity
-                    key={`quick-${cat.id}`}
-                    style={styles.quickNearbyChip}
-                    onPress={() => {
-                      triggerSelectionHaptic();
-                      void loadNearbyFacilities(cat.id);
-                    }}
-                    accessibilityLabel={`Find nearby ${cat.label}`}
-                    accessibilityHint={`Calculates nearest ${cat.label} from your current GPS location`}
-                    accessibilityRole="button"
-                  >
-                    <MapPin size={12} color="#153E35" />
-                    <Text style={styles.quickNearbyText}>{cat.shortLabel}</Text>
-                  </TouchableOpacity>
-                ))}
+                {FACILITY_CATEGORIES.filter(cat => cat.id !== 'all').map((cat) => {
+                  const Icon = CATEGORY_ICONS[cat.id as keyof typeof CATEGORY_ICONS] ?? MapPin;
+                  return (
+                    <TouchableOpacity
+                      key={`quick-${cat.id}`}
+                      style={styles.quickNearbyChip}
+                      onPress={() => {
+                        triggerSelectionHaptic();
+                        void loadNearbyFacilities(cat.id);
+                      }}
+                      accessibilityLabel={`Find nearby ${cat.label}`}
+                      accessibilityHint={`Calculates nearest ${cat.label} from your current GPS location`}
+                      accessibilityRole="button"
+                    >
+                      <Icon size={16} color="#276652" />
+                      <Text style={styles.quickNearbyText}>{cat.shortLabel}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
               </ScrollView>
             )}
-          </View>
-        )}
-
-        {navigationError && (
-          <View style={styles.errorBanner} accessibilityLiveRegion="assertive" accessible accessibilityRole="alert">
-            <AlertTriangle size={15} color="#B91C1C" />
-            <Text style={styles.errorText} numberOfLines={2}>{navigationError}</Text>
-            <TouchableOpacity
-              onPress={() => {
-                triggerSelectionHaptic();
-                setNavigationError(null);
-              }}
-              accessibilityLabel="Dismiss error"
-              accessibilityRole="button"
-            >
-              <X size={15} color="#B91C1C" />
-            </TouchableOpacity>
           </View>
         )}
 
@@ -660,55 +693,78 @@ export function NavigationMap() {
             <Text style={styles.weakGpsText}>Weak GPS signal (±{accuracyMeters}m)</Text>
           </View>
         )}
-      </View>
+      </ScrollView>
 
-      {/* FLOATING MAP ACTION BUTTONS (ZOOM +/-, RECENTER, FIT ROUTE) */}
       <View
-        style={[
-          styles.mapFloatingControls,
-          { bottom: footerTotalHeight + (hasBottomSheet ? (showSteps ? 420 : 255) : 92) },
-        ]}
-        pointerEvents="box-none"
+        style={styles.mapBackdrop}
+        onLayout={({ nativeEvent }) => setMapHeight(nativeEvent.layout.height)}
       >
-        <TouchableOpacity
-          style={styles.mapFab}
-          onPress={() => handleZoom(1)}
-          accessibilityLabel="Zoom in map"
-          accessibilityRole="button"
-        >
-          <Plus size={20} color="#0F172A" />
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.mapFab}
-          onPress={() => handleZoom(-1)}
-          accessibilityLabel="Zoom out map"
-          accessibilityRole="button"
-        >
-          <Minus size={20} color="#0F172A" />
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.mapFab, followUser && styles.mapFabActive]}
-          onPress={handleRecenter}
-          accessibilityLabel="Center map on my live location"
-          accessibilityRole="button"
-        >
-          <LocateFixed size={20} color={followUser ? '#FFFFFF' : '#2563EB'} />
-        </TouchableOpacity>
-        {(isNavigating || nearbyFacilities.length > 0) && (
-          <TouchableOpacity
-            style={styles.mapFab}
-            onPress={handleFitRoute}
-            accessibilityLabel="Show full route overview"
-            accessibilityRole="button"
-          >
-            <Compass size={20} color="#0F172A" />
-          </TouchableOpacity>
-        )}
+        <MapErrorBoundary>
+          <NavigationMapView
+            model={mapModel}
+            followUser={followUser}
+            onMapGesture={handleMapGesture}
+            recenterSignal={recenterSignal}
+            fitRouteSignal={fitRouteSignal}
+            zoomDeltaSignal={zoomDeltaSignal}
+            onSelectCandidate={(idx) => selectNavigationPlace(idx)}
+            onSelectFacility={handleSelectFacilityPin}
+          />
+        </MapErrorBoundary>
+        <View style={[styles.mapFloatingControls, mapHeight < 96 && styles.tightControls]} pointerEvents="box-none">
+          <View style={[styles.mapToolbar, !shortMap && styles.verticalToolbar]}>
+            <TouchableOpacity
+              style={styles.mapFab}
+              onPress={() => handleZoom(1)}
+              accessibilityLabel="Zoom in map"
+              accessibilityRole="button"
+            >
+              <Plus size={20} color="#0F172A" />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.mapFab}
+              onPress={() => handleZoom(-1)}
+              accessibilityLabel="Zoom out map"
+              accessibilityRole="button"
+            >
+              <Minus size={20} color="#0F172A" />
+            </TouchableOpacity>
+          </View>
+          <View style={[styles.mapActions, !shortMap && styles.verticalToolbar]}>
+            <View style={styles.mapToolbar}>
+              <TouchableOpacity
+                style={[styles.mapFab, followUser && styles.mapFabActive]}
+                onPress={handleRecenter}
+                accessibilityLabel="Center map on my live location"
+                accessibilityRole="button"
+              >
+                <LocateFixed size={20} color={followUser ? '#FFFFFF' : '#2563EB'} />
+              </TouchableOpacity>
+              {(isNavigating || nearbyFacilities.length > 0) && (
+                <TouchableOpacity
+                  style={styles.mapFab}
+                  onPress={handleFitRoute}
+                  accessibilityLabel="Show full route overview"
+                  accessibilityRole="button"
+                >
+                  <Compass size={20} color="#0F172A" />
+                </TouchableOpacity>
+              )}
+            </View>
+            <View style={[styles.talk, compactMap && styles.compactTalk]}>
+              <VoiceMicButton iconOnly={compactMap} />
+            </View>
+          </View>
+        </View>
       </View>
 
-      {/* BOTTOM FLOATING MOBILE-FIRST INTERACTION SHEET */}
       {hasBottomSheet && (
-        <View style={[styles.bottomSheetWrapper, { bottom: footerTotalHeight + 10 }]} pointerEvents="box-none">
+        <ScrollView
+          key={navigation.status}
+          style={styles.sheetScroll}
+          contentContainerStyle={styles.bottomSheetWrapper}
+          keyboardShouldPersistTaps="handled"
+        >
           {/* 0. NEARBY FACILITIES DISCOVERY SHEET */}
           {showFacilitiesSheet && !hasRouteSheet && (
             <View style={styles.sheetCard}>
@@ -719,6 +775,7 @@ export function NavigationMap() {
                     triggerSelectionHaptic();
                     setShowFacilitiesSheet(false);
                   }}
+                  style={styles.iconBtn}
                   accessibilityLabel="Close nearby facilities"
                   accessibilityRole="button"
                 >
@@ -796,7 +853,7 @@ export function NavigationMap() {
                     </ScrollView>
                   )}
 
-                  <ScrollView style={styles.facilitiesScroll} contentContainerStyle={styles.facilitiesList}>
+                  <View style={styles.facilitiesList}>
                     {nearbyFacilities.map((fac: NearbyFacility, idx: number) => {
                       const isSel = fac.id === selectedFacilityId;
                       return (
@@ -838,7 +895,7 @@ export function NavigationMap() {
                               navigateToFacility(fac);
                             }}
                             accessibilityLabel={`Walk to ${fac.name}`}
-                            accessibilityHint="Starts walking route calculation to this facility"
+                            accessibilityHint="Asks you to confirm this destination before routing"
                             accessibilityRole="button"
                           >
                             <Navigation size={13} color="#FFFFFF" />
@@ -847,7 +904,7 @@ export function NavigationMap() {
                         </TouchableOpacity>
                       );
                     })}
-                  </ScrollView>
+                  </View>
                 </>
               )}
             </View>
@@ -858,7 +915,7 @@ export function NavigationMap() {
             <View style={styles.sheetCard}>
               <View style={styles.sheetHeaderRow}>
                 <Text style={styles.sheetTitle}>CHOOSE DESTINATION ({navigation.places.length})</Text>
-                <TouchableOpacity onPress={cancelNavigation} accessibilityLabel="Close destination list">
+                <TouchableOpacity style={styles.iconBtn} onPress={cancelNavigation} accessibilityRole="button" accessibilityLabel="Close destination list">
                   <X size={18} color="#475569" />
                 </TouchableOpacity>
               </View>
@@ -959,59 +1016,6 @@ export function NavigationMap() {
           {/* C. ACTIVE NAVIGATION: STEPS + LANDMARKS DRAWER + TRIP FOOTER */}
           {isNavigating && navigation.route && navigation.selectedPlace && (
             <View style={styles.sheetCard}>
-              {showSteps && (
-                <ScrollView style={styles.stepsScroll} contentContainerStyle={styles.stepsContent}>
-                  <View style={styles.sheetHeaderRow}>
-                    <Text style={styles.sheetTitle}>TURN-BY-TURN & LANDMARKS</Text>
-                    <TouchableOpacity onPress={() => setShowSteps(false)}>
-                      <Text style={styles.hideStepsText}>Hide</Text>
-                    </TouchableOpacity>
-                  </View>
-                  {routeLandmarks.length > 0 && (
-                    <View style={styles.landmarkChipsRow}>
-                      {routeLandmarks.slice(0, 5).map((lm) => (
-                        <View key={`lm-chip-${lm.id}`} style={styles.landmarkChip}>
-                          <Text style={styles.landmarkChipText}>{lm.name}</Text>
-                        </View>
-                      ))}
-                    </View>
-                  )}
-                  {routeSteps.map((step) => {
-                    const isActive = step.status === 'active';
-                    const isDone = step.status === 'completed';
-                    return (
-                      <View
-                        key={`step-${step.index}`}
-                        style={[
-                          styles.stepRow,
-                          isActive && styles.stepRowActive,
-                          isDone && styles.stepRowDone,
-                        ]}
-                      >
-                        <View style={[styles.stepIconWrap, isActive && styles.stepIconWrapActive]}>
-                          <ManeuverIcon
-                            type={step.type}
-                            instruction={step.instruction}
-                            color={isActive ? '#FFFFFF' : '#2563EB'}
-                            size={15}
-                          />
-                        </View>
-                        <View style={styles.stepBody}>
-                          <Text style={[styles.stepInstruction, isDone && styles.stepInstructionDone]}>
-                            {step.instruction}
-                          </Text>
-                          <Text style={styles.stepMeta}>
-                            {step.distanceMeters > 0 ? formatNavDistance(step.distanceMeters) : 'Destination'}
-                            {step.durationSeconds > 0 ? ` • ${formatNavDuration(step.durationSeconds)}` : ''}
-                            {isActive ? ' • CURRENT' : ''}
-                          </Text>
-                        </View>
-                      </View>
-                    );
-                  })}
-                </ScrollView>
-              )}
-
               <View style={styles.progressTrack}>
                 <View style={[styles.progressFill, { width: `${Math.round(progressFraction * 100)}%` }]} />
               </View>
@@ -1065,6 +1069,59 @@ export function NavigationMap() {
                   </TouchableOpacity>
                 </View>
               </View>
+
+              {showSteps && (
+                <View style={styles.stepsContent}>
+                  <View style={styles.sheetHeaderRow}>
+                    <Text style={styles.sheetTitle}>TURN-BY-TURN & LANDMARKS</Text>
+                    <TouchableOpacity style={styles.iconBtn} accessibilityRole="button" onPress={() => setShowSteps(false)}>
+                      <Text style={styles.hideStepsText}>Hide</Text>
+                    </TouchableOpacity>
+                  </View>
+                  {routeLandmarks.length > 0 && (
+                    <View style={styles.landmarkChipsRow}>
+                      {routeLandmarks.slice(0, 5).map((lm) => (
+                        <View key={`lm-chip-${lm.id}`} style={styles.landmarkChip}>
+                          <Text style={styles.landmarkChipText}>{lm.name}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  )}
+                  {routeSteps.map((step) => {
+                    const isActive = step.status === 'active';
+                    const isDone = step.status === 'completed';
+                    return (
+                      <View
+                        key={`step-${step.index}`}
+                        style={[
+                          styles.stepRow,
+                          isActive && styles.stepRowActive,
+                          isDone && styles.stepRowDone,
+                        ]}
+                      >
+                        <View style={[styles.stepIconWrap, isActive && styles.stepIconWrapActive]}>
+                          <ManeuverIcon
+                            type={step.type}
+                            instruction={step.instruction}
+                            color={isActive ? '#FFFFFF' : '#2563EB'}
+                            size={15}
+                          />
+                        </View>
+                        <View style={styles.stepBody}>
+                          <Text style={[styles.stepInstruction, isDone && styles.stepInstructionDone]}>
+                            {step.instruction}
+                          </Text>
+                          <Text style={styles.stepMeta}>
+                            {step.distanceMeters > 0 ? formatNavDistance(step.distanceMeters) : 'Destination'}
+                            {step.durationSeconds > 0 ? ` • ${formatNavDuration(step.durationSeconds)}` : ''}
+                            {isActive ? ' • CURRENT' : ''}
+                          </Text>
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
             </View>
           )}
 
@@ -1090,149 +1147,67 @@ export function NavigationMap() {
               </TouchableOpacity>
             </View>
           )}
-        </View>
+        </ScrollView>
       )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  fullScreenRoot: {
-    ...StyleSheet.absoluteFill,
-    zIndex: 22,
-    elevation: 22,
-  },
+  fullScreenRoot: { flex: 1, minHeight: 0 },
   mapBackdrop: {
-    ...StyleSheet.absoluteFill,
+    flex: 1, minHeight: 0, overflow: 'hidden', backgroundColor: '#E6EDE5',
   },
+  topScroll: { flexGrow: 0, flexShrink: 1, maxHeight: '62%' },
+  topScrollWithSheet: { maxHeight: '30%' },
   topOverlay: {
-    position: 'absolute',
-    top: TOP_OVERLAY_OFFSET,
-    left: 14,
-    right: 14,
-    zIndex: 25,
-    gap: 8,
+    width: '100%', maxWidth: 600, alignSelf: 'center',
+    paddingHorizontal: 12, paddingTop: 4, paddingBottom: 8, gap: 8,
   },
-  searchStack: {
-    gap: 7,
-  },
+  searchStack: { gap: 6, paddingHorizontal: 2 },
+  darkText: { color: '#F5F7F0' },
+  darkMuted: { color: '#C3D1C9' },
   searchPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.96)',
-    borderRadius: 28,
-    paddingLeft: 14,
-    paddingRight: 6,
-    height: 48,
-    gap: 8,
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.18,
-    shadowRadius: 10,
-    elevation: 8,
+    flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFFFFF',
+    borderRadius: 20, paddingLeft: 14, paddingRight: 5,
+    minHeight: 58, gap: 6, borderWidth: 1, borderColor: '#CBDACD',
+    shadowColor: '#113B31', shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.1, shadowRadius: 7, elevation: 3,
   },
   searchInput: {
-    flex: 1,
-    color: '#0F172A',
-    fontSize: 15,
-    fontWeight: '600',
-    paddingVertical: 6,
+    flex: 1, minWidth: 0, color: '#122F29', fontSize: 16, fontWeight: '600', paddingVertical: 10,
   },
-  iconBtn: {
-    padding: 4,
-  },
+  iconBtn: { minWidth: 40, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   micBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: '#E4ECE2',
-    alignItems: 'center',
-    justifyContent: 'center',
+    width: 46, height: 46, borderRadius: 16, backgroundColor: '#E4F0E6',
+    alignItems: 'center', justifyContent: 'center',
   },
-  micBtnActive: {
-    backgroundColor: '#E11D48',
-  },
+  micBtnActive: { backgroundColor: '#BE3449' },
   goSearchBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: '#153E35',
-    alignItems: 'center',
-    justifyContent: 'center',
+    width: 46, height: 46, borderRadius: 16, backgroundColor: '#153E35',
+    alignItems: 'center', justifyContent: 'center',
   },
-  goSearchBtnDisabled: {
-    backgroundColor: '#94A3B8',
-  },
-  originRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
+  originRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   originChip: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: 'rgba(255, 255, 255, 0.95)',
-    borderRadius: 18,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
+    flex: 1, minWidth: 0, minHeight: 48, flexDirection: 'row', alignItems: 'center',
+    gap: 7, paddingHorizontal: 6,
   },
-  originChipText: {
-    flex: 1,
-    color: '#0F172A',
-    fontSize: 11.5,
-    fontWeight: '700',
-  },
-  originActionLabel: {
-    color: '#153E35',
-    fontSize: 11.5,
-    fontWeight: '900',
-  },
-  customOriginDot: {
-    backgroundColor: '#16A34A',
-  },
+  originChipText: { color: '#143F34', fontSize: 14, fontWeight: '800' },
+  originStatus: { color: '#51685F', fontWeight: '600', fontSize: 12, marginTop: 2 },
+  customOriginDot: { backgroundColor: '#16A34A' },
   nearbyChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#E4ECE2',
-    borderWidth: 1,
-    borderColor: '#C7D6C4',
-    paddingHorizontal: 11,
-    paddingVertical: 7,
-    borderRadius: 18,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+    minHeight: 44, maxWidth: '40%', gap: 5, backgroundColor: '#E3EDE2',
+    borderRadius: 16, paddingHorizontal: 10,
   },
-  nearbyChipActive: {
-    backgroundColor: '#153E35',
-    borderColor: '#153E35',
-  },
-  nearbyChipText: {
-    color: '#153E35',
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  nearbyChipTextActive: {
-    color: '#FFFFFF',
-  },
+  nearbyChipActive: { backgroundColor: '#153E35' },
+  nearbyChipText: { color: '#153E35', fontSize: 13, fontWeight: '800', flexShrink: 1 },
+  nearbyChipTextActive: { color: '#FFFFFF' },
   muteSmallBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: 'rgba(255,255,255,0.95)',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    alignItems: 'center',
-    justifyContent: 'center',
+    width: 44, height: 44, borderRadius: 16, backgroundColor: '#FFFFFF',
+    borderWidth: 1, borderColor: '#CFDBC9', alignItems: 'center', justifyContent: 'center',
   },
-  muteSmallBtnActive: {
-    backgroundColor: '#D9533F',
-    borderColor: '#D9533F',
-  },
+  muteSmallBtnActive: { backgroundColor: '#A53930', borderColor: '#A53930' },
   originPickerCard: {
     backgroundColor: 'rgba(255,255,255,0.97)',
     borderRadius: 14,
@@ -1242,13 +1217,14 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   originInputRow: {
+    flexWrap: 'wrap',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
   },
   originInput: {
-    flex: 1,
-    height: 38,
+    minWidth: 0, flexBasis: 120, flexGrow: 1, flexShrink: 1,
+    minHeight: 46,
     backgroundColor: '#F8FAFC',
     borderWidth: 1,
     borderColor: '#CBD5E1',
@@ -1261,7 +1237,7 @@ const styles = StyleSheet.create({
   originSearchBtn: {
     backgroundColor: '#153E35',
     paddingHorizontal: 11,
-    height: 38,
+    minHeight: 46,
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1274,7 +1250,7 @@ const styles = StyleSheet.create({
   useGpsBtn: {
     backgroundColor: '#E4ECE2',
     paddingHorizontal: 10,
-    height: 38,
+    minHeight: 46,
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1285,6 +1261,7 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   originCandidateRow: {
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
@@ -1298,70 +1275,22 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '700',
   },
-  contextRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  locationChip: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: 'rgba(255, 255, 255, 0.94)',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
   liveBlueDot: {
-    width: 9,
-    height: 9,
-    borderRadius: 5,
-    backgroundColor: '#2563EB',
-    borderWidth: 1.5,
-    borderColor: '#FFFFFF',
+    width: 12, height: 12, borderRadius: 6, backgroundColor: '#2563EB',
+    borderWidth: 2, borderColor: '#DDEBFF',
   },
-  liveGrayDot: {
-    backgroundColor: '#94A3B8',
-  },
-  locationChipText: {
-    flex: 1,
-    color: '#1E293B',
-    fontSize: 11,
-    fontWeight: '700',
-  },
+  liveGrayDot: { backgroundColor: '#7A887E', borderColor: '#D4DDD4' },
   travelChips: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: 'rgba(255, 255, 255, 0.94)',
-    padding: 3,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
+    flexDirection: 'row', alignItems: 'stretch', gap: 3, backgroundColor: '#E6ECE3',
+    padding: 4, borderRadius: 18,
   },
   travelChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 14,
+    flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+    gap: 5, paddingHorizontal: 3, minHeight: 44, borderRadius: 15,
   },
-  travelChipActive: {
-    backgroundColor: '#153E35',
-  },
-  travelChipText: {
-    color: '#0F172A',
-    fontSize: 11,
-    fontWeight: '800',
-  },
-  travelChipTextActive: {
-    color: '#FFFFFF',
-  },
+  travelChipActive: { backgroundColor: '#153E35' },
+  travelChipText: { flexShrink: 1, color: '#25443B', fontSize: 13, fontWeight: '800', textAlign: 'center' },
+  travelChipTextActive: { color: '#FFFFFF' },
   turnBannerStack: {
     gap: 6,
   },
@@ -1388,6 +1317,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   turnTextGroup: {
+    minWidth: 0,
     flex: 1,
   },
   turnDistanceText: {
@@ -1403,8 +1333,8 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
   speakBtn: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 18,
     backgroundColor: 'rgba(255,255,255,0.2)',
     alignItems: 'center',
@@ -1448,31 +1378,13 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
   },
-  quickNearbyRow: {
-    gap: 6,
-    paddingVertical: 1,
-  },
+  quickNearbyRow: { gap: 8, paddingVertical: 1 },
   quickNearbyChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: 'rgba(255, 255, 255, 0.95)',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    borderRadius: 16,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 3,
-    elevation: 3,
+    flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44,
+    backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#D3DFD1',
+    borderRadius: 22, paddingHorizontal: 13,
   },
-  quickNearbyText: {
-    color: '#0F172A',
-    fontSize: 11,
-    fontWeight: '800',
-  },
+  quickNearbyText: { color: '#244538', fontSize: 13, fontWeight: '700' },
   errorBanner: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1503,38 +1415,27 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   mapFloatingControls: {
-    position: 'absolute',
-    right: 14,
-    gap: 8,
-    zIndex: 24,
+    position: 'absolute', bottom: 32, left: 10, right: 10,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6,
+  },
+  tightControls: { bottom: 0 },
+  verticalToolbar: { flexDirection: 'column' },
+  mapActions: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
+  mapToolbar: {
+    flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFFFFF',
+    padding: 3, borderRadius: 21, shadowColor: '#153E35', shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.18, shadowRadius: 7, elevation: 5, flexShrink: 1,
   },
   mapFab: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: 'rgba(255, 255, 255, 0.96)',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.2,
-    shadowRadius: 6,
-    elevation: 6,
+    width: ACCESSIBILITY.minTouchTargetSize, height: ACCESSIBILITY.minTouchTargetSize,
+    borderRadius: 18, flexShrink: 1, alignItems: 'center', justifyContent: 'center',
   },
-  mapFabActive: {
-    backgroundColor: '#2563EB',
-    borderColor: '#2563EB',
-  },
+  mapFabActive: { backgroundColor: '#2563EB' },
+  talk: { backgroundColor: '#153E35', borderRadius: 30, paddingBottom: 5, width: 76 },
+  compactTalk: { width: 52, paddingBottom: 0, backgroundColor: 'transparent' },
+  sheetScroll: { flexGrow: 0, flexShrink: 1, maxHeight: '43%' },
   bottomSheetWrapper: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    paddingHorizontal: 12,
-    bottom: 84,
-    zIndex: 25,
-    alignItems: 'center',
+    paddingHorizontal: 10, paddingVertical: 8, alignItems: 'center',
   },
   sheetCard: {
     width: '100%',
@@ -1559,6 +1460,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   sheetTitle: {
+    flexShrink: 1,
     color: '#153E35',
     fontSize: 11,
     fontWeight: '900',
@@ -1569,6 +1471,7 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   categoryPill: {
+    minHeight: 44, justifyContent: 'center',
     backgroundColor: '#F1F5F9',
     borderWidth: 1,
     borderColor: '#CBD5E1',
@@ -1588,14 +1491,12 @@ const styles = StyleSheet.create({
   categoryPillTextActive: {
     color: '#FFFFFF',
   },
-  facilitiesScroll: {
-    maxHeight: 190,
-  },
   closestPicksRow: {
     gap: 6,
     paddingBottom: 4,
   },
   closestPickChip: {
+    minHeight: 44, justifyContent: 'center',
     backgroundColor: '#ECFDF5',
     borderWidth: 1,
     borderColor: '#A7F3D0',
@@ -1616,6 +1517,7 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   facilityNameRow: {
+    flexWrap: 'wrap',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -1662,6 +1564,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   walkHereBtn: {
+    minHeight: 44, justifyContent: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
@@ -1687,10 +1590,10 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   placeIndexBadge: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
-    backgroundColor: '#F59E0B',
+    minWidth: 30,
+    minHeight: 30,
+    borderRadius: 16,
+    backgroundColor: '#93540D',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1700,6 +1603,7 @@ const styles = StyleSheet.create({
     fontWeight: '900',
   },
   placeTextCol: {
+    minWidth: 0,
     flex: 1,
   },
   placeName: {
@@ -1733,8 +1637,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   closeCircleBtn: {
-    width: 28,
-    height: 28,
+    width: 44,
+    height: 44,
     borderRadius: 14,
     backgroundColor: '#F1F5F9',
     alignItems: 'center',
@@ -1747,6 +1651,7 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   loadingRoutesText: {
+    flexShrink: 1,
     color: '#334155',
     fontSize: 13,
     fontWeight: '700',
@@ -1774,6 +1679,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   cancelActionText: {
+    textAlign: 'center',
     color: '#0F172A',
     fontSize: 13,
     fontWeight: '800',
@@ -1789,12 +1695,10 @@ const styles = StyleSheet.create({
     backgroundColor: '#153E35',
   },
   startActionText: {
+    textAlign: 'center', flexShrink: 1,
     color: '#FFFFFF',
     fontSize: 13.5,
     fontWeight: '900',
-  },
-  stepsScroll: {
-    maxHeight: 190,
   },
   stepsContent: {
     gap: 7,
@@ -1812,6 +1716,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   landmarkChip: {
+    maxWidth: '100%',
     backgroundColor: '#F3E8FF',
     borderWidth: 1,
     borderColor: '#D8B4FE',
@@ -1870,13 +1775,14 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   tripFooterRow: {
+    flexWrap: 'wrap',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
   },
   tripMetricsCol: {
-    flex: 1,
+    flexGrow: 1, flexShrink: 1, flexBasis: 154,
   },
   tripMetricsTop: {
     flexDirection: 'row',
@@ -1911,11 +1817,13 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   tripActionsRow: {
+    marginLeft: 'auto', flexWrap: 'wrap', maxWidth: '100%',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
   },
   stepsToggleBtn: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
@@ -1938,6 +1846,7 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   endNavBtn: {
+    minHeight: 44, justifyContent: 'center',
     backgroundColor: '#E11D48',
     paddingHorizontal: 13,
     paddingVertical: 8,

@@ -1,7 +1,7 @@
 import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Dimensions, Platform } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
-import { COLORS, getThemeColors } from '../../theme/designSystem';
+import { ACCESSIBILITY, COLORS, getThemeColors } from '../../theme/designSystem';
 import { getAccessibleFontMultiplier } from '../../services/ocrReaderHelper';
 import {
   Sparkles,
@@ -33,7 +33,9 @@ const CATEGORY_META: Record<string, { label: string; icon: string; color: string
   signboard: { label: 'SIGNBOARD', icon: '🛑', color: '#153E35' },
 };
 
-export const AIVisionOverlay: React.FC = () => {
+export const AIVisionOverlay: React.FC<React.PropsWithChildren<{ hasPreview?: boolean }>> = ({
+  children, hasPreview = true,
+}) => {
   const { 
     lastAnnouncement, 
     speak, 
@@ -109,43 +111,48 @@ export const AIVisionOverlay: React.FC = () => {
     ? CATEGORY_META[detectedOcrCategory]
     : { label: 'READING ASSISTANT', icon: '📖', color: COLORS.forestGreen };
 
+  const boxes = hasPreview && showOcrBoxes && ocrLines && ocrLines.length > 0 && (
+    <View style={StyleSheet.absoluteFill} pointerEvents="none">
+      {ocrLines.slice(0, 6).map((line, idx) => {
+        const bbox = line.normalized_bbox || [0.1, 0.2 + idx * 0.1, 0.9, 0.28 + idx * 0.1];
+        const left = Math.max(12, Math.min(SCREEN_WIDTH - 80, bbox[0] * SCREEN_WIDTH));
+        const top = Math.max(80, Math.min(SCREEN_HEIGHT - 260, bbox[1] * SCREEN_HEIGHT));
+        const width = Math.max(70, Math.min(SCREEN_WIDTH - 24, (bbox[2] - bbox[0]) * SCREEN_WIDTH));
+        const height = Math.max(30, (bbox[3] - bbox[1]) * SCREEN_HEIGHT);
+
+        return (
+          <View
+            key={`ocr-box-${idx}`}
+            style={[
+              styles.ocrBoundingBox,
+              { borderColor: catMeta.color },
+              isMedicineMode ? {
+                top: `${bbox[1] * 100}%`,
+                left: `${bbox[0] * 100}%`,
+                width: `${(bbox[2] - bbox[0]) * 100}%`,
+                minHeight: `${(bbox[3] - bbox[1]) * 100}%`,
+              } : { top, left, width, minHeight: height },
+            ]}
+          >
+            <View style={[styles.ocrBadge, { backgroundColor: catMeta.color }]}>
+              <Text style={styles.ocrBadgeText} numberOfLines={1}>
+                {catMeta.icon} {line.text}
+              </Text>
+            </View>
+          </View>
+        );
+      })}
+    </View>
+  );
+
   return (
     <>
-      {/* 1. VISUAL BOUNDING BOXES */}
-      {/* A. In READ, MEDICINE, and TRANSPORT modes, display real OCR text bounding boxes */}
-      {showOcrBoxes && ocrLines && ocrLines.length > 0 && (
-        <View style={StyleSheet.absoluteFill} pointerEvents="none">
-          {ocrLines.slice(0, 6).map((line, idx) => {
-            const bbox = line.normalized_bbox || [0.1, 0.2 + idx * 0.1, 0.9, 0.28 + idx * 0.1];
-            const left = Math.max(12, Math.min(SCREEN_WIDTH - 80, bbox[0] * SCREEN_WIDTH));
-            const top = Math.max(80, Math.min(SCREEN_HEIGHT - 260, bbox[1] * SCREEN_HEIGHT));
-            const width = Math.max(70, Math.min(SCREEN_WIDTH - 24, (bbox[2] - bbox[0]) * SCREEN_WIDTH));
-            const height = Math.max(30, (bbox[3] - bbox[1]) * SCREEN_HEIGHT);
-
-            return (
-              <View
-                key={`ocr-box-${idx}`}
-                style={[
-                  styles.ocrBoundingBox,
-                  {
-                    top,
-                    left,
-                    width,
-                    minHeight: height,
-                    borderColor: catMeta.color,
-                  }
-                ]}
-              >
-                <View style={[styles.ocrBadge, { backgroundColor: catMeta.color }]}>
-                  <Text style={styles.ocrBadgeText} numberOfLines={1}>
-                    {catMeta.icon} {line.text}
-                  </Text>
-                </View>
-              </View>
-            );
-          })}
+      {isMedicineMode ? (
+        <View style={styles.scannerFrame}>
+          {children}
+          {boxes}
         </View>
-      )}
+      ) : boxes}
 
       {/* B. If in YOLO mode, display only the single primary YOLO Obstacle Bounding Box */}
       {!isReadMode && activeMode !== 'medicine' && detectedObjects && detectedObjects.length > 0 && (
@@ -186,7 +193,7 @@ export const AIVisionOverlay: React.FC = () => {
 
       {/* 2. ACCESSIBLE VOICE & OCR HUD CARDS (Navigate mode uses its own turn-by-turn HUD) */}
       {activeMode !== 'navigate' && (
-        <View style={styles.voiceHudContainer} pointerEvents="box-none">
+        <View style={isMedicineMode ? styles.inlineHud : styles.voiceHudContainer} pointerEvents="box-none">
         {isVisionSectionTab && (
           <View style={styles.subModeStrip}>
             {[
@@ -198,12 +205,12 @@ export const AIVisionOverlay: React.FC = () => {
               return (
                 <TouchableOpacity
                   key={sub.id}
-                  style={[styles.subModePill, active && styles.subModePillActive]}
+                  style={[styles.subModePill, isMedicineMode && styles.inlineTab, active && styles.subModePillActive]}
                   onPress={() => setActiveMode(sub.id)}
                   accessibilityRole="button"
                   accessibilityLabel={`${sub.label} mode`}
                 >
-                  <Text style={[styles.subModePillText, active && styles.subModePillTextActive]}>
+                  <Text style={[styles.subModePillText, isMedicineMode && styles.inlineText, active && styles.subModePillTextActive]}>
                     {sub.label}
                   </Text>
                 </TouchableOpacity>
@@ -356,7 +363,7 @@ export const AIVisionOverlay: React.FC = () => {
                   <Sparkles size={18} color={COLORS.forestGreen} />
                 )}
               </View>
-              <Text style={styles.voiceHudText} numberOfLines={2}>
+              <Text style={styles.voiceHudText} numberOfLines={isMedicineMode ? undefined : 2}>
                 {lastAnnouncement ||
                   (isMedicineMode
                     ? 'Medicine assistant ready. Scan a label or open your prescription schedule.'
@@ -370,24 +377,24 @@ export const AIVisionOverlay: React.FC = () => {
             </TouchableOpacity>
 
             {isMedicineMode && (
-              <View style={styles.contextActionsRow}>
+              <View style={[styles.contextActionsRow, styles.inlineActions]}>
                 <TouchableOpacity
-                  style={styles.contextPrimaryBtn}
+                  style={[styles.contextPrimaryBtn, styles.inlineAction]}
                   onPress={() => runOcrScan('glance', 'medicine_label')}
                   accessibilityLabel="Scan medicine label"
                   accessibilityRole="button"
                 >
                   <Camera size={16} color="#FFFFFF" />
-                  <Text style={styles.contextPrimaryText}>Scan Label</Text>
+                  <Text style={[styles.contextPrimaryText, styles.inlineText]}>Scan Label</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
-                  style={styles.contextSecondaryBtn}
+                  style={[styles.contextSecondaryBtn, styles.inlineAction]}
                   onPress={() => setActiveMode('medical')}
                   accessibilityLabel="Open prescription schedule and medical ID"
                   accessibilityRole="button"
                 >
                   <Pill size={16} color={COLORS.forestGreen} />
-                  <Text style={styles.contextSecondaryText}>Prescriptions</Text>
+                  <Text style={[styles.contextSecondaryText, styles.inlineText]}>Prescriptions</Text>
                 </TouchableOpacity>
               </View>
             )}
@@ -432,6 +439,12 @@ export const AIVisionOverlay: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
+  scannerFrame: { overflow: 'hidden', borderRadius: 18 },
+  inlineHud: { gap: 10 },
+  inlineTab: { minHeight: ACCESSIBILITY.minTouchTargetSize, minWidth: 0, paddingHorizontal: 4 },
+  inlineText: { flexShrink: 1, maxWidth: '100%', textAlign: 'center' },
+  inlineActions: { flexWrap: 'wrap' },
+  inlineAction: { flexBasis: 'auto', minHeight: ACCESSIBILITY.minTouchTargetSize, maxWidth: '100%' },
   voiceHudContainer: {
     position: 'absolute',
     top: Platform.OS === 'ios' ? 168 : (Platform.OS === 'android' ? 148 : 128),

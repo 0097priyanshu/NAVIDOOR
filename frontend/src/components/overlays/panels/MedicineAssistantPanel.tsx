@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -10,6 +10,7 @@ import {
   TouchableOpacity,
   View,
   useColorScheme,
+  useWindowDimensions,
 } from 'react-native';
 import {
   AlertTriangle,
@@ -42,7 +43,11 @@ import {
   normalizeTimeString,
 } from '../../../services/medicine/medicineSchedule';
 import { useNavidoorStore } from '../../../store/useNavidoorStore';
-import { COLORS } from '../../../theme/designSystem';
+import { ACCESSIBILITY, COLORS } from '../../../theme/designSystem';
+import { CameraHeader } from '../../header/CameraHeader';
+import { CameraViewCanvas } from '../../camera/CameraViewCanvas';
+import { CameraControlsOverlay } from '../../camera/CameraControlsOverlay';
+import { VoiceMicButton } from '../../common/VoiceMicOverlay';
 import type { MedicineDoseSlot, MedicineFrequency, MedicineInfo } from '../../../types';
 import { announceForScreenReader } from '../../../utils/accessibilityUtils';
 import {
@@ -123,6 +128,15 @@ export const MedicineAssistantPanel: React.FC = () => {
   const scheme = useColorScheme();
   const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
 
+  const { fontScale } = useWindowDimensions();
+  // Allow adjacent fields and action groups to wrap before they squeeze the text.
+  const contentColumn = [styles.column, { flexBasis: 138 * fontScale }];
+  const formColumn = [styles.column, styles.fieldGroup, { flexBasis: 145 * fontScale }];
+  const statColumn = [styles.column, styles.statBox, { flexBasis: 110 * fontScale }, dark && styles.subCardDark];
+  const scroll = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const formTop = useRef(0);
+  const scrollToForm = useRef(false);
+  const isFirstTimeUser = useNavidoorStore(s => s.isFirstTimeUser);
   const [showForm, setShowForm] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [form, setForm] = useState<FormState>(createInitialFormState);
@@ -179,11 +193,17 @@ export const MedicineAssistantPanel: React.FC = () => {
     return entries.slice(0, 30);
   }, [medicines]);
 
+  const revealForm = () => {
+    scrollToForm.current = !showForm;
+    if (showForm) scroll.current?.scrollTo({ y: formTop.current, animated: true });
+    setShowForm(true);
+  };
+
   const openAddForm = () => {
     triggerActionHaptic();
     setForm(createInitialFormState());
     setFormError(null);
-    setShowForm(true);
+    revealForm();
   };
 
   const openEditForm = (med: MedicineInfo) => {
@@ -210,7 +230,7 @@ export const MedicineAssistantPanel: React.FC = () => {
       prescribedFor: med.prescribedFor || '',
     });
     setFormError(null);
-    setShowForm(true);
+    revealForm();
   };
 
   const handleFrequencyChange = (freq: MedicineFrequency) => {
@@ -328,8 +348,17 @@ export const MedicineAssistantPanel: React.FC = () => {
     void speakAnnouncement(spoken, { rate: speechRate, interrupt: true, languageCode: activeLanguageCode });
   };
 
-  return (
-    <View style={styles.container}>
+  const content = (
+    <ScrollView
+      ref={scroll}
+      style={styles.scroll}
+      contentContainerStyle={styles.container}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
+      automaticallyAdjustKeyboardInsets
+      removeClippedSubviews={false}
+    >
+      <CameraHeader />
       {/* 1. HEADER & QUICK ACTIONS */}
       <View style={[styles.headerCard, dark && styles.cardDark]}>
         <View style={styles.headerTopRow}>
@@ -337,7 +366,7 @@ export const MedicineAssistantPanel: React.FC = () => {
             <View style={styles.iconCircle}>
               <Pill size={20} color="#FFFFFF" />
             </View>
-            <View style={{ flex: 1 }}>
+            <View style={styles.titleText}>
               <Text style={[styles.headerTitle, dark && styles.textDark]} accessibilityRole="header">
                 Medicine Assistant
               </Text>
@@ -422,13 +451,14 @@ export const MedicineAssistantPanel: React.FC = () => {
 
       {/* ACTIVE DUE VOICE REMINDER BANNER */}
       {activeMedicineReminder && (
-        <View style={styles.activeReminderCard} accessibilityLiveRegion="assertive" accessible>
+        <View style={styles.activeReminderCard} accessibilityLiveRegion="assertive">
           <View style={styles.activeReminderHeader}>
             <Bell size={18} color="#FFFFFF" />
             <Text style={styles.activeReminderTitle}>
               Due Now ({formatDisplayTime(activeMedicineReminder.scheduledTime)})
             </Text>
             <TouchableOpacity
+              style={styles.repeatButton}
               onPress={() => handleSpeakSlot(activeMedicineReminder)}
               accessibilityRole="button"
               accessibilityLabel="Repeat voice reminder"
@@ -473,7 +503,16 @@ export const MedicineAssistantPanel: React.FC = () => {
 
       {/* 2. ADD / EDIT MEDICINE FORM */}
       {showForm && (
-        <View style={styles.sectionCard}>
+        <View
+          style={styles.sectionCard}
+          onLayout={({ nativeEvent }) => {
+            formTop.current = nativeEvent.layout.y;
+            if (scrollToForm.current) {
+              scrollToForm.current = false;
+              scroll.current?.scrollTo({ y: formTop.current, animated: true });
+            }
+          }}
+        >
           <Text style={styles.sectionHeading}>
             {form.editingId ? 'EDIT MEDICINE' : 'ADD NEW MEDICINE'}
           </Text>
@@ -495,7 +534,7 @@ export const MedicineAssistantPanel: React.FC = () => {
           />
 
           <View style={styles.twoColRow}>
-            <View style={styles.halfCol}>
+            <View style={formColumn}>
               <Text style={styles.fieldLabel}>Dosage</Text>
               <TextInput
                 style={styles.input}
@@ -506,7 +545,7 @@ export const MedicineAssistantPanel: React.FC = () => {
                 accessibilityLabel="Dosage"
               />
             </View>
-            <View style={styles.halfCol}>
+            <View style={formColumn}>
               <Text style={styles.fieldLabel}>Pills / Stock</Text>
               <TextInput
                 style={styles.input}
@@ -548,6 +587,7 @@ export const MedicineAssistantPanel: React.FC = () => {
                   <TouchableOpacity
                     key={t}
                     style={styles.timePill}
+                    accessibilityRole="button"
                     onPress={() => handleRemoveTimeSlot(t)}
                     accessibilityLabel={`Remove reminder time ${formatDisplayTime(t)}`}
                   >
@@ -581,6 +621,7 @@ export const MedicineAssistantPanel: React.FC = () => {
           <Text style={styles.fieldLabel}>Duration</Text>
           <View style={styles.chipWrap}>
             <TouchableOpacity
+              accessibilityRole="button" accessibilityState={{ selected: form.isOngoing }}
               style={[styles.choiceChip, form.isOngoing && styles.choiceChipActive]}
               onPress={() => setForm((p) => ({ ...p, isOngoing: true, endDate: '' }))}
             >
@@ -589,6 +630,7 @@ export const MedicineAssistantPanel: React.FC = () => {
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
+              accessibilityRole="button" accessibilityState={{ selected: !form.isOngoing }}
               style={[styles.choiceChip, !form.isOngoing && styles.choiceChipActive]}
               onPress={() => {
                 const days = Math.max(1, parseInt(form.durationDays, 10) || 7);
@@ -606,7 +648,7 @@ export const MedicineAssistantPanel: React.FC = () => {
           </View>
 
           <View style={styles.twoColRow}>
-            <View style={styles.halfCol}>
+            <View style={formColumn}>
               <Text style={styles.fieldLabel}>Start Date (YYYY-MM-DD)</Text>
               <TextInput
                 style={styles.input}
@@ -618,7 +660,7 @@ export const MedicineAssistantPanel: React.FC = () => {
               />
             </View>
             {!form.isOngoing && (
-              <View style={styles.halfCol}>
+              <View style={formColumn}>
                 <Text style={styles.fieldLabel}>Days</Text>
                 <TextInput
                   style={styles.input}
@@ -712,18 +754,20 @@ export const MedicineAssistantPanel: React.FC = () => {
         </View>
       )}
 
+      <CameraViewCanvas />
+
       {/* 3. ADHERENCE & CONSISTENCY STATS */}
       <View style={[styles.sectionCard, dark && styles.cardDark]}>
         <Text style={[styles.sectionHeading, dark && styles.textAccentDark]}>ADHERENCE & CONSISTENCY</Text>
         <View style={styles.statsGrid}>
-          <View style={[styles.statBox, dark && styles.subCardDark]}>
+          <View style={statColumn}>
             <Text style={[styles.statNumber, dark && styles.textAccentDark]}>{adherence.daily.adherencePercent}%</Text>
             <Text style={[styles.statLabel, dark && styles.textDark]}>Today</Text>
             <Text style={[styles.statDetail, dark && styles.textMutedDark]}>
               {adherence.daily.taken} taken • {adherence.daily.pending} pending
             </Text>
           </View>
-          <View style={[styles.statBox, dark && styles.subCardDark]}>
+          <View style={statColumn}>
             <Text style={[styles.statNumber, dark && styles.textAccentDark]}>{adherence.weekly.adherencePercent}%</Text>
             <Text style={[styles.statLabel, dark && styles.textDark]}>7-Day Weekly</Text>
             <Text style={[styles.statDetail, dark && styles.textMutedDark]}>
@@ -806,7 +850,7 @@ export const MedicineAssistantPanel: React.FC = () => {
               return (
                 <View key={slot.slotKey} style={styles.doseCard}>
                   <View style={styles.doseTopRow}>
-                    <View style={{ flex: 1 }}>
+                    <View style={contentColumn}>
                       <Text style={styles.doseTimeText}>
                         {formatDisplayTime(slot.scheduledTime)}
                       </Text>
@@ -879,7 +923,7 @@ export const MedicineAssistantPanel: React.FC = () => {
                 const badge = STATUS_STYLE_MAP[(item.status as MedicineDoseSlot['status']) || 'TAKEN'] || STATUS_STYLE_MAP.TAKEN;
                 return (
                   <View key={item.id} style={styles.historyRow}>
-                    <View style={{ flex: 1 }}>
+                    <View style={contentColumn}>
                       <Text style={styles.historyTitle}>{item.medName} ({item.dosage})</Text>
                       <Text style={styles.historyWhen}>{item.whenText}</Text>
                     </View>
@@ -918,7 +962,7 @@ export const MedicineAssistantPanel: React.FC = () => {
                 : 'Ongoing';
               return (
                 <View key={med.id} style={styles.activeMedCard}>
-                  <View style={styles.activeMedInfo}>
+                  <View style={contentColumn}>
                     <Text style={styles.doseMedTitle}>{med.name}</Text>
                     <Text style={styles.doseSubText}>
                       {med.dosage} • {getFrequencyLabel(med.frequency)} • {med.instructions}
@@ -954,14 +998,37 @@ export const MedicineAssistantPanel: React.FC = () => {
           </View>
         )}
       </View>
-    </View>
+    </ScrollView>
+  );
+
+  return (
+    <>
+      {content}
+      {!isFirstTimeUser && (
+        <View style={styles.tools}>
+          <CameraControlsOverlay />
+          <View style={styles.mic}><VoiceMicButton /></View>
+        </View>
+      )}
+    </>
   );
 };
 
 const styles = StyleSheet.create({
+  scroll: { flex: 1, minHeight: 0 },
   container: {
-    gap: 12,
-    paddingBottom: 24,
+    width: '100%', maxWidth: 572, alignSelf: 'center',
+    paddingHorizontal: 16, paddingTop: 8, paddingBottom: 16, gap: 12,
+  },
+  tools: {
+    width: '100%', maxWidth: 572, alignSelf: 'center',
+    flexDirection: 'row', alignItems: 'center', gap: 12,
+    paddingHorizontal: 16, paddingVertical: 8,
+  },
+  mic: { maxWidth: '33%' },
+  repeatButton: {
+    minWidth: ACCESSIBILITY.minTouchTargetSize, minHeight: ACCESSIBILITY.minTouchTargetSize,
+    alignItems: 'center', justifyContent: 'center',
   },
   headerCard: {
     backgroundColor: '#FAF8F2',
@@ -972,13 +1039,15 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   headerTopRow: {
+    flexWrap: 'wrap',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
   },
+  titleText: { flexShrink: 1, minWidth: 0, paddingRight: 4 },
   titleRow: {
-    flex: 1,
+    flexGrow: 1, maxWidth: '100%',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
@@ -1002,19 +1071,21 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   headerActions: {
+    marginLeft: 'auto',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
   },
   refreshBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: ACCESSIBILITY.minTouchTargetSize,
+    height: ACCESSIBILITY.minTouchTargetSize,
+    borderRadius: ACCESSIBILITY.minTouchTargetSize / 2,
     backgroundColor: COLORS.sageCard,
     alignItems: 'center',
     justifyContent: 'center',
   },
   addBtn: {
+    minHeight: ACCESSIBILITY.minTouchTargetSize, maxWidth: '100%', justifyContent: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
@@ -1024,11 +1095,13 @@ const styles = StyleSheet.create({
     borderRadius: 18,
   },
   addBtnText: {
+    flexShrink: 1,
     color: '#FFFFFF',
     fontSize: 13,
     fontWeight: '800',
   },
   reminderPrefRow: {
+    minHeight: ACCESSIBILITY.minTouchTargetSize, gap: 10,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -1038,16 +1111,19 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   reminderPrefLabelWrap: {
+    flex: 1, minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
   },
   reminderPrefText: {
+    flexShrink: 1,
     color: '#0F172A',
     fontSize: 13,
     fontWeight: '700',
   },
   notifPermBtn: {
+    minHeight: ACCESSIBILITY.minTouchTargetSize, maxWidth: '100%', justifyContent: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -1112,12 +1188,14 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   sectionHeaderRow: {
+    flexWrap: 'wrap',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
   },
   sectionHeading: {
+    maxWidth: '100%',
     color: COLORS.forestGreen,
     fontSize: 12,
     fontWeight: '900',
@@ -1131,11 +1209,11 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   statsGrid: {
+    flexWrap: 'wrap',
     flexDirection: 'row',
     gap: 10,
   },
   statBox: {
-    flex: 1,
     backgroundColor: '#F8FAFC',
     borderRadius: 14,
     borderWidth: 1,
@@ -1183,6 +1261,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   missedHeaderTitle: {
+    flexShrink: 1,
     color: '#991B1B',
     fontSize: 12,
     fontWeight: '900',
@@ -1207,6 +1286,8 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   historyToggleBtn: {
+    marginLeft: 'auto',
+    minHeight: ACCESSIBILITY.minTouchTargetSize, maxWidth: '100%', justifyContent: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
@@ -1216,6 +1297,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   historyToggleText: {
+    flexShrink: 1,
     color: COLORS.forestGreen,
     fontSize: 11.5,
     fontWeight: '800',
@@ -1232,12 +1314,14 @@ const styles = StyleSheet.create({
     gap: 9,
   },
   doseTopRow: {
+    flexWrap: 'wrap',
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
     gap: 8,
   },
   doseTopRight: {
+    marginLeft: 'auto', maxWidth: '100%',
     alignItems: 'flex-end',
     gap: 6,
   },
@@ -1258,18 +1342,20 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   statusBadge: {
+    maxWidth: '100%',
     borderRadius: 8,
     paddingHorizontal: 8,
     paddingVertical: 3,
   },
   statusBadgeText: {
+    textAlign: 'center',
     fontSize: 11,
     fontWeight: '900',
   },
   voiceTestIconBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: ACCESSIBILITY.minTouchTargetSize,
+    height: ACCESSIBILITY.minTouchTargetSize,
+    borderRadius: ACCESSIBILITY.minTouchTargetSize / 2,
     backgroundColor: COLORS.sageCard,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1280,6 +1366,7 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   takenActionBtn: {
+    minHeight: ACCESSIBILITY.minTouchTargetSize, maxWidth: '100%', justifyContent: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
@@ -1289,11 +1376,13 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   doseActionWhiteText: {
+    flexShrink: 1,
     color: '#FFFFFF',
     fontSize: 12,
     fontWeight: '800',
   },
   skipActionBtn: {
+    minHeight: ACCESSIBILITY.minTouchTargetSize, maxWidth: '100%', justifyContent: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
@@ -1303,11 +1392,13 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   doseActionDarkText: {
+    flexShrink: 1,
     color: '#0F172A',
     fontSize: 12,
     fontWeight: '800',
   },
   snoozeActionBtn: {
+    minHeight: ACCESSIBILITY.minTouchTargetSize, maxWidth: '100%', justifyContent: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
@@ -1317,6 +1408,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   snoozeActionText: {
+    flexShrink: 1,
     color: '#5B21B6',
     fontSize: 12,
     fontWeight: '800',
@@ -1329,6 +1421,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   historyRow: {
+    gap: 8,
+    flexWrap: 'wrap',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -1347,6 +1441,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   activeMedCard: {
+    flexWrap: 'wrap',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -1357,9 +1452,7 @@ const styles = StyleSheet.create({
     borderColor: '#E2E8F0',
     padding: 12,
   },
-  activeMedInfo: {
-    flex: 1,
-  },
+  column: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
   medMetaLine: {
     color: COLORS.forestGreen,
     fontSize: 11.5,
@@ -1373,21 +1466,22 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   medIconActions: {
+    marginLeft: 'auto', maxWidth: '100%', flexWrap: 'wrap',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
   },
   editIconBtn: {
-    width: 34,
-    height: 34,
+    width: ACCESSIBILITY.minTouchTargetSize,
+    height: ACCESSIBILITY.minTouchTargetSize,
     borderRadius: 10,
     backgroundColor: COLORS.sageCard,
     alignItems: 'center',
     justifyContent: 'center',
   },
   deleteIconBtn: {
-    width: 34,
-    height: 34,
+    width: ACCESSIBILITY.minTouchTargetSize,
+    height: ACCESSIBILITY.minTouchTargetSize,
     borderRadius: 10,
     backgroundColor: '#FFE4E6',
     alignItems: 'center',
@@ -1399,6 +1493,7 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   emptyTitle: {
+    textAlign: 'center',
     color: '#334155',
     fontSize: 14,
     fontWeight: '800',
@@ -1426,6 +1521,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   input: {
+    minHeight: ACCESSIBILITY.minTouchTargetSize, minWidth: 0,
     backgroundColor: '#F8FAFC',
     borderWidth: 1,
     borderColor: '#CBD5E1',
@@ -1437,11 +1533,11 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   twoColRow: {
+    flexWrap: 'wrap',
     flexDirection: 'row',
     gap: 8,
   },
-  halfCol: {
-    flex: 1,
+  fieldGroup: {
     gap: 4,
   },
   chipWrap: {
@@ -1450,6 +1546,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   choiceChip: {
+    minHeight: ACCESSIBILITY.minTouchTargetSize, maxWidth: '100%', justifyContent: 'center',
     backgroundColor: '#F1F5F9',
     borderWidth: 1,
     borderColor: '#CBD5E1',
@@ -1462,6 +1559,7 @@ const styles = StyleSheet.create({
     borderColor: COLORS.forestGreen,
   },
   choiceChipText: {
+    flexShrink: 1,
     color: '#0F172A',
     fontSize: 12,
     fontWeight: '700',
@@ -1470,6 +1568,7 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   timePill: {
+    minHeight: ACCESSIBILITY.minTouchTargetSize, maxWidth: '100%', justifyContent: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
@@ -1479,6 +1578,7 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
   },
   timePillText: {
+    flexShrink: 1,
     color: COLORS.forestGreen,
     fontSize: 12,
     fontWeight: '800',
@@ -1489,20 +1589,22 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   smallAddBtn: {
-    width: 40,
-    height: 40,
+    width: ACCESSIBILITY.minTouchTargetSize,
+    height: ACCESSIBILITY.minTouchTargetSize,
     borderRadius: 10,
     backgroundColor: COLORS.forestGreen,
     alignItems: 'center',
     justifyContent: 'center',
   },
   formButtonsRow: {
+    flexWrap: 'wrap',
     flexDirection: 'row',
     gap: 8,
     marginTop: 6,
   },
   cancelBtn: {
-    flex: 1,
+    minHeight: ACCESSIBILITY.minTouchTargetSize, maxWidth: '100%', justifyContent: 'center',
+    flexGrow: 1, paddingHorizontal: 10,
     backgroundColor: '#E2E8F0',
     paddingVertical: 11,
     borderRadius: 12,
@@ -1514,7 +1616,8 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   saveBtn: {
-    flex: 2,
+    minHeight: ACCESSIBILITY.minTouchTargetSize, maxWidth: '100%',
+    flexGrow: 2, paddingHorizontal: 10,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1524,6 +1627,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   saveBtnText: {
+    flexShrink: 1,
     color: '#FFFFFF',
     fontSize: 13.5,
     fontWeight: '900',

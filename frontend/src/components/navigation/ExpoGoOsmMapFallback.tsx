@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Image,
+  type GestureResponderEvent,
   LayoutChangeEvent,
   PanResponder,
   StyleSheet,
@@ -9,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import Svg, { Circle, Path, Polyline } from 'react-native-svg';
+import { TILE_SIZE, MIN_ZOOM, clampZoom, rasterTile } from '../../services/navigation/mapTiles';
 import { puneMapCenter, type InteractiveMapModel, type MapCoordinate } from '../../services/navigation/mapModel';
 import { triggerSelectionHaptic } from '../../utils/hapticUtils';
 
@@ -20,6 +22,7 @@ export interface ZoomDeltaSignal {
 interface ExpoGoOsmMapFallbackProps {
   model: InteractiveMapModel;
   followUser?: boolean;
+  onMapGesture?: () => void;
   recenterSignal?: number;
   fitRouteSignal?: number;
   zoomDeltaSignal?: ZoomDeltaSignal;
@@ -28,13 +31,26 @@ interface ExpoGoOsmMapFallbackProps {
   onSelectFacility?: (facilityId: string) => void;
 }
 
-const TILE_SIZE = 256;
-const MIN_ZOOM = 4;
-const MAX_ZOOM = 18;
 const TILE_HEADERS = {
   'User-Agent': 'NAVIDOOR/1.0 (https://github.com/rahulYUV/NAVIDOOR; pedestrian-navigation)',
 };
-const OSM_FR_SUBDOMAINS = ['a', 'b', 'c'] as const;
+
+function StreetTile({ x, y, zoom }: { x: number; y: number; zoom: number }) {
+  const [retry, setRetry] = useState(0);
+  const tile = rasterTile(x, y, zoom, retry);
+  if (retry > 2) {
+    return <Text style={styles.tileError}>Map unavailable</Text>;
+  }
+  return (
+    <Image
+      key={tile.uri}
+      source={{ uri: tile.uri, headers: TILE_HEADERS }}
+      onError={() => setRetry(retry + 1)}
+      fadeDuration={0}
+      style={{ position: 'absolute', left: tile.left, top: tile.top, width: tile.size, height: tile.size }}
+    />
+  );
+}
 
 const FACILITY_BADGES: Record<string, { code: string; color: string }> = {
   hospital: { code: 'H', color: '#DC2626' },
@@ -48,10 +64,6 @@ const FACILITY_BADGES: Record<string, { code: string; color: string }> = {
   railway_station: { code: 'T', color: '#7C3AED' },
   public_building: { code: 'G', color: '#0F766E' },
 };
-
-function clampZoom(z: number): number {
-  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(z)));
-}
 
 function clampLat(lat: number): number {
   return Math.max(-85.0511, Math.min(85.0511, lat));
@@ -128,7 +140,8 @@ function buildHeadingBeamPath(cx: number, cy: number, headingDeg: number, radius
 function chooseZoomAndCenter(
   model: InteractiveMapModel,
   width: number,
-  height: number
+  height: number,
+  fitRoute: boolean,
 ): { center: MapCoordinate; zoom: number } {
   const pts: MapCoordinate[] = [];
   for (const r of model.alternateRoutes) pts.push(...r.coordinates);
@@ -145,7 +158,7 @@ function chooseZoomAndCenter(
     return { center: puneMapCenter, zoom: 12 };
   }
 
-  if (pts.length === 1 || model.navigationStatus === 'NAVIGATING') {
+  if (pts.length === 1 || (!fitRoute && model.navigationStatus === 'NAVIGATING')) {
     const focus = model.currentPosition || model.customOriginCoordinate || pts[0];
     return { center: focus, zoom: model.navigationStatus === 'NAVIGATING' ? 16 : 15 };
   }
@@ -163,9 +176,9 @@ function chooseZoomAndCenter(
 
   const center: MapCoordinate = [(minLon + maxLon) / 2, (minLat + maxLat) / 2];
   const usableW = Math.max(120, width - 80);
-  const usableH = Math.max(120, height - 220);
+  const usableH = Math.max(60, height - 120);
 
-  for (let z = 17; z >= 4; z--) {
+  for (let z = 17; z >= MIN_ZOOM; z--) {
     const dx = Math.abs(lonToWorldX(maxLon, z) - lonToWorldX(minLon, z));
     const dy = Math.abs(latToWorldY(minLat, z) - latToWorldY(maxLat, z));
     if (dx <= usableW && dy <= usableH) {
@@ -179,6 +192,7 @@ function chooseZoomAndCenter(
 export const ExpoGoOsmMapFallback: React.FC<ExpoGoOsmMapFallbackProps> = ({
   model,
   followUser = true,
+  onMapGesture,
   recenterSignal = 0,
   fitRouteSignal = 0,
   zoomDeltaSignal,
@@ -186,10 +200,9 @@ export const ExpoGoOsmMapFallback: React.FC<ExpoGoOsmMapFallbackProps> = ({
   onSelectRoute,
   onSelectFacility,
 }) => {
-  const [size, setSize] = useState({ width: 390, height: 760 });
+  const [size, setSize] = useState({ width: 0, height: 0 });
   const [manualCenter, setManualCenter] = useState<MapCoordinate | null>(null);
   const [manualZoom, setManualZoom] = useState<number | null>(null);
-  const [useSecondaryTiles, setUseSecondaryTiles] = useState(false);
 
   const handleLayout = (e: LayoutChangeEvent) => {
     const { width, height } = e.nativeEvent.layout;
@@ -199,16 +212,14 @@ export const ExpoGoOsmMapFallback: React.FC<ExpoGoOsmMapFallbackProps> = ({
   };
 
   const autoView = useMemo(
-    () => chooseZoomAndCenter(model, size.width, size.height),
-    [model, size.width, size.height]
+    () => chooseZoomAndCenter(model, size.width, size.height, !followUser && fitRouteSignal > 0),
+    [model, size.width, size.height, followUser, fitRouteSignal]
   );
 
   useEffect(() => {
-    if (recenterSignal > 0 || fitRouteSignal > 0) {
-      setManualCenter(null);
-      setManualZoom(null);
-    }
-  }, [recenterSignal, fitRouteSignal]);
+    setManualCenter(null);
+    setManualZoom(null);
+  }, [recenterSignal, fitRouteSignal, model.navigationStatus]);
 
   useEffect(() => {
     if (followUser && model.navigationStatus === 'NAVIGATING' && model.currentPosition) {
@@ -238,6 +249,7 @@ export const ExpoGoOsmMapFallback: React.FC<ExpoGoOsmMapFallbackProps> = ({
       onMoveShouldSetPanResponder: (evt, g) =>
         evt.nativeEvent.touches.length >= 2 || Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4,
       onPanResponderGrant: (evt) => {
+        onMapGesture?.();
         dragStartRef.current = { ...viewStateRef.current };
         pinchBaseDistRef.current = null;
         didMoveRef.current = evt.nativeEvent.touches.length >= 2;
@@ -259,12 +271,8 @@ export const ExpoGoOsmMapFallback: React.FC<ExpoGoOsmMapFallbackProps> = ({
             return;
           }
           const deltaZoom = Math.round(Math.log2(Math.max(0.25, dist / pinchBaseDistRef.current)));
-          if (deltaZoom !== 0) {
-            const nextZ = clampZoom(pinchBaseZoomRef.current + deltaZoom);
-            if (nextZ !== viewStateRef.current.zoom) {
-              setManualZoom(nextZ);
-            }
-          }
+          const nextZ = clampZoom(pinchBaseZoomRef.current + deltaZoom);
+          if (nextZ !== viewStateRef.current.zoom) setManualZoom(nextZ);
           return;
         }
         if (!dragStartRef.current) return;
@@ -287,24 +295,28 @@ export const ExpoGoOsmMapFallback: React.FC<ExpoGoOsmMapFallbackProps> = ({
     })
   ).current;
 
-  const handleTouchStart = () => {
-    didMoveRef.current = false;
+  const handleTouchStart = (event: GestureResponderEvent) => {
+    didMoveRef.current = event.nativeEvent.touches.length > 1;
   };
 
   const handleEmptyMapDoubleTap = () => {
     if (didMoveRef.current) {
-      didMoveRef.current = false;
       lastTapAtRef.current = 0;
       return;
     }
     const now = Date.now();
     if (now - lastTapAtRef.current < 280) {
       lastTapAtRef.current = 0;
+      onMapGesture?.();
       setManualZoom((prev) => clampZoom((prev ?? viewStateRef.current.zoom) + 1));
     } else {
       lastTapAtRef.current = now;
     }
   };
+
+  if (!size.width || !size.height) {
+    return <View style={styles.container} onLayout={handleLayout} />;
+  }
 
   const centerWorldX = lonToWorldX(center[0], zoom);
   const centerWorldY = latToWorldY(center[1], zoom);
@@ -318,25 +330,23 @@ export const ExpoGoOsmMapFallback: React.FC<ExpoGoOsmMapFallbackProps> = ({
 
   const maxTileIdx = Math.pow(2, zoom) - 1;
   const startTileX = Math.floor(topLeftWorldX / TILE_SIZE);
-  const endTileX = Math.floor((topLeftWorldX + size.width) / TILE_SIZE);
+  const endTileX = Math.ceil((topLeftWorldX + size.width) / TILE_SIZE) - 1;
   const startTileY = Math.max(0, Math.floor(topLeftWorldY / TILE_SIZE));
-  const endTileY = Math.min(maxTileIdx, Math.floor((topLeftWorldY + size.height) / TILE_SIZE));
+  const endTileY = Math.min(maxTileIdx, Math.ceil((topLeftWorldY + size.height) / TILE_SIZE) - 1);
 
-  const tiles: Array<{ key: string; left: number; top: number; uri: string }> = [];
+  const tiles: React.ReactNode[] = [];
   const tileCount = Math.pow(2, zoom);
   for (let ty = startTileY; ty <= endTileY; ty++) {
     for (let tx = startTileX; tx <= endTileX; tx++) {
       const wrappedTx = ((tx % tileCount) + tileCount) % tileCount;
-      const sub = OSM_FR_SUBDOMAINS[Math.abs(wrappedTx + ty) % OSM_FR_SUBDOMAINS.length];
-      const uri = useSecondaryTiles
-        ? `https://${sub}.tile.openstreetmap.fr/osmfr/${zoom}/${wrappedTx}/${ty}.png`
-        : `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${zoom}/${ty}/${wrappedTx}`;
-      tiles.push({
-        key: `${useSecondaryTiles ? 'osmfr' : 'esri'}-${zoom}-${wrappedTx}-${ty}`,
-        left: tx * TILE_SIZE - topLeftWorldX,
-        top: ty * TILE_SIZE - topLeftWorldY,
-        uri,
-      });
+      tiles.push(
+        <View
+          key={`${zoom}-${tx}-${ty}`}
+          style={[styles.tile, { left: tx * TILE_SIZE - topLeftWorldX, top: ty * TILE_SIZE - topLeftWorldY }]}
+        >
+          <StreetTile x={wrappedTx} y={ty} zoom={zoom} />
+        </View>,
+      );
     }
   }
 
@@ -366,31 +376,14 @@ export const ExpoGoOsmMapFallback: React.FC<ExpoGoOsmMapFallbackProps> = ({
       onTouchEnd={handleEmptyMapDoubleTap}
       {...panResponder.panHandlers}
     >
-      {/* Keyless Street Map Tiles (Esri World Street Map / OSM France fallback) */}
+      {/* Street tiles and markers use the same viewport projection. */}
       <View
         style={StyleSheet.absoluteFill}
         pointerEvents="none"
         importantForAccessibility="no-hide-descendants"
         accessibilityElementsHidden
       >
-        {tiles.map((tile) => (
-          <Image
-            key={tile.key}
-            source={{ uri: tile.uri, headers: TILE_HEADERS }}
-            onError={() => {
-              if (!useSecondaryTiles) {
-                setUseSecondaryTiles(true);
-              }
-            }}
-            style={{
-              position: 'absolute',
-              left: tile.left,
-              top: tile.top,
-              width: TILE_SIZE,
-              height: TILE_SIZE,
-            }}
-          />
-        ))}
+        {tiles}
       </View>
 
       {/* Road-Following Route Polylines, Heading Beam & Live Markers */}
@@ -680,7 +673,7 @@ export const ExpoGoOsmMapFallback: React.FC<ExpoGoOsmMapFallbackProps> = ({
         </View>
         <View style={styles.attribution}>
           <Text style={styles.attributionText}>
-            {useSecondaryTiles ? '© OSM France' : '© Esri World Street Map'}
+            © OpenStreetMap contributors
           </Text>
         </View>
       </View>
@@ -853,10 +846,13 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     fontWeight: '800',
   },
+  tile: { position: 'absolute', width: TILE_SIZE, height: TILE_SIZE, overflow: 'hidden' },
+  tileError: { alignSelf: 'center', marginTop: 32, color: '#475569', fontWeight: '600' },
   bottomMetaRow: {
     position: 'absolute',
     left: 8,
-    bottom: 8,
+    right: 8,
+    bottom: 4,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
@@ -882,6 +878,7 @@ const styles = StyleSheet.create({
     borderColor: '#0F172A',
   },
   attribution: {
+    flexShrink: 1,
     backgroundColor: 'rgba(255,255,255,0.85)',
     paddingHorizontal: 6,
     paddingVertical: 3,
