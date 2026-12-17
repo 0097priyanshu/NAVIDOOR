@@ -81,7 +81,7 @@ Follow a module link to its implementation. The last two rows cover services sha
 | 5 | [Reading assistant](ocr/README.md) | Reads signs, documents and labels. The [reader](frontend/src/components/camera/CapturedPhotoPreviewModal.tsx) lets users replay or step through sentences. |
 | 6 | [Transit assistant](frontend/src/components/camera/CameraViewCanvas.tsx) | Uses camera detection and text recognition to help interpret bus boards. |
 | 7 | [Voice assistant](frontend/src/hooks/useContinuousVoiceLoop.ts) | Listens for commands, looks up saved medicines, handles route choices and answers questions. |
-| 8 | [SOS](frontend/src/components/sos/SOSModal.tsx), [Medical ID](frontend/src/components/overlays/panels/MedicalInfoPanel.tsx) and [Family](frontend/src/components/family/) | Three taps within 850 ms trigger SOS. Family tools include QR pairing, location and activity views. |
+| 8 | [SOS](frontend/src/components/sos/SOSModal.tsx), [Medical ID](frontend/src/components/overlays/panels/MedicalInfoPanel.tsx) and [Family](frontend/src/components/family/) | Triple-tap anywhere within `425 ms` triggers SOS; double-tap anywhere (or tap Emergency Call) opens a double-tap-confirmed native `tel:` call to the primary family contact. Family tools include QR pairing, location and activity views. |
 | 9 | [Database and sync](frontend/src/services/offlineSyncService.ts) | Caches snapshots and retries queued changes when connectivity returns. |
 | 10 | [Service management](backend/index.js) | Starts and stops backend-managed vision and OCR processes as camera needs change. |
 

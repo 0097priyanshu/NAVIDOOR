@@ -40,7 +40,14 @@ export const EmergencyPanel = () => {
     setCallingContact(null);
     setVoiceState('idle');
     try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy); } catch (e) {}
-    setActiveCall({ name, phone });
+    const sanitizedPhone = phone.replace(/[^+\d]/g, '');
+    if (sanitizedPhone) {
+      Linking.openURL(`tel:${sanitizedPhone}`).catch(() => {
+        speak(`Could not open phone dialer for ${name}.`);
+      });
+    } else {
+      speak(`No valid phone number saved for ${name}.`);
+    }
   };
 
   const cancelCall = () => {
@@ -59,7 +66,14 @@ export const EmergencyPanel = () => {
       const name = (autoText || '').trim();
       if (name) {
         setVoiceState('idle');
-        initiateCallConfirm(name, '+1 (555) 000-0000');
+        const matched =
+          emergencyContacts.find((c) => c.name.toLowerCase().includes(name.toLowerCase())) ||
+          emergencyContacts[0];
+        if (matched) {
+          initiateCallConfirm(matched.name, matched.phone);
+        } else {
+          speak('No emergency contact phone number saved.');
+        }
       } else {
         setVoiceState('idle');
         speak('I did not catch a name. Cancelled.');

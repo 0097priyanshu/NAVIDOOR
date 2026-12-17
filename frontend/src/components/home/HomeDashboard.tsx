@@ -22,6 +22,7 @@ import {
   MapPin,
   Mic,
   Navigation,
+  Phone,
   Pill,
   Settings,
   Sun,
@@ -89,6 +90,11 @@ export const HomeDashboard: React.FC = () => {
     isFirstTimeUser,
     setProfileOpen,
     triggerSosAlert,
+    triggerEmergencyCallConfirm,
+    suppressGlobalSosTaps,
+    emergencyContacts,
+    familyConnectedUserData,
+    familyConnectedUserPhone,
     isVoiceLoopActive,
     toggleVoiceLoop,
     voiceState,
@@ -110,6 +116,12 @@ export const HomeDashboard: React.FC = () => {
   const [showAllModules, setShowAllModules] = useState(false);
   const [backendOnline, setBackendOnline] = useState(false);
   const insets = useSafeAreaInsets();
+  const primaryContact = emergencyContacts.find((c) => c.isPrimary) || emergencyContacts[0];
+  const callTargetName =
+    primaryContact?.name ||
+    familyConnectedUserData?.userName ||
+    familyConnectedUserData?.name ||
+    'Family Member';
   const bottomScrollPad = FOOTER_NAV_BASE_HEIGHT + Math.max(insets.bottom, Platform.OS === 'web' ? 6 : 8) + 22;
 
   useEffect(() => {
@@ -351,6 +363,25 @@ export const HomeDashboard: React.FC = () => {
             })}
           </View>
         )}
+
+        {/* 5.5 EMERGENCY CALL BAR */}
+        <TouchableOpacity
+          style={[styles.callBar, dark && styles.callBarDark]}
+          onPress={() => {
+            suppressGlobalSosTaps(1500);
+            triggerEmergencyCallConfirm();
+          }}
+          activeOpacity={0.88}
+          accessibilityLabel={`Emergency Call ${callTargetName}`}
+          accessibilityHint="Opens emergency call confirmation. Double tap to dial."
+          accessibilityRole="button"
+        >
+          <View style={styles.sosLeftGroup}>
+            <Phone size={20} color="#FFFFFF" />
+            <Text style={styles.sosBarText}>Emergency Call</Text>
+          </View>
+          <ChevronRight size={20} color="#FFFFFF" />
+        </TouchableOpacity>
 
         {/* 6. EMERGENCY SOS ACTION BAR */}
         <TouchableOpacity
@@ -652,5 +683,24 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '900',
     letterSpacing: 0.3,
+  },
+  callBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: COLORS.forestGreen,
+    borderRadius: 18,
+    paddingVertical: 14,
+    paddingHorizontal: 18,
+    minHeight: 54,
+    marginBottom: 10,
+    shadowColor: '#0F2E27',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.2,
+    shadowRadius: 8,
+    elevation: 4,
+  },
+  callBarDark: {
+    backgroundColor: '#1F5649',
   },
 });
