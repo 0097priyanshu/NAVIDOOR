@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import * as maplibregl from 'maplibre-gl';
-import type { GeoJSONSource, MapLayerMouseEvent, StyleSpecification } from 'maplibre-gl';
+import type { GeoJSONSource, MapLayerMouseEvent } from 'maplibre-gl';
 import type { Feature, FeatureCollection, LineString, Point } from 'geojson';
+import { MAP_STYLE_URL, OSM_RASTER_STYLE, MIN_ZOOM, MAX_ZOOM } from '../../services/navigation/mapTiles';
 import { puneMapCenter, type InteractiveMapModel, type MapCoordinate } from '../../services/navigation/mapModel';
 import type { NavigationStatus } from '../../services/navigation/navMachine';
 
@@ -13,32 +14,6 @@ interface MapFeatureProperties {
   candidateIndex?: number;
   facilityId?: string;
 }
-
-const OPENFREEMAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
-const CONFIGURED_STYLE_URL = process.env.EXPO_PUBLIC_MAP_STYLE_URL?.trim() || OPENFREEMAP_STYLE_URL;
-
-const OSM_RASTER_STYLE: StyleSpecification = {
-  version: 8,
-  sources: {
-    osm: {
-      type: 'raster',
-      tiles: [
-        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-      ],
-      tileSize: 256,
-      attribution: '© Esri, OpenStreetMap contributors',
-    },
-  },
-  layers: [
-    {
-      id: 'osm-tiles',
-      type: 'raster',
-      source: 'osm',
-      minzoom: 0,
-      maxzoom: 19,
-    },
-  ],
-};
 
 const SOURCE_ID = 'navigation-map-data';
 
@@ -55,8 +30,8 @@ function ensureMapLibreWebCss(): void {
     .maplibregl-ctrl-bottom-left, .maplibregl-ctrl-bottom-right, .maplibregl-ctrl-top-right, .maplibregl-ctrl-top-left {
       position: absolute; pointer-events: none; z-index: 2;
     }
-    .maplibregl-ctrl-bottom-left { bottom: 84px; left: 6px; }
-    .maplibregl-ctrl-bottom-right { bottom: 84px; right: 6px; }
+    .maplibregl-ctrl-bottom-left { bottom: 3px; left: 6px; }
+    .maplibregl-ctrl-bottom-right { bottom: 3px; right: 6px; }
     .maplibregl-ctrl-top-right { top: 0; right: 0; }
     .maplibregl-ctrl { clear: both; pointer-events: auto; transform: translate(0); }
     .maplibregl-ctrl-attrib { background: rgba(255,255,255,0.85); padding: 0 5px; border-radius: 4px; font-size: 9px; color: #334155; }
@@ -132,6 +107,7 @@ export interface ZoomDeltaSignal {
 export interface NavigationMapViewProps {
   model: InteractiveMapModel;
   followUser?: boolean;
+  onMapGesture?: () => void;
   recenterSignal?: number;
   fitRouteSignal?: number;
   zoomDeltaSignal?: ZoomDeltaSignal;
@@ -412,6 +388,7 @@ function addNavigationLayers(map: maplibregl.Map, data: FeatureCollection<LineSt
 export default function NavigationMapView({
   model,
   followUser = true,
+  onMapGesture,
   recenterSignal = 0,
   fitRouteSignal = 0,
   zoomDeltaSignal,
@@ -474,11 +451,11 @@ export default function NavigationMapView({
     const bounds = new maplibregl.LngLatBounds(pts[0], pts[0]);
     for (const pt of pts) bounds.extend(pt);
     map.fitBounds(bounds, {
-      padding: { top: 145, right: 44, bottom: 260, left: 44 },
+      padding: { top: 28, right: 32, bottom: Math.min(100, map.getContainer().clientHeight / 3), left: 32 },
+      pitch: 0, bearing: 0,
       duration: 380,
       maxZoom: 17,
     });
-    map.easeTo({ pitch: 0, bearing: 0, duration: 200 });
   };
 
   useEffect(() => {
@@ -514,15 +491,20 @@ export default function NavigationMapView({
       ensureMapLibreWebCss();
       const map = new maplibregl.Map({
         container,
-        style: CONFIGURED_STYLE_URL,
+        style: MAP_STYLE_URL,
         center: initialCenter,
         zoom: hasRealCenter ? 16 : 12,
-        attributionControl: { compact: true },
+        minZoom: MIN_ZOOM,
+        maxZoom: MAX_ZOOM,
+        attributionControl: { compact: false },
         touchZoomRotate: true,
         dragPan: true,
         cooperativeGestures: false,
       });
       mapRef.current = map;
+      map.on('movestart', event => {
+        if (event.originalEvent) onMapGesture?.();
+      });
 
       // Fallback quickly to OSM raster tiles if vector style stalls on mobile cellular networks
       styleTimeoutId = setTimeout(() => {
@@ -669,6 +651,7 @@ export default function NavigationMapView({
     if (!map || !mapLoadedRef.current) return;
     applyDynamicStyleDecluttering(map, model.navigationStatus);
     addNavigationLayers(map, data);
+    if (!followUser) return;
 
     const isNavigating = model.navigationStatus === 'NAVIGATING';
     if ((model.candidatePins.length > 0 && model.routeCoordinates.length === 0) ||
@@ -676,7 +659,7 @@ export default function NavigationMapView({
       fitBoundsToModel(map, model);
     } else if (!isNavigating && (model.facilities?.length || 0) > 0 && model.routeCoordinates.length === 0) {
       fitBoundsToModel(map, model);
-    } else if (followUser && model.currentPosition) {
+    } else if (model.currentPosition) {
       map.easeTo({
         center: model.currentPosition,
         zoom: isNavigating ? 17 : Math.max(map.getZoom(), 15.8),
@@ -684,8 +667,6 @@ export default function NavigationMapView({
         bearing: isNavigating && model.userHeading !== null ? model.userHeading : 0,
         duration: 300,
       });
-    } else if (model.routeCoordinates.length >= 2) {
-      fitBoundsToModel(map, model);
     }
   }, [
     data,

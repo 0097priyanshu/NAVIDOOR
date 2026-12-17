@@ -96,7 +96,7 @@ export const RotatingAIModeWheel: React.FC = () => {
   };
 
   return (
-    <View style={styles.barRoot} pointerEvents="box-none">
+    <View style={activeMode === 'medicine' || activeMode === 'navigate' ? styles.inlineBar : styles.barRoot} pointerEvents="box-none">
       <View
         style={[
           styles.barSurface,
@@ -164,6 +164,7 @@ export const RotatingAIModeWheel: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
+  inlineBar: { alignItems: 'center' },
   barRoot: {
     position: 'absolute',
     bottom: 0,

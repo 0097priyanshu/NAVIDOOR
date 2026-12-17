@@ -2,7 +2,7 @@ import React from 'react';
 import { View, StyleSheet, TouchableOpacity, Platform, Text, useColorScheme } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { AlertCircle, ArrowLeft, Phone, User } from 'lucide-react-native';
-import { COLORS } from '../../theme/designSystem';
+import { ACCESSIBILITY, COLORS } from '../../theme/designSystem';
 import { triggerSelectionHaptic, triggerWarningHaptic } from '../../utils/hapticUtils';
 
 export const CameraHeader: React.FC = () => {
@@ -22,14 +22,15 @@ export const CameraHeader: React.FC = () => {
 
   if (isFirstTimeUser) return null;
 
+  const inline = activeMode === 'medicine' || activeMode === 'navigate';
   return (
-    <View style={styles.headerContainer} accessibilityRole="header" pointerEvents="box-none">
+    <View style={[inline ? styles.inlineHeader : styles.headerContainer, activeMode === 'navigate' && styles.mapHeader]} accessibilityRole="header" pointerEvents="box-none">
       {activeMode !== 'home' && (
-        <View style={styles.headerRow} pointerEvents="box-none">
+        <View style={[styles.headerRow, inline && styles.inlineRow]} pointerEvents="box-none">
           {/* Top-Left: Back navigation + Emergency SOS */}
-          <View style={styles.leftActionsGroup}>
+          <View style={[styles.leftActionsGroup, inline && styles.flexible]}>
             <TouchableOpacity
-              style={[styles.backPillBtn, dark && styles.backPillBtnDark]}
+              style={[styles.backPillBtn, inline && styles.inlineBack, dark && styles.backPillBtnDark]}
               onPress={() => {
                 triggerSelectionHaptic();
                 goBackMode();
@@ -39,11 +40,11 @@ export const CameraHeader: React.FC = () => {
               accessibilityRole="button"
             >
               <ArrowLeft size={18} color={dark ? '#F1F1ED' : COLORS.forestGreenDark} strokeWidth={2.5} />
-              <Text style={[styles.backPillText, dark && styles.backPillTextDark]}>Back</Text>
+              <Text style={[styles.backPillText, inline && styles.flexible, dark && styles.backPillTextDark]}>Back</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={styles.sosCircleFab}
+              style={[styles.sosCircleFab, inline && styles.inlineTarget]}
               onPress={() => {
                 triggerWarningHaptic();
                 triggerSosAlert();
@@ -56,7 +57,7 @@ export const CameraHeader: React.FC = () => {
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={styles.callCircleFab}
+              style={[styles.callCircleFab, inline && styles.inlineTarget]}
               onPress={() => {
                 suppressGlobalSosTaps(1500);
                 triggerEmergencyCallConfirm();
@@ -90,6 +91,16 @@ export const CameraHeader: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
+  mapHeader: { width: '100%', maxWidth: 600, alignSelf: 'center', paddingHorizontal: 14, paddingTop: 8 },
+  inlineHeader: { paddingVertical: 4 },
+  flexible: { flexShrink: 1, minWidth: 0 },
+  inlineRow: { gap: 8 },
+  inlineTarget: {
+    width: ACCESSIBILITY.minTouchTargetSize,
+    height: ACCESSIBILITY.minTouchTargetSize,
+    borderRadius: ACCESSIBILITY.minTouchTargetSize / 2,
+  },
+  inlineBack: { height: 'auto', minHeight: ACCESSIBILITY.minTouchTargetSize, paddingHorizontal: 10, flexShrink: 1 },
   headerContainer: {
     position: 'absolute',
     top: Platform.OS === 'ios' ? 52 : (Platform.OS === 'android' ? 36 : 16),

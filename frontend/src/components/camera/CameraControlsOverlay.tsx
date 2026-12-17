@@ -2,6 +2,7 @@ import React from 'react';
 import { View, StyleSheet, TouchableOpacity, Text, Dimensions, Platform } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { Zap, ZapOff, RefreshCw, Volume2 } from 'lucide-react-native';
+import { ACCESSIBILITY } from '../../theme/designSystem';
 import * as Haptics from 'expo-haptics';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -60,48 +61,49 @@ export const CameraControlsOverlay: React.FC = () => {
     }
   };
 
+  const inline = activeMode === 'medicine';
   const iconSize = isNarrowScreen ? 16 : 19;
 
   return (
-    <View style={styles.accessibleOverlayContainer} pointerEvents="box-none">
+    <View style={inline ? styles.inlineControls : styles.accessibleOverlayContainer} pointerEvents="box-none">
       {/* UBER CYAN MONOCHROME TOP UTILITY ACTION BAR */}
       <View style={styles.topUtilityBar} pointerEvents="box-none">
         {/* 1. Flashlight Light Mode Toggle */}
         <TouchableOpacity
-          style={[styles.utilityPill, torchOn && styles.utilityPillActiveTorch]}
+          style={[styles.utilityPill, inline && styles.inlinePill, torchOn && styles.utilityPillActiveTorch]}
           onPress={handleTorchPress}
           accessibilityLabel={torchOn ? 'Flashlight is ON. Tap to turn off flashlight.' : 'Flashlight is OFF. Tap to illuminate environment.'}
           accessibilityHint="Toggles camera flashlight for scanning in low light"
           accessibilityRole="button"
         >
           {torchOn ? <Zap size={iconSize} color="#F59E0B" /> : <ZapOff size={iconSize} color="#FFFFFF" />}
-          <Text style={[styles.utilityPillText, torchOn && styles.utilityPillTextTorch]}>
+          <Text style={[styles.utilityPillText, inline && styles.inlineLabel, torchOn && styles.utilityPillTextTorch]}>
             LIGHT
           </Text>
         </TouchableOpacity>
 
         {/* 2. Rear / Front Camera Facing Toggle */}
         <TouchableOpacity
-          style={styles.utilityPill}
+          style={[styles.utilityPill, inline && styles.inlinePill]}
           onPress={handleCameraFlipPress}
           accessibilityLabel={`Camera pointing ${cameraFacing === 'back' ? 'outward to environment' : 'towards user'}. Tap to switch camera.`}
           accessibilityHint="Switches between rear environment camera and front self camera"
           accessibilityRole="button"
         >
           <RefreshCw size={iconSize} color="#FFFFFF" />
-          <Text style={styles.utilityPillText}>FLIP</Text>
+          <Text style={[styles.utilityPillText, inline && styles.inlineLabel]}>FLIP</Text>
         </TouchableOpacity>
 
         {/* 3. Repeat Speech / Read Out Loud */}
         <TouchableOpacity
-          style={styles.utilityPill}
+          style={[styles.utilityPill, inline && styles.inlinePill]}
           onPress={handleRepeatSpeechPress}
           accessibilityLabel="Repeat audio announcement out loud"
           accessibilityHint="Re-reads the last scene description or obstacle info"
           accessibilityRole="button"
         >
           <Volume2 size={iconSize} color="#FFFFFF" />
-          <Text style={styles.utilityPillText}>REPEAT</Text>
+          <Text style={[styles.utilityPillText, inline && styles.inlineLabel]}>REPEAT</Text>
         </TouchableOpacity>
       </View>
     </View>
@@ -109,6 +111,12 @@ export const CameraControlsOverlay: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
+  inlineControls: { flex: 1, minWidth: 0 },
+  inlinePill: {
+    flexDirection: 'column', minWidth: 0, height: 'auto', minHeight: ACCESSIBILITY.minTouchTargetSize,
+    paddingHorizontal: 2, paddingVertical: 8, alignSelf: 'stretch',
+  },
+  inlineLabel: { textAlign: 'center', maxWidth: '100%' },
   accessibleOverlayContainer: {
     position: 'absolute',
     top: 0,

@@ -3,9 +3,10 @@ import { StyleSheet, Text, View } from 'react-native';
 import type {
   CameraRef,
   FilterSpecification,
-  StyleSpecification,
+  ViewStateChangeEvent,
 } from '@maplibre/maplibre-react-native';
 import type { Feature, FeatureCollection, GeoJsonProperties, LineString, Point } from 'geojson';
+import { MAP_STYLE_URL, OSM_RASTER_STYLE, MIN_ZOOM, MAX_ZOOM, clampZoom } from '../../services/navigation/mapTiles';
 import { puneMapCenter, type InteractiveMapModel, type MapCoordinate } from '../../services/navigation/mapModel';
 import { getNativeMapLibre } from './mapLibreRuntime';
 import { ExpoGoOsmMapFallback, type ZoomDeltaSignal } from './ExpoGoOsmMapFallback';
@@ -17,32 +18,6 @@ interface MapFeatureProperties {
   candidateIndex?: number;
 }
 
-const OPENFREEMAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
-const CONFIGURED_STYLE_URL = process.env.EXPO_PUBLIC_MAP_STYLE_URL?.trim() || OPENFREEMAP_STYLE_URL;
-
-const OSM_RASTER_STYLE: StyleSpecification = {
-  version: 8,
-  sources: {
-    osm: {
-      type: 'raster',
-      tiles: [
-        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-      ],
-      tileSize: 256,
-      attribution: '© Esri, OpenStreetMap contributors',
-    },
-  },
-  layers: [
-    {
-      id: 'osm-tiles',
-      type: 'raster',
-      source: 'osm',
-      minzoom: 0,
-      maxzoom: 19,
-    },
-  ],
-};
-
 const altRouteFilter: FilterSpecification = ['==', ['get', 'kind'], 'route-alt'];
 const selectedRouteFilter: FilterSpecification = ['==', ['get', 'kind'], 'route-selected'];
 const currentPositionFilter: FilterSpecification = ['==', ['get', 'kind'], 'current'];
@@ -52,6 +27,7 @@ const candidateFilter: FilterSpecification = ['==', ['get', 'kind'], 'candidate'
 export interface NavigationMapViewProps {
   model: InteractiveMapModel;
   followUser?: boolean;
+  onMapGesture?: () => void;
   recenterSignal?: number;
   fitRouteSignal?: number;
   zoomDeltaSignal?: ZoomDeltaSignal;
@@ -80,6 +56,7 @@ function computeBounds(coords: MapCoordinate[]): [number, number, number, number
 export default function NavigationMapView({
   model,
   followUser = true,
+  onMapGesture,
   recenterSignal = 0,
   fitRouteSignal = 0,
   zoomDeltaSignal,
@@ -112,7 +89,8 @@ export default function NavigationMapView({
   const latestModel = useRef(model);
   latestModel.current = model;
 
-  const [nativeZoom, setNativeZoom] = useState(16);
+  const viewportHeight = useRef(0);
+  const nativeZoom = useRef(hasRealCenter ? 16 : 12);
 
   const data = useMemo<FeatureCollection<LineString | Point, MapFeatureProperties | GeoJsonProperties>>(() => {
     const features: Feature<LineString | Point, MapFeatureProperties>[] = [];
@@ -183,14 +161,18 @@ export default function NavigationMapView({
     const pts: MapCoordinate[] = [];
     for (const r of m.alternateRoutes) pts.push(...r.coordinates);
     if (pts.length === 0) pts.push(...m.routeCoordinates);
+    if (m.customOriginCoordinate) pts.push(m.customOriginCoordinate);
     if (m.currentPosition) pts.push(m.currentPosition);
     if (m.destinationCoordinate) pts.push(m.destinationCoordinate);
     for (const pin of m.candidatePins) pts.push(pin.coordinate);
+    for (const facility of m.facilities || []) {
+      if (facility.selected || !m.routeCoordinates.length) pts.push(facility.coordinate);
+    }
     const bounds = computeBounds(pts);
     if (bounds && pts.length >= 2) {
       try {
         cameraRef.current?.fitBounds(bounds, {
-          padding: { top: 145, right: 44, bottom: 270, left: 44 },
+          padding: { top: 24, right: 32, bottom: Math.min(72, viewportHeight.current / 3), left: 32 },
           pitch: 0,
           bearing: 0,
           duration: 380,
@@ -219,11 +201,11 @@ export default function NavigationMapView({
   };
 
   useEffect(() => {
-    if (!mapReady.current) return;
+    if (!mapReady.current || !followUser) return;
     if ((model.candidatePins.length > 0 && model.routeCoordinates.length === 0) ||
         (model.navigationStatus === 'CONFIRMING' && model.alternateRoutes.length > 0)) {
       fitAllPoints();
-    } else if (followUser && model.currentPosition) {
+    } else if (model.currentPosition) {
       followCurrentPosition();
     }
   }, [
@@ -251,13 +233,8 @@ export default function NavigationMapView({
 
   useEffect(() => {
     if (!zoomDeltaSignal || zoomDeltaSignal.nonce <= 0 || !mapReady.current) return;
-    setNativeZoom((prev) => {
-      const next = Math.max(4, Math.min(19, prev + zoomDeltaSignal.delta));
-      try {
-        cameraRef.current?.easeTo({ center: latestCenter.current, zoom: next, duration: 220 });
-      } catch {}
-      return next;
-    });
+    nativeZoom.current = clampZoom(nativeZoom.current + zoomDeltaSignal.delta);
+    cameraRef.current?.zoomTo(nativeZoom.current, { duration: 220 });
   }, [zoomDeltaSignal?.nonce]);
 
   const nativeMapLibre = getNativeMapLibre();
@@ -266,6 +243,7 @@ export default function NavigationMapView({
       <ExpoGoOsmMapFallback
         model={model}
         followUser={followUser}
+        onMapGesture={onMapGesture}
         recenterSignal={recenterSignal}
         fitRouteSignal={fitRouteSignal}
         zoomDeltaSignal={zoomDeltaSignal}
@@ -279,13 +257,17 @@ export default function NavigationMapView({
   const { Camera, GeoJSONSource, Layer, Map } = nativeMapLibre;
 
   return (
-    <View style={styles.container}>
+    <View style={styles.container} onLayout={({ nativeEvent }) => { viewportHeight.current = nativeEvent.layout.height; }}>
       <Map
         style={styles.map}
-        mapStyle={useFallbackRaster ? OSM_RASTER_STYLE : CONFIGURED_STYLE_URL}
+        mapStyle={useFallbackRaster ? OSM_RASTER_STYLE : MAP_STYLE_URL}
         attribution
         logo
         androidView="texture"
+        onRegionDidChange={({ nativeEvent }: { nativeEvent: ViewStateChangeEvent }) => {
+          nativeZoom.current = nativeEvent.zoom;
+          if (nativeEvent.userInteraction) onMapGesture?.();
+        }}
         onDidFinishLoadingMap={() => {
           mapReady.current = true;
           setMapFailed(false);
@@ -309,6 +291,8 @@ export default function NavigationMapView({
       >
         <Camera
           ref={cameraRef}
+          minZoom={MIN_ZOOM}
+          maxZoom={MAX_ZOOM}
           initialViewState={{ center, zoom: hasRealCenter ? 16 : 12 }}
         />
         <GeoJSONSource id="navigation-map-data" data={data}>
@@ -422,7 +406,7 @@ export default function NavigationMapView({
         </GeoJSONSource>
       </Map>
       <View pointerEvents="none" style={styles.attribution}>
-        <Text style={styles.attributionText}>© Esri, OpenStreetMap contributors</Text>
+        <Text style={styles.attributionText}>© OpenStreetMap contributors</Text>
       </View>
       {mapFailed && (
         <View style={styles.failure}>
@@ -444,8 +428,8 @@ const styles = StyleSheet.create({
   },
   attribution: {
     position: 'absolute',
-    left: 6,
-    bottom: 204,
+    bottom: 5,
+    left: 50,
     paddingHorizontal: 5,
     paddingVertical: 2,
     borderRadius: 4,
@@ -453,7 +437,7 @@ const styles = StyleSheet.create({
   },
   attributionText: {
     color: '#334155',
-    fontSize: 8,
+    fontSize: 10,
   },
   failure: {
     ...StyleSheet.absoluteFill,

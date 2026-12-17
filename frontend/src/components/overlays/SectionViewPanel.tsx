@@ -19,7 +19,6 @@ const PANEL_TITLES: Record<string, string> = {
   settings: 'SETTINGS & LANGUAGE',
   emergency: 'EMERGENCY CONTACTS',
   medical: 'MEDICAL ID & MEDICINES',
-  medicine: 'MEDICINE ASSISTANT',
   languages: 'VOICE LANGUAGE',
   history: 'SCAN HISTORY',
   location: 'NEARBY & LIVE GPS',
@@ -32,7 +31,7 @@ export const SectionViewPanel: React.FC = () => {
   const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
   const insets = useSafeAreaInsets();
 
-  const isPanelMode = ['settings', 'languages', 'history', 'family', 'location', 'emergency', 'medical', 'medicine'].includes(activeMode);
+  const isPanelMode = ['settings', 'languages', 'history', 'family', 'location', 'emergency', 'medical'].includes(activeMode);
 
   const panResponder = React.useRef(
     PanResponder.create({
@@ -51,6 +50,8 @@ export const SectionViewPanel: React.FC = () => {
     })
   ).current;
 
+  // Medicine owns one scroll view for both the camera and schedule.
+  if (activeMode === 'medicine') return <MedicineAssistantPanel />;
   if (!isPanelMode) return null;
 
   const bottomSpace = FOOTER_NAV_BASE_HEIGHT + Math.max(insets.bottom, Platform.OS === 'web' ? 6 : 8) + 10;
@@ -71,7 +72,6 @@ export const SectionViewPanel: React.FC = () => {
           {activeMode === 'settings' && <SettingsPanel />}
           {activeMode === 'emergency' && <EmergencyPanel />}
           {activeMode === 'medical' && <MedicalInfoPanel />}
-          {activeMode === 'medicine' && <MedicineAssistantPanel />}
           {activeMode === 'languages' && <LanguagesPanel />}
           {activeMode === 'history' && <HistoryPanel />}
           {activeMode === 'location' && <LocationPanel />}

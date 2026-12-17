@@ -33,6 +33,8 @@ export default function App() {
   const dark = appearance === 'dark' || (appearance === 'auto' && system === 'dark');
   useMedicineReminders();
   const sharingStatus = useSafetySharing();
+  const medicine = activeMode === 'medicine';
+  const navigating = activeMode === 'navigate';
 
   // Hydrate offline cache immediately and sync with Neon Postgres in background
   useEffect(() => {
@@ -271,19 +273,21 @@ export default function App() {
 
     // Keep the GPS and speech controllers mounted while changing the visible page.
     return (
-      <SafeAreaView style={[styles.rootContainer, dark && { backgroundColor: '#161615' }]} edges={isProfileOpen ? [] : undefined}>
+      <SafeAreaView style={[styles.rootContainer, dark && { backgroundColor: '#161615' }]} edges={isProfileOpen ? [] : (medicine || navigating) ? ['top', 'left', 'right'] : undefined}>
         {isProfileOpen ? <ProfileScreen sharingStatus={sharingStatus} /> : (
           <>
-            <StatusBar style={activeMode === 'home' && !dark ? 'dark' : 'light'} />
+            <StatusBar style={(activeMode === 'home' || medicine || navigating) && !dark ? 'dark' : 'light'} />
 
             {/* 1. CONTINUOUS CAMERA CANVAS / SOLID SLATE GRAY UTILITY BACKDROP */}
-            <CameraViewCanvas />
+            {/* Medicine lays the camera preview and header out inside its scroll view. */}
+            {navigating && <CameraHeader />}
+            {!medicine && <CameraViewCanvas />}
 
             {/* 1.5. OPENING HOME DASHBOARD (when activeMode === 'home') */}
             <HomeDashboard />
 
             {/* 2. TOP STATUS HEADER (Uber SOS Emergency & User Profile) */}
-            <CameraHeader />
+            {!medicine && !navigating && <CameraHeader />}
 
             {/* 3. DEDICATED FULL SECTION PANELS (Settings, History, Languages, Family) */}
             <SectionViewPanel />
