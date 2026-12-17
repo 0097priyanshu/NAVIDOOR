@@ -107,14 +107,14 @@ export const RoleSelectionScreen: React.FC = () => {
     stopSpeech();
     if (isRecordingRef.current) {
       isRecordingRef.current = false;
-      void voiceRecordingService.stopRecording().catch(() => {});
+      void voiceRecordingService.stopRecording().catch(() => { });
     }
   };
 
   const handleSelectRole = (role: 'navidoor_user' | 'family_member') => {
     try {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    } catch (e) {}
+    } catch (e) { }
 
     stopVoiceFlow();
     setUserRole(role);
@@ -168,7 +168,7 @@ export const RoleSelectionScreen: React.FC = () => {
   const handleUserCardPress = () => {
     try {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    } catch (e) {}
+    } catch (e) { }
     if (returningUser) {
       void openSignInModal();
       return;
@@ -268,7 +268,7 @@ export const RoleSelectionScreen: React.FC = () => {
       try {
         const res = await voiceRecordingService.stopRecording();
         await handlePhoneVoiceResult(res, id);
-      } catch {}
+      } catch { }
       return;
     }
     setSignInError(null);
