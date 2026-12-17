@@ -119,32 +119,38 @@ NAVIDOOR/
 
 ```text
 App Launch (frontend/App.tsx)
-├── Checks userRole in Zustand store
-├── Case 'undecided': Renders <RoleSelectionScreen />
-│     ├── NAVIDOOR User Card -> Sets userRole = 'navidoor_user', opens voice onboarding
-│     └── Family Member Card -> Sets userRole = 'family_member', opens caregiver portal
+├── Checks userRole in Zustand store (default: 'undecided', also set on logout)
+├── Case 'undecided': Renders <RoleSelectionScreen /> (Forest Green & sage landing page)
+│     ├── Speaks "How would you like to log in?" & auto-records voice choice (3.2s fallback)
+│     ├── Login as User -> Sets userRole = 'navidoor_user', opens 6-step <VoiceOnboardingModal />
+│     └── Login as Family Member -> Sets userRole = 'family_member', opens caregiver portal
 ├── Case 'family_member':
 │     ├── If not logged in -> Renders <FamilyAuthScreen />
 │     └── If logged in -> Renders <FamilyModeContainer /> (Caregiver Portal)
-└── Case 'navidoor_user': Renders main AI Accessibility workspace
+└── Case 'navidoor_user': Renders main AI Accessibility workspace (Light + Dark mode)
       ├── <CameraViewCanvas /> (Continuous camera canvas)
-      ├── <CameraHeader /> (Platform-aware spacing, SOS & Profile buttons)
-      ├── <SectionViewPanel /> (12 feature panels)
-      ├── <RotatingAIModeWheel /> (Haptic 12-mode wheel + Unified Mic button)
+      ├── <HomeDashboard /> (Home cards, Medical ID, Emergency Call & SOS bars)
+      ├── <CameraHeader /> (Back pill, circular SOS & Emergency Call buttons, Profile FAB)
+      ├── <SectionViewPanel /> (Modular feature panels)
+      ├── <RotatingAIModeWheel /> (Bottom tab dock)
       └── <SectionToastNotification />
 ```
 
-#### Universal Screen Triple-Tap Gesture (Emergency SOS Trigger)
-For blind and visually impaired users, finding a specific on-screen button during an emergency or disorientation is extremely difficult. NAVIDOOR incorporates a universal screen-wide gesture:
-- **Detection**: Handled at the root in [`frontend/App.tsx`](file:///c:/Users/Aadya/NAVIDOOR/frontend/App.tsx) via `PanResponder` (`onStartShouldSetPanResponderCapture`) on mobile and a capturing `pointerdown` listener on web.
-- **Gesture Rule**: Tapping 3 times anywhere on the screen within an **850ms** rolling window (with 70ms tap deduplication).
-- **Behavior**:
-  1. Captures the 3rd tap to avoid firing buttons underneath.
+#### Universal Screen Gestures: Triple-Tap SOS & Double-Tap Emergency Call
+For blind and visually impaired users, finding a specific on-screen button during an emergency or disorientation is difficult. NAVIDOOR pairs two universal screen-wide gestures at the root in [`frontend/App.tsx`](file:///c:/Users/Aadya/NAVIDOOR/frontend/App.tsx) via `PanResponder` (`onStartShouldSetPanResponderCapture`) on mobile and a capturing `pointerdown` listener on web, within a **425ms** rolling window (70ms tap deduplication):
+
+- **Triple-Tap Anywhere (Emergency SOS Broadcast):**
+  1. Captures the 3rd tap (cancelling any pending double-tap timer) so underlying buttons do not fire.
   2. Triggers `triggerSosAlert()` in [`frontend/src/store/useNavidoorStore.ts`](file:///c:/Users/Aadya/NAVIDOOR/frontend/src/store/useNavidoorStore.ts).
-  3. Promotes `userRole` to `'navidoor_user'` automatically if currently undecided.
-  4. Triggers warning haptics (`Haptics.NotificationFeedbackType.Warning`).
-  5. Plays alert warning beeps and opens `<SOSModal />`.
-  6. Emits `emergency:sos` over Socket.IO with user GPS coordinates and battery telemetry to linked caregivers.
+  3. Fires warning haptics, warning beeps, `<SOSModal />`, and `emergency:sos` over Socket.IO with GPS coordinates to linked caregivers without opening the phone dialer.
+
+- **Double-Tap Anywhere & Dedicated Buttons (Emergency Call):**
+  1. If 2 taps occur without a 3rd tap within **220ms**, opens the global **Confirm Emergency Call** modal via `triggerEmergencyCallConfirm()` and speaks *"Call [Primary Contact]? Double tap anywhere to confirm, or wait to cancel."* (8-second auto-cancel).
+  2. Also accessible via the full-width **Emergency Call** bar in [`HomeDashboard.tsx`](file:///c:/Users/Aadya/NAVIDOOR/frontend/src/components/home/HomeDashboard.tsx), the circular **Emergency Call** button beside SOS in [`CameraHeader.tsx`](file:///c:/Users/Aadya/NAVIDOOR/frontend/src/components/header/CameraHeader.tsx), and the `"callFamily"` voice command in [`voiceCommandProcessor.ts`](file:///c:/Users/Aadya/NAVIDOOR/frontend/src/services/voiceCommandProcessor.ts).
+  3. Confirming with a second double-tap (**380ms** window) invokes `callPrimaryEmergencyContact()` to open the native phone dialer via `Linking.openURL('tel:...')` while `suppressGlobalSosTaps()` prevents those taps from triggering 3-tap SOS.
+
+#### Unified Forest Green & Dark Mode Theme System
+All screens, panels, headers, bottom navigation bars, and modals use a consistent Forest Green & White palette (`#153E35`, `#0F2E27`, `#E4ECE2`, `#C7D6C4`, `#F7F5EE`) paired with full dark-mode support (`#161615` outer background, `#1E2421` bars/sub-cards, `#282E2B` cards, `#36423D` borders, `#F1F1ED` / `#A8B8B0` text, `#34D399` / `#A7F3D0` accents) driven by `appearance` + `useColorScheme()`.
 
 ---
 
