@@ -1,6 +1,8 @@
 const { getDefaultConfig } = require('expo/metro-config');
 const path = require('path');
 
+require('./scripts/build-offline-ocr')();
+
 const projectRoot = __dirname;
 const frontendNodeModules = path.resolve(projectRoot, 'node_modules');
 const parentNodeModules = path.resolve(projectRoot, '..', 'node_modules');

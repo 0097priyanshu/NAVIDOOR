@@ -4,6 +4,7 @@
  * category detection, and speech synthesis.
  */
 
+import { readLocal } from './localOcr';
 import { discoverBackendUrl, getBackendUrl } from './voiceAssistantBackend';
 import { SupportedLanguageCode, OCRResult } from '../types';
 
@@ -64,7 +65,7 @@ class OCRVisionService {
     generateAudio: boolean = false,
     externalSignal?: AbortSignal,
     fastGlance: boolean = false,
-    userPhone?: string
+    onDevice = false
   ): Promise<OCRResult> {
     if (this.isProcessing) {
       return {
@@ -121,6 +122,7 @@ class OCRVisionService {
     }
 
     try {
+      if (onDevice) return await readLocal(language, imageBase64, mode === 'deep', timeoutController.signal);
       const backendUrl = await this.resolveBaseUrl();
       const response = await fetch(`${backendUrl}/api/ocr/analyze`, {
         method: 'POST',
@@ -131,8 +133,7 @@ class OCRVisionService {
           mode,
           categoryHint: categoryHint || null,
           generateAudio,
-          fastGlance,
-          userPhone: userPhone || null
+          fastGlance
         }),
         signal: timeoutController.signal
       });
@@ -164,6 +165,10 @@ class OCRVisionService {
         };
       }
 
+      if ([400, 413, 415].includes(response.status)) {
+        return { success: false, text: '', lines: [], category: 'unknown',
+          spokenSummary: 'Unable to process this image. Retake the photo.', error: 'Invalid scan image' };
+      }
       if (!response.ok) {
         throw new Error(`OCR backend error: ${response.status}`);
       }

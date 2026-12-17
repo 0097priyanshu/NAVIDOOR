@@ -59,6 +59,16 @@ const storage = multer.diskStorage({
 const upload = multer({ storage });
 
 app.use(cors());
+// Bound OCR requests before the larger voice and vision parsers.
+app.use('/api/ocr', (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  if (req.method === 'POST' && !req.is('application/json')) {
+    return res.status(415).json({ success: false, error: 'Expected JSON' });
+  }
+  next();
+}, express.json({ limit: '9mb' }), (err, req, res, next) => {
+  res.status(err.status === 413 ? 413 : 400).json({ success: false, error: 'Invalid OCR request' });
+});
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
@@ -212,7 +222,26 @@ app.post('/api/services/mode', async (req, res) => {
   res.json({ success: true, desired: { ...desiredServices } });
 });
 
-app.post('/api/ocr/analyze', async (req, res) => {
+function validateOcrFrame(req, res, next) {
+  const { image, mode = 'glance', language = 'en', categoryHint, fastGlance = false, generateAudio = false } = req.body || {};
+  if (typeof image !== 'string' || !image.length || !['glance', 'deep'].includes(mode) ||
+      typeof language !== 'string' || !/^[a-z]{2,3}([-_][a-z]{2})?$/i.test(language) ||
+      (categoryHint != null && (typeof categoryHint !== 'string' || categoryHint.length > 64)) ||
+      typeof fastGlance !== 'boolean' || typeof generateAudio !== 'boolean') {
+    return res.status(400).json({ success: false, error: 'Invalid scan parameters' });
+  }
+  if (image.length > 8 * 1024 * 1024) {
+    return res.status(413).json({ success: false, error: 'Image too large' });
+  }
+  const data = image.replace(/^data:image\/(jpeg|png|webp);base64,/i, '');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data) || data.length % 4 !== 0) {
+    return res.status(400).json({ success: false, error: 'Invalid image encoding' });
+  }
+  req.body.image = data;
+  next();
+}
+
+app.post('/api/ocr/analyze', validateOcrFrame, async (req, res) => {
   try {
     const {
       image,
@@ -221,8 +250,6 @@ app.post('/api/ocr/analyze', async (req, res) => {
       categoryHint = null,
       generateAudio = false,
       fastGlance = false,
-      userPhone = null,
-      uid = null,
     } = req.body;
     if (!image) {
       return res.status(400).json({ success: false, error: 'Image base64 payload is required.' });
@@ -252,7 +279,7 @@ app.post('/api/ocr/analyze', async (req, res) => {
     }
 
     if (!rawOcr?.success && rawOcr?.error !== 'image_blurry') {
-      const statusCode = rawOcr?.error && String(rawOcr.error).includes('503') ? 503 : 502;
+      const statusCode = rawOcr?.status || (String(rawOcr?.error).includes('503') ? 503 : 502);
       return res.status(statusCode).json({
         success: false,
         error: rawOcr?.error || 'OCR service failed.',
@@ -279,29 +306,7 @@ app.post('/api/ocr/analyze', async (req, res) => {
       }
     }
 
-    // Broadcast reading event to family companion / caregiver portal in real time
-    if (!fastGlance) {
-      io.emit('ocr_reading_event', {
-        category: semanticResult.category,
-        spokenSummary: semanticResult.spokenSummary,
-        text: semanticResult.rawText,
-        timestamp: Date.now()
-      });
-    }
-
-    // Non-blocking async persistence to Neon Postgres (manual/deep scans only, never continuous ticks)
-    if (semanticResult.rawText && !fastGlance) {
-      databaseService.logOcrScan({
-        phone: userPhone,
-        uid,
-        category: semanticResult.category,
-        rawText: semanticResult.rawText,
-        structuredData: semanticResult.structuredData,
-        spokenSummary: semanticResult.spokenSummary,
-        language,
-      }).catch(() => {});
-    }
-
+    // Only the caller receives recognized text. History is managed on device.
     res.json({
       success: true,
       text: semanticResult.rawText,
@@ -321,7 +326,7 @@ app.post('/api/ocr/analyze', async (req, res) => {
   }
 });
 
-app.post('/api/ocr/glance', async (req, res) => {
+app.post('/api/ocr/glance', validateOcrFrame, async (req, res) => {
   try {
     const { image, language = 'en', categoryHint = null } = req.body;
     if (!image) {
@@ -339,7 +344,7 @@ app.post('/api/ocr/glance', async (req, res) => {
       });
     }
     if (!rawOcr?.success) {
-      return res.status(502).json({ success: false, error: rawOcr?.error || 'OCR failed' });
+      return res.status(rawOcr?.status || 502).json({ success: false, error: rawOcr?.error || 'OCR failed' });
     }
     const result = await ocrSemanticService.processSemanticResult(rawOcr, language, { skipLlm: true });
     res.json(result);
@@ -351,8 +356,8 @@ app.post('/api/ocr/glance', async (req, res) => {
 app.post('/api/ocr/read-aloud', async (req, res) => {
   try {
     const { text, language = 'en' } = req.body;
-    if (!text) {
-      return res.status(400).json({ success: false, error: 'Text is required for read-aloud.' });
+    if (typeof text !== 'string' || !text.trim() || text.length > 5000) {
+      return res.status(400).json({ success: false, error: 'Provide 1 to 5000 characters.' });
     }
     const ttsResult = await indicf5Service.synthesizeSpeech(text, language);
     if (!ttsResult) return res.status(503).json({ success: false, code: 'TTS_UNAVAILABLE', fallback: 'device' });
@@ -729,14 +734,9 @@ app.delete('/api/medicines/:id', async (req, res) => {
   }
 });
 
-app.get('/api/history', async (req, res) => {
-  try {
-    const limit = parseInt(req.query.limit, 10) || 25;
-    const scans = await databaseService.getOcrHistory({ phone: req.query.phone, limit });
-    res.json({ success: true, scans });
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
+// A caller-supplied phone number cannot authorize access to saved readings.
+app.get('/api/history', (_req, res) => {
+  res.set('Cache-Control', 'no-store').status(410).json({ success: false, error: 'Use on-device history' });
 });
 
 app.post('/api/sos', async (req, res) => {

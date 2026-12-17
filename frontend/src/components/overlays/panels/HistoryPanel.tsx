@@ -1,6 +1,6 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, useColorScheme } from 'react-native';
-import { Bookmark, RefreshCw } from 'lucide-react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Switch, useColorScheme } from 'react-native';
+import { Bookmark } from 'lucide-react-native';
 import { useNavidoorStore } from '../../../store/useNavidoorStore';
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -26,24 +26,30 @@ function formatScanTime(isoDate?: string): string {
 }
 
 export const HistoryPanel = () => {
-  const { ocrHistory, speak, refreshOcrHistory, isSyncingData, appearance } = useNavidoorStore();
+  const { ocrHistory, speak, saveScanHistory, setScanHistory, clearScanHistory, appearance } = useNavidoorStore();
   const scheme = useColorScheme();
   const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
 
   return (
     <View style={[styles.card, dark && styles.cardDark]}>
       <View style={styles.headerRow}>
-        <Text style={[styles.headerTitle, dark && styles.textDark]}>RECENT OCR & VOICE HISTORY ({ocrHistory.length})</Text>
+        <Text style={[styles.headerTitle, dark && styles.textDark]}>SAVED SCANS ({ocrHistory.length})</Text>
         <TouchableOpacity
           style={[styles.refreshBtn, dark && styles.refreshBtnDark]}
-          onPress={() => refreshOcrHistory()}
-          accessibilityLabel="Sync reading history from server"
+          onPress={clearScanHistory} disabled={!ocrHistory.length}
+          accessibilityLabel="Clear saved scans"
         >
-          <RefreshCw size={15} color={dark ? '#A7F3D0' : '#153E35'} />
-          <Text style={[styles.refreshText, dark && { color: '#A7F3D0' }]}>{isSyncingData ? 'SYNCING' : 'SYNC'}</Text>
+          <Text style={[styles.refreshText, dark && { color: '#A7F3D0' }]}>CLEAR</Text>
         </TouchableOpacity>
       </View>
 
+      <View style={styles.headerRow}>
+        <Text style={[styles.emptySubtitle, dark && styles.textMutedDark, { flex: 1 }]}>
+          Keep up to 25 manual scans on this device until sign-out or app restart.
+        </Text>
+        <Switch value={saveScanHistory} onValueChange={setScanHistory}
+          accessibilityLabel="Save manual readings for this session" />
+      </View>
       {ocrHistory && ocrHistory.length > 0 ? (
         ocrHistory.map((item) => {
           const catLabel = CATEGORY_LABELS[item.category] || item.category || 'Read Mode';
@@ -52,7 +58,7 @@ export const HistoryPanel = () => {
             <TouchableOpacity
               key={item.id}
               style={[styles.historyItem, dark && styles.historyItemDark]}
-              onPress={() => speak(title, true)}
+              onPress={() => speak(title, true, true)}
               accessibilityLabel={`Replay scan: ${title}`}
             >
               <Bookmark size={18} color={dark ? '#34D399' : '#153E35'} />
@@ -72,7 +78,7 @@ export const HistoryPanel = () => {
           <Bookmark size={24} color={dark ? '#A8B8B0' : '#52655D'} />
           <Text style={[styles.emptyTitle, dark && styles.textDark]}>No saved scans yet</Text>
           <Text style={[styles.emptySubtitle, dark && styles.textMutedDark]}>
-            Switch to READ mode and scan any signboard, medicine label, or document to save it here.
+            Enable saving and use Glance or Deep. Live readings are never saved.
           </Text>
         </View>
       )}

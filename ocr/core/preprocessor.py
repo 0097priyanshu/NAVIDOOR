@@ -23,8 +23,11 @@ def decode_image_payload(image_payload):
         raw_b64 = image_payload
         if "," in raw_b64:
             raw_b64 = raw_b64.split(",")[1]
-        image_bytes = base64.b64decode(raw_b64)
-        pil_img = ImageOps.exif_transpose(Image.open(io.BytesIO(image_bytes))).convert("RGB")
+        image_bytes = base64.b64decode(raw_b64, validate=True)
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            if image.width * image.height > 25000000:
+                raise ValueError("Image dimensions too large")
+            pil_img = ImageOps.exif_transpose(image).convert("RGB")
         return np.array(pil_img)[:, :, ::-1]
 
     raise ValueError("Unsupported image payload format. Expected base64 string or numpy ndarray.")

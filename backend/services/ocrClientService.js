@@ -190,6 +190,9 @@ class OCRClientService {
         };
       }
 
+      if ([400, 413, 415].includes(response.status)) {
+        return { success: false, status: response.status, error: 'Invalid or oversized OCR image' };
+      }
       if (response.status === 503) {
         this.isOnline = false;
         throw new Error('OCR service HTTP 503');

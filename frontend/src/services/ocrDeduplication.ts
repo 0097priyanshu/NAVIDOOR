@@ -44,7 +44,7 @@ export function isFrameSignificantlyDifferent(
 export function normalizeOcrText(text: string): string {
   return (text || '')
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -78,12 +78,15 @@ export class OcrAnnouncementTracker {
 
   shouldAnnounce(rawText: string, spokenSummary: string, now: number = Date.now()): boolean {
     const candidate = normalizeOcrText(rawText || spokenSummary);
-    if (candidate.length < 2) return false;
+    if (!candidate || (candidate.length < 2 && !/\p{N}/u.test(candidate))) return false;
+    if (candidate === this.lastNormalizedText) return false;
 
     if (this.lastNormalizedText) {
       const sim = textSimilarity(candidate, this.lastNormalizedText);
       const elapsed = now - this.lastAnnouncedAt;
-      if (sim >= 0.78 && elapsed < this.cooldownMs) {
+      const numbers = (value: string) => value.match(/\p{N}+/gu)?.join(' ') || '';
+      if (numbers(candidate) === numbers(this.lastNormalizedText) &&
+          sim >= 0.78 && elapsed < this.cooldownMs) {
         return false;
       }
     }
@@ -96,5 +99,40 @@ export class OcrAnnouncementTracker {
   reset() {
     this.lastNormalizedText = '';
     this.lastAnnouncedAt = 0;
+  }
+}
+
+// Never splice different frames into one sentence. Wait for a repeat if the
+// new reading is uncertain or a fragment of a longer, already visible result.
+export class LiveReading {
+  private pending = '';
+  private blanks = 0;
+  private lastHint = -Infinity;
+
+  observe(text: string, previous: string, confidence: number | undefined, now: number, onDevice = false) {
+    const value = normalizeOcrText(text);
+    const prior = normalizeOcrText(previous);
+    if (!value || (confidence !== undefined && confidence < 0.2)) {
+      this.pending = '';
+      this.blanks++;
+      if (this.blanks >= 3 && now - this.lastHint >= 20000) {
+        this.lastHint = now;
+        return 'guide';
+      }
+      return 'hold';
+    }
+    this.blanks = 0;
+    const fragment = prior !== value && (' ' + prior + ' ').includes(' ' + value + ' ');
+    if (value === prior) {
+      this.pending = '';
+      return 'same';
+    }
+    const uncertain = confidence !== undefined && confidence < (onDevice ? 0.88 : 0.45);
+    if ((fragment || uncertain) && this.pending !== value) {
+      this.pending = value;
+      return 'hold';
+    }
+    this.pending = '';
+    return 'show';
   }
 }

@@ -171,6 +171,7 @@ export interface OCRLine {
 }
 
 export interface OCRResult {
+  recognitionConfidence?: number;
   success: boolean;
   busy?: boolean;
   cancelled?: boolean;

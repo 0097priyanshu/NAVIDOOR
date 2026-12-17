@@ -2,6 +2,7 @@ import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Platform } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { COLORS, getThemeColors } from '../../theme/designSystem';
+import { supportsLocal } from '../../services/localOcr';
 import { getAccessibleFontMultiplier } from '../../services/ocrReaderHelper';
 import {
   Sparkles,
@@ -61,7 +62,8 @@ export const AIVisionOverlay: React.FC<VisionOverlayProps> = ({ signZoom, onTogg
     isReadingAloud,
     toggleReadAloud,
     runOcrScan,
-    isOcrScanning,
+    liveReadEnabled, toggleDetection,
+    isOcrScanning, phoneOcr, phoneState, togglePhoneOcr, activeLanguageCode,
     themeMode,
     fontScale,
   } = useNavidoorStore();
@@ -192,18 +194,23 @@ export const AIVisionOverlay: React.FC<VisionOverlayProps> = ({ signZoom, onTogg
           >
             {/* Header row with Category Badge & Reader Open Button */}
             <View style={styles.ocrHeaderRow}>
-              <View style={[styles.ocrCatPill, { backgroundColor: catMeta.color }]}>
+              <TouchableOpacity
+                accessibilityRole="switch"
+                accessibilityLabel="Automatic text reading"
+                accessibilityState={{ checked: liveReadEnabled }}
+                onPress={toggleDetection}
+                style={[styles.ocrCatPill, { minHeight: 44, justifyContent: 'center', backgroundColor: liveReadEnabled ? catMeta.color : '#555' }]}>
                 <Text style={styles.ocrCatPillText}>
-                  {catMeta.icon} {catMeta.label}
+                  {liveReadEnabled ? 'AUTO ON' : 'AUTO OFF'}
                 </Text>
-              </View>
+              </TouchableOpacity>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                 {onToggleSignZoom && (
                   <TouchableOpacity
-                    onPress={onToggleSignZoom}
+                    onPress={onToggleSignZoom} disabled={isOcrScanning}
                     style={[styles.signZoom, { backgroundColor: signZoom ? '#FFD700' : '#153E35' }]}
                     accessibilityRole="switch"
-                    accessibilityState={{ checked: signZoom }}
+                    accessibilityState={{ checked: signZoom, disabled: isOcrScanning }}
                     accessibilityLabel="Zoom for distant signs"
                     accessibilityHint="Center the sign in the camera before zooming"
                   >
@@ -233,6 +240,20 @@ export const AIVisionOverlay: React.FC<VisionOverlayProps> = ({ signZoom, onTogg
                 )}
               </View>
             </View>
+
+            {Platform.OS === 'android' && (supportsLocal(activeLanguageCode) || phoneOcr) && (
+              <TouchableOpacity
+                accessibilityRole="switch" accessibilityState={{ checked: phoneOcr, disabled: isOcrScanning }}
+                accessibilityLabel="Read on this phone" onPress={togglePhoneOcr} disabled={isOcrScanning}
+                style={{ minHeight: 44, justifyContent: 'center', borderRadius: 10, backgroundColor: '#153E35' }}>
+                <Text accessibilityLiveRegion="polite" style={{ color: 'white', textAlign: 'center', fontWeight: '700' }}>
+                  {!phoneOcr ? 'Server OCR - Tap for offline reading' :
+                    !supportsLocal(activeLanguageCode) ? 'Unsupported language - Tap for server' :
+                    phoneState === 'ready' ? 'Offline OCR - Tap for server' :
+                    phoneState === 'error' ? 'Reader unavailable - Tap for server' : 'Loading phone reader...'}
+                </Text>
+              </TouchableOpacity>
+            )}
 
             {/* Main Text Content */}
             <TouchableOpacity

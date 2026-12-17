@@ -15,13 +15,15 @@
  */
 
 import { Platform, AppState, AppStateStatus } from 'react-native';
+import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Haptics from 'expo-haptics';
 import { yoloVisionService, YoloAnalysisResult, YoloDetection, NavigationPathState } from './yoloVisionService';
+import { ScanPacing } from './ocrPacing';
 import { ocrVisionService } from './ocrVisionService';
 import { OCR_CAPTURE, splitIntoReadableChunks } from './ocrReaderHelper';
 import {
-  OcrAnnouncementTracker,
+  OcrAnnouncementTracker, LiveReading,
   computeFrameSignature,
   isFrameSignificantlyDifferent,
 } from './ocrDeduplication';
@@ -857,11 +859,53 @@ class ContinuousVisionManager {
   private minIntervalMs: number = 450;
   private lastFrameStartTime: number = 0;
 
-  // Bounded Continuous OCR state (Phase 2)
-  private ocrTargetIntervalMs: number = 1400; // ~0.7 FPS prevents overheating & PyTorch thrashing
-  private lastOcrFrameAt: number = 0;
+  private pacing = new ScanPacing();
+  public getOcrMetrics() { return this.pacing.snapshot(); }
+  private readZoom = false;
+  private zoomRevision = 0;
+
+  public setReadZoom(enabled: boolean) {
+    if (this.readZoom === enabled) return;
+    this.readZoom = enabled;
+    this.zoomRevision++;
+    this.clearPendingRead();
+    this.readingSource = '';
+  }
+
   private lastOcrSignature: string | null = null;
   private lastOcrSkippedAt: number = 0;
+  private pendingReadTimer: ReturnType<typeof setTimeout> | null = null;
+  private clearPendingRead() {
+    if (this.pendingReadTimer) clearTimeout(this.pendingReadTimer);
+    this.pendingReadTimer = null;
+  }
+
+  // Recognition can finish while the mode introduction or previous sign is
+  // playing. Only the newest visible result may be spoken when audio frees up.
+  private queueRead(text: string, session: number, source: string) {
+    this.clearPendingRead();
+    const expires = Date.now() + 15000;
+    const speakWhenReady = () => {
+      this.pendingReadTimer = null;
+      const state = useNavidoorStore.getState();
+      if (!this.isRunning || session !== this.sessionId || state.activeMode !== 'read' ||
+          source !== String(state.phoneOcr) + '/' + state.activeLanguageCode ||
+          state.activeReadText !== text || state.isOcrScanning || state.isDocumentReaderOpen ||
+          state.isReadingAloud || !this.isPerceptionNeeded() || Date.now() >= expires) return;
+      if (state.voiceState !== 'idle' || isCriticalSpeechActive()) {
+        this.pendingReadTimer = setTimeout(speakWhenReady, 100);
+        return;
+      }
+      if (state.isVoiceMuted || !this.ocrDedup.shouldAnnounce(text, text)) return;
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      // Speak the recognized text directly. Translation would add a network round trip.
+      void state.speak(text, false, true);
+    };
+    speakWhenReady();
+  }
+
+  private liveReading = new LiveReading();
+  private readingSource = '';
   private ocrDedup = new OcrAnnouncementTracker(9000);
 
   // Camera references
@@ -962,12 +1006,29 @@ class ContinuousVisionManager {
     }
 
     try {
-      const photo = await cam.takePictureAsync({
-        base64: true,
-        quality,
+      const zoom = this.readZoom && useNavidoorStore.getState().activeMode === 'read';
+      const original = await cam.takePictureAsync({
+        base64: !zoom,
+        quality: zoom ? 0.97 : quality,
         shutterSound: false,
         skipProcessing: false,
       });
+      let photo = original;
+      if (zoom && original?.uri) {
+        try {
+          const width = Math.floor(original.width / 2);
+          const height = Math.floor(original.height / 2);
+          const crop = { width, height, originX: Math.floor((original.width - width) / 2),
+            originY: Math.floor((original.height - height) / 2) };
+          // Enlarge small lettering before segmentation, preserving aspect ratio.
+          const edge = Math.min(1280, Math.max(width, height) * 2);
+          const resize = width >= height ? { width: edge } : { height: edge };
+          photo = await manipulateAsync(original.uri, [{ crop }, { resize }],
+            { compress: 0.95, format: SaveFormat.JPEG, base64: true });
+        } finally {
+          await FileSystem.deleteAsync(original.uri, { idempotent: true }).catch(() => {});
+        }
+      }
       const uri = photo?.uri || null;
       return {
         base64: photo?.base64 || null,
@@ -996,7 +1057,8 @@ class ContinuousVisionManager {
       Boolean(store.isCapturedPhotoModalOpen) ||
       store.userRole !== 'navidoor_user';
 
-    return isVisionMode && store.isDetectionActive && !isProfileOrModalActive;
+    const enabled = store.activeMode === 'read' ? store.liveReadEnabled : store.isDetectionActive;
+    return isVisionMode && enabled && !isProfileOrModalActive;
   }
 
   // Aborting fetch does not release Python's inference lock. Let the current
@@ -1060,6 +1122,8 @@ class ContinuousVisionManager {
     this.announcementManager.reset();
     this.speechQueue.clearPendingVision();
     this.ocrDedup.reset();
+    this.readingSource = '';
+    this.clearPendingRead();
     this.lastOcrSignature = null;
     this.lastOcrSkippedAt = 0;
   }
@@ -1092,22 +1156,16 @@ class ContinuousVisionManager {
     const now = Date.now();
     const store = useNavidoorStore.getState();
 
-    // Branch to bounded low-FPS OCR loop when user is in READ mode
+    // The OCR scheduler has a separate interval from obstacle detection.
     if (store.activeMode === 'read') {
-      const elapsedOcr = now - this.lastOcrFrameAt;
-      if (elapsedOcr < this.ocrTargetIntervalMs) {
-        this.scheduleNextFrame(this.ocrTargetIntervalMs - elapsedOcr);
-        return;
-      }
-
       if (
         this.isRequestInFlight ||
         ocrVisionService.isBusy ||
         store.isOcrScanning ||
-        store.isDocumentReaderOpen ||
-        store.voiceState !== 'idle'
+        store.isDocumentReaderOpen || store.isReadingAloud ||
+        (store.phoneOcr && store.phoneState !== 'ready')
       ) {
-        this.scheduleNextFrame(600);
+        this.scheduleNextFrame(store.phoneOcr ? 250 : 600);
         return;
       }
 
@@ -1244,18 +1302,32 @@ class ContinuousVisionManager {
   /**
    * Bounded continuous OCR tick for READ mode:
    * - Single-flight protected
-   * - Skips stationary unchanged camera frames (up to 5s window)
+   * - Rechecks stationary frames after 1.2s on the phone or 2.5s on the server
    * - Deduplicates spoken announcements across a 9s cooldown
    */
   private async runContinuousOcrTick(currentSession: number) {
     const store = useNavidoorStore.getState();
+    const revision = this.zoomRevision;
     const shouldDiscard = () => {
+      if (revision !== this.zoomRevision) return true;
       const current = useNavidoorStore.getState();
       return !this.isRunning || this.sessionId !== currentSession ||
-        current.isOcrScanning || current.isDocumentReaderOpen;
+        current.activeMode !== 'read' || current.isReadingAloud || current.isOcrScanning ||
+        current.isDocumentReaderOpen || current.phoneOcr !== store.phoneOcr ||
+        current.activeLanguageCode !== store.activeLanguageCode;
     };
     this.isRequestInFlight = true;
-    this.lastOcrFrameAt = Date.now();
+    const source = String(store.phoneOcr) + '/' + store.activeLanguageCode;
+    if (this.readingSource !== source) {
+      this.clearPendingRead();
+      this.readingSource = source;
+      this.lastOcrSignature = null;
+      this.liveReading = new LiveReading();
+      this.pacing = new ScanPacing();
+      this.ocrDedup.reset();
+    }
+    const started = Date.now();
+    let outcome: 'text' | 'quiet' | 'error' | 'skip' = 'error';
     let cleanupFn: (() => Promise<void>) | undefined;
 
     try {
@@ -1272,7 +1344,8 @@ class ContinuousVisionManager {
         const changed = isFrameSignificantlyDifferent(this.lastOcrSignature, nextSig);
         const sinceSkip = Date.now() - this.lastOcrSkippedAt;
 
-        if (!changed && sinceSkip < 2500) {
+        if (!changed && sinceSkip < (store.phoneOcr ? 650 : 1200)) {
+          outcome = 'skip';
           return;
         }
 
@@ -1285,7 +1358,7 @@ class ContinuousVisionManager {
           undefined,
           false,
           this.abortController.signal,
-          true // fastGlance: skip slow LLM call on background loop
+          true, store.phoneOcr
         );
 
         if (shouldDiscard()) {
@@ -1296,23 +1369,35 @@ class ContinuousVisionManager {
           return;
         }
 
-        if (ocrResult?.starting) {
-          this.consecutiveErrors = 1;
-          return;
-        }
+        if (ocrResult?.starting) return;
 
         if (ocrResult && ocrResult.success) {
           this.lastOcrSignature = nextSig;
           this.lastOcrSkippedAt = Date.now();
-          this.consecutiveErrors = 0;
-          if (ocrResult.text) {
+          outcome = 'quiet';
+          const latest = useNavidoorStore.getState();
+          const lines = ocrResult.lines || [];
+          const confidence = ocrResult.recognitionConfidence ?? (lines.length
+            ? lines.reduce((sum, line) => sum + line.confidence, 0) / lines.length : undefined);
+          const decision = this.liveReading.observe(ocrResult.text, latest.activeReadText, confidence, Date.now(), store.phoneOcr);
+          if (decision === 'hold') {
+            // Request confirmation promptly, even if the camera stayed still.
+            this.lastOcrSignature = null;
+            if (ocrResult.text) outcome = 'text';
+            return;
+          }
+          if (decision === 'guide') {
+            this.clearPendingRead();
+            const hint = 'No clear text. Center the words, hold steady, or try zoom.';
+            this.ocrDedup.reset();
+            latest.clearOcrResults();
+            useNavidoorStore.setState({ lastAnnouncement: hint });
+            if (latest.voiceState === 'idle') latest.speak(hint, false, true);
+            return;
+          }
+          if (decision === 'show') {
+            outcome = 'text';
             const announcement = ocrResult.text;
-            const shouldSpeak = this.ocrDedup.shouldAnnounce(
-              ocrResult.text,
-              announcement,
-              Date.now()
-            );
-
             const sentences = splitIntoReadableChunks(ocrResult.text, ocrResult.lines || []);
             useNavidoorStore.setState({
               ocrLines: ocrResult.lines || [],
@@ -1322,48 +1407,29 @@ class ContinuousVisionManager {
               ocrStructuredData: ocrResult.structuredData,
               ocrLanguageInfo: ocrResult.languageInfo || null,
               activeReadText: ocrResult.text,
-              ...(shouldSpeak
-                ? {
-                    lastAnnouncement: announcement,
-                    currentInsight: {
-                      id: `ocr-live-${Date.now()}`,
-                      text: announcement,
-                      type: 'info',
-                    },
-                  }
-                : {}),
+              currentInsight: { id: `ocr-live-${Date.now()}`, text: announcement, type: 'info' },
             });
-
-            if (shouldSpeak && useNavidoorStore.getState().voiceState === 'idle') {
-              try {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              } catch (e) {}
-              useNavidoorStore.getState().speak(announcement, false);
-            }
-          } else {
-            useNavidoorStore.setState({ ocrLines: [] });
+            this.queueRead(announcement, currentSession, source);
           }
-        } else {
-          this.consecutiveErrors = Math.min(this.consecutiveErrors + 1, 10);
         }
       }
     } catch {
-      this.consecutiveErrors = Math.min(this.consecutiveErrors + 1, 10);
+      outcome = 'error';
     } finally {
       if (cleanupFn) {
         await cleanupFn().catch(() => {});
       }
-      this.isRequestInFlight = false;
-      this.abortController = null;
-
-      const elapsed = Date.now() - this.lastOcrFrameAt;
-      let nextDelay = Math.max(this.ocrTargetIntervalMs - elapsed, 250);
-      if (this.consecutiveErrors > 2) {
-        nextDelay = Math.min(nextDelay * 2, 4000);
-      }
-
-      if (this.isRunning) {
-        this.scheduleNextFrame(nextDelay);
+      // A stopped session must never clear a newer session's controller.
+      if (this.isRunning && this.sessionId === currentSession) {
+        this.isRequestInFlight = false;
+        this.abortController = null;
+        const delay = this.pacing.next(store.phoneOcr, Date.now() - started, outcome);
+        if (outcome === 'error' && this.pacing.snapshot().consecutiveErrors === 3 && !shouldDiscard()) {
+          const message = store.phoneOcr ? 'Phone reader unavailable. Check reader status.'
+            : 'Reading service unavailable. Check the server or select offline reading on Android.';
+          if (useNavidoorStore.getState().voiceState === 'idle') store.speak(message, false);
+        }
+        this.scheduleNextFrame(delay);
       }
     }
   }
@@ -1499,7 +1565,7 @@ class ContinuousVisionManager {
       return;
     }
     const store = useNavidoorStore.getState();
-    if (!store.isDetectionActive) {
+    if (store.activeMode !== 'read' && !store.isDetectionActive) {
       store.toggleDetection();
       this.start();
     }
@@ -1509,7 +1575,7 @@ class ContinuousVisionManager {
     if (store.activeMode === 'read') {
       this.lastOcrSignature = null;
       this.ocrDedup.reset();
-      this.lastOcrFrameAt = 0;
+      this.pacing = new ScanPacing();
     }
     this.processSingleTick();
   }

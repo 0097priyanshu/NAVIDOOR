@@ -163,7 +163,6 @@ class DatabaseService {
             orderBy: { createdAt: 'desc' },
             include: { logs: { orderBy: { takenAt: 'desc' }, take: 50 } },
           },
-          ocrScans: { orderBy: { createdAt: 'desc' }, take: 20 },
           assistedLinks: {
             where: { status: 'PENDING' },
             include: { caregiver: true, assistedUser: true },
@@ -191,7 +190,7 @@ class DatabaseService {
         medicalProfile: user.medicalProfile,
         emergencyContacts: user.emergencyContacts,
         medications: user.medications,
-        ocrScans: user.ocrScans,
+        ocrScans: [],
         pendingRequests: (user.assistedLinks || []).map(formatConnection),
       };
     } catch (err) {

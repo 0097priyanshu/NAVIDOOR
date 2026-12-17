@@ -17,7 +17,6 @@ import {
   FontScale,
   MedicalProfileInfo,
   MedicineInfo,
-  OcrHistoryEntry,
   PendingSyncItem,
   SupportedLanguageCode,
   ThemeMode,
@@ -45,7 +44,6 @@ export interface LocalOfflineSnapshot {
   medicalProfile?: MedicalProfileInfo;
   emergencyContacts?: EmergencyContact[];
   medicines?: MedicineInfo[];
-  ocrHistory?: OcrHistoryEntry[];
   updatedAt?: number;
 }
 
@@ -240,24 +238,6 @@ class OfflineSyncService {
       clearTimeout(timer);
       if (!res.ok) return null;
       return await res.json();
-    } catch {
-      return null;
-    }
-  }
-
-  async fetchOcrHistory(phone: string, limit = 25): Promise<OcrHistoryEntry[] | null> {
-    try {
-      const baseUrl = await this.resolveBaseUrl();
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6000);
-      const res = await fetch(
-        `${baseUrl}/api/history?phone=${encodeURIComponent(phone)}&limit=${limit}`,
-        { signal: controller.signal }
-      );
-      clearTimeout(timer);
-      if (!res.ok) return null;
-      const data = await res.json();
-      return Array.isArray(data?.scans) ? data.scans : null;
     } catch {
       return null;
     }

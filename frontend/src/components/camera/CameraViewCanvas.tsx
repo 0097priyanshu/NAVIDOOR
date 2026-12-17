@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { View, Text, StyleSheet, Platform, TouchableOpacity, PanResponder } from 'react-native';
+import { View, Text, StyleSheet, Platform, TouchableOpacity, PanResponder, AppState } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
+import { PhoneReader } from './PhoneReader';
+import { supportsLocal } from '../../services/localOcr';
 import { AIVisionOverlay } from './AIVisionOverlay';
 import { CameraControlsOverlay } from './CameraControlsOverlay';
 import { CapturedPhotoPreviewModal } from './CapturedPhotoPreviewModal';
@@ -14,6 +16,7 @@ import { getBackendUrl } from '../../services/voiceAssistantBackend';
 export const CameraViewCanvas: React.FC = () => {
   const { 
     activeMode, 
+    phoneOcr, setPhoneState, activeLanguageCode, liveReadEnabled,
     cameraFacing, 
     torchOn, 
     isSimulatedCamera, 
@@ -32,8 +35,18 @@ export const CameraViewCanvas: React.FC = () => {
   
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const cameraRef = useRef<any>(null);
+  const [foreground, setForeground] = useState(AppState.currentState !== 'background');
+  useEffect(() => {
+    const listener = AppState.addEventListener('change', state => setForeground(state === 'active'));
+    return () => listener.remove();
+  }, []);
   const [signZoom, setSignZoom] = useState(false);
   useEffect(() => setSignZoom(false), [activeMode, cameraFacing]);
+  const zoomed = activeMode === 'read' && signZoom;
+  React.useLayoutEffect(() => {
+    continuousVisionManager.setReadZoom(zoomed);
+    return () => continuousVisionManager.setReadZoom(false);
+  }, [zoomed]);
   const [webCameraError, setWebCameraError] = useState<string | null>(null);
 
   // Hook for Native Camera permissions from expo-camera
@@ -58,8 +71,8 @@ export const CameraViewCanvas: React.FC = () => {
   const isMapMode = activeMode === 'navigate' && !isProfileOrModalActive;
   const isCameraNeeded = isCameraVisionMode && !isProfileOrModalActive;
   const isYoloNeeded = isYoloMode && !isProfileOrModalActive && isDetectionActive;
-  const isOcrNeeded = isOcrMode && !isProfileOrModalActive;
-  const isLiveReadNeeded = activeMode === 'read' && !isProfileOrModalActive && isDetectionActive;
+  const isOcrNeeded = isOcrMode && !isProfileOrModalActive && !(activeMode === 'read' && phoneOcr);
+  const isLiveReadNeeded = activeMode === 'read' && !isProfileOrModalActive && liveReadEnabled;
 
   // Web Camera Stream setup - only open hardware stream when camera is actively needed
   useEffect(() => {
@@ -266,9 +279,9 @@ export const CameraViewCanvas: React.FC = () => {
             continuousVisionManager.setCameraRef(ref);
           }
         }}
-        style={styles.cameraView}
+        style={zoomed ? styles.zoomedCamera : styles.cameraView}
         facing={cameraFacing}
-        zoom={activeMode === 'read' && signZoom ? 0.12 : 0}
+        pictureSize={Platform.OS === 'android' && activeMode === 'read' ? '1600x1200' : undefined}
         enableTorch={torchOn}
         animateShutter={false}
       />
@@ -357,6 +370,10 @@ export const CameraViewCanvas: React.FC = () => {
       {/* Full-screen Map Navigation (independent of hardware camera permission) */}
       {isMapMode && <NavigationMap />}
 
+      {foreground && activeMode === 'read' && phoneOcr && supportsLocal(activeLanguageCode) && (
+        <PhoneReader key={activeLanguageCode} language={activeLanguageCode} onState={setPhoneState} />
+      )}
+
       {/* Floating Quick Action Controls Overlay - only when camera is needed */}
       {isCameraNeeded && <CameraControlsOverlay />}
 
@@ -377,7 +394,15 @@ export const CameraViewCanvas: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
+  zoomedCamera: {
+    position: 'absolute',
+    top: '-50%',
+    left: '-50%',
+    width: '200%',
+    height: '200%',
+  },
   container: {
+    overflow: 'hidden',
     position: 'absolute',
     top: 0,
     left: 0,

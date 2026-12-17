@@ -13,7 +13,7 @@ import threading
 import time
 import warnings
 from flask import Flask, request, jsonify
-from flask_cors import CORS
+from werkzeug.exceptions import HTTPException
 from PIL import Image
 import numpy as np
 
@@ -34,6 +34,7 @@ if sys.platform == "win32":
 # Add ocr directory to path BEFORE importing core modules
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 PORT = int(os.environ.get("OCR_PORT", 5004))
+HOST = os.environ.get("OCR_HOST", "127.0.0.1")
 
 # Reserve the listener before loading PyTorch. Windows permits multiple
 # Waitress listeners on one port when SO_REUSEADDR is set before bind.
@@ -44,7 +45,7 @@ if __name__ == "__main__":
     else:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
-        listener.bind(("0.0.0.0", PORT))
+        listener.bind((HOST, PORT))
     except OSError as exc:
         listener.close()
         raise SystemExit(f"Cannot reserve OCR port {PORT}: {exc}") from exc
@@ -52,7 +53,7 @@ if __name__ == "__main__":
 from core.ocr_engine import OCREngine
 
 app = Flask(__name__)
-CORS(app)
+app.config["MAX_CONTENT_LENGTH"] = 9 * 1024 * 1024
 
 MAX_BASE64_LENGTH = 8 * 1024 * 1024  # ~6MB binary image ceiling
 
@@ -105,6 +106,8 @@ def _run_ocr_locked(image_payload, mode="glance", category_hint=None, language="
     if _shutting_down:
         return jsonify({"success": False, "error": "OCR service shutting down."}), 503
 
+    if mode not in ("glance", "deep") or not isinstance(language, str) or not isinstance(image_payload, (str, np.ndarray)):
+        return jsonify({"success": False, "error": "Invalid scan parameters"}), 400
     if isinstance(image_payload, str) and len(image_payload) > MAX_BASE64_LENGTH:
         return jsonify({"success": False, "error": "Image payload exceeds 8MB limit."}), 413
 
@@ -219,7 +222,10 @@ def read_text():
             category_hint = request.form.get("category_hint", None)
             language = request.form.get("language", "en")
 
-            pil_img = Image.open(uploaded_file.stream).convert("RGB")
+            pil_img = Image.open(uploaded_file.stream)
+            if pil_img.width * pil_img.height > 25000000:
+                raise ValueError("Image dimensions too large")
+            pil_img = pil_img.convert("RGB")
             image_payload = np.array(pil_img)[:, :, ::-1]
 
         else:
@@ -230,10 +236,12 @@ def read_text():
 
         return _run_ocr_locked(image_payload, mode=mode, category_hint=category_hint, language=language)
 
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return jsonify({"success": False, "error": str(e)}), 500
+    except HTTPException as exc:
+        return jsonify({"success": False, "error": exc.name}), exc.code
+    except (ValueError, OSError, Image.DecompressionBombError):
+        return jsonify({"success": False, "error": "Invalid image"}), 400
+    except Exception:
+        return jsonify({"success": False, "error": "Scan failed"}), 500
 
 
 @app.route("/ocr/glance", methods=["POST"])
@@ -247,8 +255,12 @@ def glance_read():
         if not image_payload:
             return jsonify({"success": False, "error": "Missing image"}), 400
         return _run_ocr_locked(image_payload, mode="glance", category_hint=category_hint, language=language)
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+    except HTTPException as exc:
+        return jsonify({"success": False, "error": exc.name}), exc.code
+    except (ValueError, OSError, Image.DecompressionBombError):
+        return jsonify({"success": False, "error": "Invalid image"}), 400
+    except Exception:
+        return jsonify({"success": False, "error": "Scan failed"}), 500
 
 
 @app.route("/ocr/deep", methods=["POST"])
@@ -262,21 +274,26 @@ def deep_read():
         if not image_payload:
             return jsonify({"success": False, "error": "Missing image"}), 400
         return _run_ocr_locked(image_payload, mode="deep", category_hint=category_hint, language=language)
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+    except HTTPException as exc:
+        return jsonify({"success": False, "error": exc.name}), exc.code
+    except (ValueError, OSError, Image.DecompressionBombError):
+        return jsonify({"success": False, "error": "Invalid image"}), 400
+    except Exception:
+        return jsonify({"success": False, "error": "Scan failed"}), 500
 
 
 if __name__ == "__main__":
-    print(f"[*] Starting NAVIDOOR OCR Production Server on http://0.0.0.0:{PORT}")
+    print(f"[*] Starting NAVIDOOR OCR Production Server on http://{HOST}:{PORT}")
     try:
         from waitress import create_server
-        print(f"[*] Serving via Waitress WSGI (threads=4, connection_limit=64) on http://0.0.0.0:{PORT}")
+        print(f"[*] Serving via Waitress WSGI (threads=4, connection_limit=64) on http://{HOST}:{PORT}")
         _wsgi_server = create_server(
             app,
             sockets=[listener],
             threads=4,
             connection_limit=64,
             channel_timeout=60,
+            max_request_body_size=9 * 1024 * 1024,
         )
         try:
             _wsgi_server.run()
@@ -285,4 +302,4 @@ if __name__ == "__main__":
     except ImportError:
         listener.close()
         print("[!] waitress not installed; falling back to Flask dev server.")
-        app.run(host="0.0.0.0", port=PORT, debug=False, threaded=True)
+        app.run(host=HOST, port=PORT, debug=False, threaded=True)

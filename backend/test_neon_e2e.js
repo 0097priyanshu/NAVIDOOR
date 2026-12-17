@@ -175,7 +175,7 @@ async function runE2E() {
     });
     const bootstrap = await get(`/api/user/bootstrap?phone=${encodeURIComponent(TEST_USER_PHONE)}`);
     assert.strictEqual(bootstrap.data.source, 'neon');
-    assert.strictEqual(bootstrap.data.ocrScans.length, 1);
+    assert.deepStrictEqual(bootstrap.data.ocrScans, [], 'Bootstrap must not expose private readings');
     console.log('[8] /api/user/bootstrap returned persisted Neon state cleanly.');
 
     // 9. Phase 3 Socket.IO async persistence test

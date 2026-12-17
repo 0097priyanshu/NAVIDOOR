@@ -1,5 +1,6 @@
 import { cleanPhone, contactNumber, primaryFirst, type AppearanceChoice } from '../services/profile';
 import { create } from 'zustand';
+import { Platform } from 'react-native';
 import { 
   NavMode, 
   VoiceState, 
@@ -19,6 +20,7 @@ import {
   MedicalProfileInfo,
   OcrHistoryEntry
 } from '../types';
+import type { LocalState } from '../services/localOcr';
 import { ocrVisionService } from '../services/ocrVisionService';
 import { OCR_CAPTURE, splitIntoReadableChunks } from '../services/ocrReaderHelper';
 import { offlineSyncService } from '../services/offlineSyncService';
@@ -68,7 +70,7 @@ interface NavidoorState {
   continuousVoiceEnabled: boolean;
   setContinuousVoiceEnabled: (enabled: boolean) => void;
   lastAnnouncement: string;
-  speak: (text: string, interrupt?: boolean) => Promise<void> | void;
+  speak: (text: string, interrupt?: boolean, deviceOnly?: boolean) => Promise<void> | void;
   stopVoice: () => void;
   cancelVoiceInput: () => void;
   speakNavigationMessage: (text: string, listenOnce?: boolean) => void;
@@ -216,6 +218,11 @@ interface NavidoorState {
   detectedOcrCategory: OCRCategory | null;
   ocrStructuredData: any;
   ocrLanguageInfo: OCRResult['languageInfo'];
+  liveReadEnabled: boolean;
+  phoneOcr: boolean;
+  phoneState: LocalState;
+  setPhoneState: (status: LocalState) => void;
+  togglePhoneOcr: () => void;
   isOcrScanning: boolean;
   runOcrScan: (mode?: 'glance' | 'deep', categoryHint?: string, preCapturedBase64?: string) => Promise<void>;
   nextOcrSentence: () => void;
@@ -250,7 +257,9 @@ interface NavidoorState {
   isSyncingData: boolean;
   lastSyncedAt: number | null;
   hydrateFromStorageAndBackend: () => Promise<void>;
-  refreshOcrHistory: () => Promise<void>;
+  saveScanHistory: boolean;
+  setScanHistory: (enabled: boolean) => void;
+  clearScanHistory: () => void;
 
   appearance: AppearanceChoice;
   setAppearance: (value: AppearanceChoice) => void;
@@ -346,7 +355,6 @@ const snapshotFromState = (s: any) => ({
   medicalProfile: s.medicalProfile,
   emergencyContacts: s.emergencyContacts,
   medicines: s.medicines,
-  ocrHistory: s.ocrHistory,
 });
 
 export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
@@ -648,7 +656,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       }
     }).catch((error: unknown) => console.error('[Navigation] Could not queue guidance:', error));
   },
-  speak: async (text, interrupt = true) => {
+  speak: async (text, interrupt = true, deviceOnly = false) => {
     if (!text || !text.trim()) return;
     if (get().isVoiceMuted) {
       set({ lastAnnouncement: text.trim() });
@@ -660,7 +668,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
 
     // Auto-translate any text containing English words to active language before TTS readout
     const hasEnglishWords = /[a-zA-Z]/.test(finalSpeechText);
-    if (activeLang !== 'en' && hasEnglishWords) {
+    if (!deviceOnly && activeLang !== 'en' && hasEnglishWords && !(get().activeMode === 'read' && get().phoneOcr)) {
       try {
         finalSpeechText = await requestTranslation(finalSpeechText, activeLang);
       } catch (e) {}
@@ -1068,6 +1076,10 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
   },
   setActiveLanguageCode: (code) => {
     const displayName = LANGUAGE_DISPLAY_NAMES[code] || 'English';
+    if (code !== get().activeLanguageCode && get().phoneOcr) {
+      get().clearOcrResults();
+      set({ phoneState: 'loading', lastAnnouncement: '' });
+    }
     set({ activeLanguageCode: code, userLanguage: displayName });
     saveProfile();
     const t = getTranslation(code);
@@ -1104,6 +1116,11 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       activeMode: mode,
       modeHistory: nextHistory,
     };
+    if (mode === 'read' && prevMode !== 'read') {
+      patch.liveReadEnabled = true;
+      patch.isReadingAloud = false;
+      get().clearOcrResults();
+    }
     if (mode === 'assist' || mode === 'read' || mode === 'medicine') {
       patch.lastVisionMode = mode;
     } else if (mode === 'navigate' || mode === 'transport' || mode === 'location') {
@@ -1120,7 +1137,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     const insight: ContextInsight = { id: `c-${mode}`, text: modeInfo.description, type: 'info' };
     set({ currentInsight: insight });
     
-    get().speak(`${modeInfo.name}. ${modeInfo.description}`);
+    get().speak(mode === 'read' ? modeInfo.name : `${modeInfo.name}. ${modeInfo.description}`);
   },
 
   goBackMode: () => {
@@ -1128,7 +1145,9 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     const targetMode: NavMode = history.length > 0 ? history[history.length - 1] : 'home';
     const nextHistory = history.length > 0 ? history.slice(0, -1) : [];
 
+    if (targetMode === 'read') get().clearOcrResults();
     set({
+      ...(targetMode === 'read' ? { liveReadEnabled: true, isReadingAloud: false } : {}),
       activeMode: targetMode,
       modeHistory: targetMode === 'home' ? [] : nextHistory,
     });
@@ -1234,8 +1253,9 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
   },
   isDetectionActive: true,
   toggleDetection: () => {
-    const next = !get().isDetectionActive;
-    set({ isDetectionActive: next });
+    const reading = get().activeMode === 'read';
+    const next = !(reading ? get().liveReadEnabled : get().isDetectionActive);
+    set(reading ? { liveReadEnabled: next } : { isDetectionActive: next });
     const t = getTranslation(get().activeLanguageCode);
     get().speak(next ? t.actions.visionActive : t.actions.visionPaused);
   },
@@ -1739,13 +1759,23 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
   detectedOcrCategory: null as OCRCategory | null,
   ocrStructuredData: null as any,
   ocrLanguageInfo: null as OCRResult['languageInfo'],
+  liveReadEnabled: true,
+  phoneOcr: Platform.OS === 'android',
+  phoneState: 'loading',
+  setPhoneState: (phoneState) => set({ phoneState }),
+  togglePhoneOcr: () => {
+    if (get().isOcrScanning) return;
+    get().stopVoice();
+    get().clearOcrResults();
+    set({ phoneOcr: !get().phoneOcr, phoneState: 'loading', lastAnnouncement: '' });
+  },
   isOcrScanning: false,
 
   nextOcrSentence: () => {
     const sentences = get().ocrSentences;
     if (!sentences.length) return;
     const nextIdx = Math.min(get().ocrSentenceIndex + 1, sentences.length - 1);
-    set({ ocrSentenceIndex: nextIdx, isReadingAloud: true });
+    set({ ocrSentenceIndex: nextIdx, isReadingAloud: !get().isVoiceMuted });
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch (e) {}
@@ -1756,7 +1786,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     const sentences = get().ocrSentences;
     if (!sentences.length) return;
     const prevIdx = Math.max(get().ocrSentenceIndex - 1, 0);
-    set({ ocrSentenceIndex: prevIdx, isReadingAloud: true });
+    set({ ocrSentenceIndex: prevIdx, isReadingAloud: !get().isVoiceMuted });
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch (e) {}
@@ -1768,7 +1798,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     const idx = Math.max(0, Math.min(get().ocrSentenceIndex, Math.max(0, sentences.length - 1)));
     const target = sentences[idx] || get().activeReadText || get().lastAnnouncement;
     if (!target) return;
-    set({ isReadingAloud: true });
+    set({ isReadingAloud: !get().isVoiceMuted });
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch (e) {}
@@ -1779,7 +1809,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     const sentences = get().ocrSentences;
     if (!sentences.length) return;
     const clamped = Math.max(0, Math.min(index, sentences.length - 1));
-    set({ ocrSentenceIndex: clamped, isReadingAloud: true });
+    set({ ocrSentenceIndex: clamped, isReadingAloud: !get().isVoiceMuted });
     try {
       Haptics.selectionAsync();
     } catch (e) {}
@@ -1812,6 +1842,12 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     let cleanupFn: (() => Promise<void>) | undefined;
 
     if (get().isOcrScanning) return;
+    const local = activeMode === 'read' && get().phoneOcr;
+    const scanLanguage = get().activeLanguageCode;
+    if (local && get().phoneState !== 'ready') {
+      get().speak('Phone reader unavailable. Check the model status.', true);
+      return;
+    }
     set({ isOcrScanning: true });
     try {
       // Preserve the view at tap time when inference is already underway.
@@ -1851,15 +1887,15 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
         resolvedHint,
         mode === 'deep' && activeMode !== 'read',
         undefined,
-        false,
-        get().userPhone
+        activeMode === 'read', // Read uses verbatim text and needs no LLM summary.
+        local
       );
       let ocrResult = await scan();
-      if (ocrResult.busy && !ocrResult.cancelled && await ocrVisionService.waitForAvailableEngine()) {
+      if (!local && ocrResult.busy && !ocrResult.cancelled && await ocrVisionService.waitForAvailableEngine()) {
         if (get().activeMode !== activeMode) return;
         ocrResult = await scan();
       }
-      if (get().activeMode !== activeMode) return;
+      if (get().activeMode !== activeMode || get().activeLanguageCode !== scanLanguage || ocrResult.cancelled) return;
 
       if (ocrResult?.busy) {
         const msg = 'Scanner is busy with the previous frame. Please try again.';
@@ -1893,14 +1929,13 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
           ocrLanguageInfo: ocrResult.languageInfo || null,
           activeReadText: ocrResult.text || '',
           lastAnnouncement: announcement,
-          ocrHistory: ocrResult.text ? [newHistoryItem, ...state.ocrHistory].slice(0, 25) : state.ocrHistory,
+          ocrHistory: state.saveScanHistory && ocrResult.text ? [newHistoryItem, ...state.ocrHistory].slice(0, 25) : state.ocrHistory,
           currentInsight: {
             id: `ocr-${Date.now()}`,
             text: announcement,
             type: ocrResult.quality?.is_blurry ? 'warning' : 'info',
           },
         }));
-        offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
         if (ocrResult.text) {
           try {
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -2213,7 +2248,6 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
           medicalProfile: cached.medicalProfile || state.medicalProfile,
           emergencyContacts: primaryFirst(cached.emergencyContacts ?? state.emergencyContacts),
           medicines: cached.medicines?.length ? cached.medicines : state.medicines,
-          ocrHistory: Array.isArray(cached.ocrHistory) ? cached.ocrHistory : state.ocrHistory,
         };
       });
     }
@@ -2247,7 +2281,6 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
             // A new account can have contacts created on-device before a phone was supplied.
             emergencyContacts: primaryFirst(bootstrap.emergencyContacts?.length ? bootstrap.emergencyContacts : state.emergencyContacts),
             medicines: bootstrap.medications?.length ? bootstrap.medications : state.medicines,
-            ocrHistory: Array.isArray(bootstrap.ocrScans) && bootstrap.ocrScans.length ? bootstrap.ocrScans : state.ocrHistory,
             lastSyncedAt: Date.now(),
           };
         });
@@ -2260,18 +2293,9 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     }
   },
 
-  refreshOcrHistory: async () => {
-    set({ isSyncingData: true });
-    try {
-      const scans = await offlineSyncService.fetchOcrHistory(get().userPhone, 25);
-      if (scans) {
-        set({ ocrHistory: scans, lastSyncedAt: Date.now() });
-        await offlineSyncService.saveLocalSnapshot(snapshotFromState(get()));
-      }
-    } finally {
-      set({ isSyncingData: false });
-    }
-  },
+  saveScanHistory: false,
+  setScanHistory: (enabled) => set({ saveScanHistory: enabled }),
+  clearScanHistory: () => set({ ocrHistory: [] }),
 
   isProfileOpen: false,
   confirmProfileSignOut: false,
