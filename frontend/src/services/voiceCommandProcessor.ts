@@ -30,6 +30,7 @@ export interface CommandParseResult {
     | 'capturePhoto'
     | 'repeatAnnouncement'
     | 'triggerSosAlert' 
+    | 'callFamily'
     | 'toggleSpatialAudio' 
     | 'voiceSearch'
     | 'runOcrScan'
@@ -542,6 +543,13 @@ export class VoiceCommandProcessor {
       /open.*sos/i.test(q) || /show.*sos/i.test(q) || clean === 'sos screen'
     ) {
       return { isCommand: true, action: 'openSosModal' };
+    }
+
+    if (
+      /call.*(family|daughter|son|mom|mother|dad|father|caregiver|emergency\s*contact|home)/i.test(q) ||
+      q.includes('परिवार को कॉल') || q.includes('कुटुंबाला कॉल')
+    ) {
+      return { isCommand: true, action: 'callFamily' };
     }
 
     if (

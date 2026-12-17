@@ -60,6 +60,7 @@ import {
   triggerWarningHaptic,
 } from '../utils/hapticUtils';
 import * as Location from 'expo-location';
+import { Linking } from 'react-native';
 
 interface NavidoorState {
   // Voice System First
@@ -262,10 +263,16 @@ interface NavidoorState {
 
   isSosModalOpen: boolean;
   setSosModalOpen: (open: boolean) => void;
+  isCallConfirmOpen: boolean;
+  setCallConfirmOpen: (open: boolean) => void;
+  triggerEmergencyCallConfirm: () => void;
+  suppressSosTapsUntil: number;
+  suppressGlobalSosTaps: (ms?: number) => void;
   emergencyContacts: EmergencyContact[];
   addEmergencyContact: (contact: Omit<EmergencyContact, 'id'>) => void;
   deleteEmergencyContact: (id: string) => void;
   triggerSosAlert: () => void;
+  callPrimaryEmergencyContact: () => void;
 
   isFamilyCompanionOpen: boolean;
   setFamilyCompanionOpen: (open: boolean) => void;
@@ -988,6 +995,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
           get().cyclePrevMode();
         } else if (intent.action === 'triggerSosAlert') {
           get().triggerSosAlert();
+        } else if ((intent as any).action === 'callFamily') {
+          get().callPrimaryEmergencyContact();
         } else if (intent.action === 'toggleTorch') {
           get().toggleTorch();
         } else if (intent.action === 'setTorch') {
@@ -2290,6 +2299,31 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
 
   isSosModalOpen: false,
   setSosModalOpen: (open) => set({ isSosModalOpen: open }),
+  isCallConfirmOpen: false,
+  setCallConfirmOpen: (open) => set({ isCallConfirmOpen: open }),
+  triggerEmergencyCallConfirm: () => {
+    const contacts = get().emergencyContacts || [];
+    const primary = contacts.find((c) => c.isPrimary) || contacts[0];
+    const targetName =
+      primary?.name ||
+      get().familyConnectedUserData?.userName ||
+      get().familyConnectedUserData?.name ||
+      'Family Member';
+    const targetPhone = (primary?.phone || get().familyConnectedUserPhone || '').trim();
+
+    set({ suppressSosTapsUntil: Date.now() + 1500 });
+    try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); } catch {}
+
+    if (!targetPhone) {
+      get().speak('No emergency contact phone number saved.', true);
+      return;
+    }
+
+    set({ isCallConfirmOpen: true });
+    get().speak(`Call ${targetName}? Double tap anywhere to confirm, or wait to cancel.`, true);
+  },
+  suppressSosTapsUntil: 0,
+  suppressGlobalSosTaps: (ms = 1400) => set({ suppressSosTapsUntil: Date.now() + ms }),
   emergencyContacts: [],
   addEmergencyContact: (contact) => {
     const contacts = get().emergencyContacts;
@@ -2328,6 +2362,30 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       phone: get().userPhone,
       address: 'Emergency SOS · Location not attached',
     }).catch(() => {});
+  },
+  callPrimaryEmergencyContact: () => {
+    const contacts = get().emergencyContacts || [];
+    const primary = contacts.find((c) => c.isPrimary) || contacts[0];
+    const fallbackName = get().familyConnectedUserData?.userName || get().familyConnectedUserData?.name || 'Family Member';
+    const fallbackPhone = get().familyConnectedUserPhone || '';
+    const targetName = primary?.name || fallbackName;
+    const targetPhone = (primary?.phone || fallbackPhone).trim();
+
+    if (!targetPhone) {
+      const msg = 'No emergency contact phone number saved.';
+      set({ lastAnnouncement: msg });
+      get().speak(msg, true);
+      return;
+    }
+
+    const sanitizedPhone = targetPhone.replace(/[^+\d]/g, '');
+    const msg = `Calling ${targetName} now.`;
+    set({ lastAnnouncement: msg });
+    get().speak(msg, true);
+    try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy); } catch {}
+    Linking.openURL(`tel:${sanitizedPhone}`).catch(() => {
+      get().speak(`Could not open phone dialer for ${targetName}.`, true);
+    });
   },
 
   isFamilyCompanionOpen: false,

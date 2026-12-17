@@ -1,5 +1,6 @@
-import React, { useRef, useEffect } from 'react';
-import { StyleSheet, PanResponder, View, Platform, BackHandler, useColorScheme } from 'react-native';
+import React, { useRef, useEffect, useState } from 'react';
+import { StyleSheet, PanResponder, View, Platform, BackHandler, useColorScheme, Modal, TouchableOpacity, Text } from 'react-native';
+import { Phone } from 'lucide-react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useNavidoorStore } from './src/store/useNavidoorStore';
@@ -67,37 +68,129 @@ export default function App() {
     return () => sub.remove();
   }, []);
 
-  // 1. Triple-Tap Anywhere on Screen Detection for Emergency SOS
+  // 1. Triple-Tap Anywhere (SOS) & Double-Tap Anywhere (Emergency Call + Double-Tap Confirm)
   const tapHistoryRef = useRef<number[]>([]);
   const lastTapTimestampRef = useRef<number>(0);
+  const doubleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastConfirmTapRef = useRef<number>(0);
+  const callConfirmTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const isCallConfirmOpen = useNavidoorStore((s) => s.isCallConfirmOpen);
+  const setCallConfirmOpen = useNavidoorStore((s) => s.setCallConfirmOpen);
+  const emergencyContacts = useNavidoorStore((s) => s.emergencyContacts);
+  const familyConnectedUserData = useNavidoorStore((s) => s.familyConnectedUserData);
+  const familyConnectedUserPhone = useNavidoorStore((s) => s.familyConnectedUserPhone);
+  const primaryContact = emergencyContacts.find((c) => c.isPrimary) || emergencyContacts[0];
+  const callTargetName =
+    primaryContact?.name ||
+    familyConnectedUserData?.userName ||
+    familyConnectedUserData?.name ||
+    'Family Member';
+  const callTargetPhone = (primaryContact?.phone || familyConnectedUserPhone || '').trim();
+
+  const closeCallConfirm = () => {
+    if (callConfirmTimeoutRef.current) {
+      clearTimeout(callConfirmTimeoutRef.current);
+      callConfirmTimeoutRef.current = null;
+    }
+    setCallConfirmOpen(false);
+  };
+
+  useEffect(() => {
+    if (isCallConfirmOpen) {
+      if (callConfirmTimeoutRef.current) clearTimeout(callConfirmTimeoutRef.current);
+      callConfirmTimeoutRef.current = setTimeout(() => {
+        setCallConfirmOpen(false);
+        useNavidoorStore.getState().speak('Emergency call cancelled.', true);
+      }, 8000);
+    } else if (callConfirmTimeoutRef.current) {
+      clearTimeout(callConfirmTimeoutRef.current);
+      callConfirmTimeoutRef.current = null;
+    }
+  }, [isCallConfirmOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (doubleTapTimerRef.current) clearTimeout(doubleTapTimerRef.current);
+      if (callConfirmTimeoutRef.current) clearTimeout(callConfirmTimeoutRef.current);
+    };
+  }, []);
+
+  const openDoubleTapCallConfirm = () => {
+    const store = useNavidoorStore.getState();
+    if (store.userRole !== 'navidoor_user' || store.isFirstTimeUser || store.isSosModalOpen) {
+      return;
+    }
+    store.triggerEmergencyCallConfirm();
+  };
+
+  const handleGlobalCallConfirmTap = () => {
+    const store = useNavidoorStore.getState();
+    store.suppressGlobalSosTaps(1500);
+    const now = Date.now();
+    if (now - lastConfirmTapRef.current <= 380) {
+      lastConfirmTapRef.current = 0;
+      closeCallConfirm();
+      store.callPrimaryEmergencyContact();
+    } else {
+      lastConfirmTapRef.current = now;
+      try {
+        Haptics.selectionAsync();
+      } catch (e) {}
+    }
+  };
 
   const handleGlobalScreenTap = (source: string = 'screen-tap'): boolean => {
     const now = Date.now();
+    const store = useNavidoorStore.getState();
+    // Skip when user is in landing/onboarding/family portal, SOS is open, or call confirm is open
+    if (
+      store.userRole !== 'navidoor_user' ||
+      store.isFirstTimeUser ||
+      store.isSosModalOpen ||
+      now < store.suppressSosTapsUntil
+    ) {
+      tapHistoryRef.current = [];
+      return false;
+    }
     // Ignore rapid duplicate event emissions for the same physical tap (within 70ms)
     if (now - lastTapTimestampRef.current < 70) {
       return false;
     }
     lastTapTimestampRef.current = now;
 
-    // Filter taps occurring within the 850ms rolling gesture window
-    const recentTaps = tapHistoryRef.current.filter((t) => now - t < 850);
+    // Filter taps occurring within the 425ms rolling gesture window
+    const recentTaps = tapHistoryRef.current.filter((t) => now - t < 425);
     recentTaps.push(now);
     tapHistoryRef.current = recentTaps;
 
-    console.log(`[ScreenTap] Tap registered via ${source} (${recentTaps.length}/3 in 850ms)`);
+    console.log(`[ScreenTap] Tap registered via ${source} (${recentTaps.length}/3 in 425ms)`);
 
     if (recentTaps.length >= 3) {
+      if (doubleTapTimerRef.current) {
+        clearTimeout(doubleTapTimerRef.current);
+        doubleTapTimerRef.current = null;
+      }
       tapHistoryRef.current = [];
       console.log(`[ScreenTap] 🚨 TRIPLE TAP CONFIRMED! Triggering Emergency SOS alert...`);
       try {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
       } catch (e) { }
 
-      const store = useNavidoorStore.getState();
       if (!store.isSosModalOpen) {
         store.triggerSosAlert();
       }
       return true; // Claim the 3rd tap so child controls under finger don't trigger accidental clicks
+    }
+
+    if (recentTaps.length === 2) {
+      if (doubleTapTimerRef.current) clearTimeout(doubleTapTimerRef.current);
+      // Wait briefly to see if a 3rd tap arrives for SOS; if not, treat as Double-Tap Emergency Call
+      doubleTapTimerRef.current = setTimeout(() => {
+        doubleTapTimerRef.current = null;
+        tapHistoryRef.current = [];
+        openDoubleTapCallConfirm();
+      }, 220);
     }
     return false;
   };
@@ -137,6 +230,10 @@ export default function App() {
         }
         // If user is swiping horizontally, cancel tap sequence so swipe isn't counted as taps
         if (Math.abs(gestureState.dx) > 15) {
+          if (doubleTapTimerRef.current) {
+            clearTimeout(doubleTapTimerRef.current);
+            doubleTapTimerRef.current = null;
+          }
           tapHistoryRef.current = [];
           return Math.abs(gestureState.dx) > Math.abs(gestureState.dy);
         }
@@ -220,6 +317,56 @@ export default function App() {
     <SafeAreaProvider>
       <View style={[styles.outerContainer, dark && { backgroundColor: '#161615' }]} {...panResponder.panHandlers}>
         {renderContent()}
+
+        {/* GLOBAL DOUBLE-TAP ANYWHERE EMERGENCY CALL CONFIRMATION */}
+        <Modal
+          visible={isCallConfirmOpen}
+          transparent
+          statusBarTranslucent
+          animationType="fade"
+          onRequestClose={() => {
+            closeCallConfirm();
+            useNavidoorStore.getState().speak('Emergency call cancelled.', true);
+          }}
+        >
+          <TouchableOpacity
+            style={styles.callModalBackdrop}
+            activeOpacity={1}
+            onPress={handleGlobalCallConfirmTap}
+            accessibilityRole="button"
+            accessibilityLabel={`Call ${callTargetName}? Double tap anywhere to confirm call.`}
+          >
+            <View style={[styles.callModalCard, dark && styles.callModalCardDark]}>
+              <View style={styles.callModalIconCircle}>
+                <Phone size={32} color="#FFFFFF" />
+              </View>
+              <Text style={[styles.callModalTitle, dark && { color: '#F1F1ED' }]}>
+                Call {callTargetName}?
+              </Text>
+              {callTargetPhone ? (
+                <Text style={[styles.callModalPhone, dark && { color: '#A7F3D0' }]}>
+                  {callTargetPhone}
+                </Text>
+              ) : null}
+              <Text style={[styles.callModalHint, dark && { color: '#A8B8B0' }]}>
+                Double-tap anywhere on screen to confirm call
+              </Text>
+
+              <TouchableOpacity
+                style={[styles.callCancelBtn, dark && { backgroundColor: '#1E2421', borderColor: '#36423D' }]}
+                onPress={() => {
+                  useNavidoorStore.getState().suppressGlobalSosTaps(1000);
+                  closeCallConfirm();
+                  useNavidoorStore.getState().speak('Emergency call cancelled.', true);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel emergency call"
+              >
+                <Text style={[styles.callCancelText, dark && { color: '#F1F1ED' }]}>CANCEL</Text>
+              </TouchableOpacity>
+            </View>
+          </TouchableOpacity>
+        </Modal>
       </View>
     </SafeAreaProvider>
   );
@@ -235,5 +382,75 @@ const styles = StyleSheet.create({
     position: 'relative',
     overflow: 'hidden',
     backgroundColor: '#F7F5EE',
+  },
+  callModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 46, 39, 0.82)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  callModalCard: {
+    width: '100%',
+    maxWidth: 400,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 26,
+    padding: 26,
+    alignItems: 'center',
+    borderWidth: 2,
+    borderColor: '#153E35',
+    shadowColor: '#0F2E27',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.28,
+    shadowRadius: 18,
+    elevation: 14,
+  },
+  callModalCardDark: {
+    backgroundColor: '#282E2B',
+    borderColor: '#34D399',
+  },
+  callModalIconCircle: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: '#153E35',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
+  callModalTitle: {
+    color: '#0F2E27',
+    fontSize: 22,
+    fontWeight: '900',
+    textAlign: 'center',
+    marginBottom: 4,
+  },
+  callModalPhone: {
+    color: '#153E35',
+    fontSize: 16,
+    fontWeight: '800',
+    marginBottom: 10,
+  },
+  callModalHint: {
+    color: '#475D53',
+    fontSize: 14,
+    fontWeight: '700',
+    textAlign: 'center',
+    marginBottom: 20,
+  },
+  callCancelBtn: {
+    width: '100%',
+    paddingVertical: 14,
+    borderRadius: 16,
+    backgroundColor: '#E4ECE2',
+    borderWidth: 1,
+    borderColor: '#C7D6C4',
+    alignItems: 'center',
+  },
+  callCancelText: {
+    color: '#0F2E27',
+    fontSize: 14.5,
+    fontWeight: '900',
+    letterSpacing: 0.8,
   },
 });

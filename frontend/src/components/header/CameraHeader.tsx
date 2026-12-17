@@ -1,13 +1,15 @@
 import React from 'react';
 import { View, StyleSheet, TouchableOpacity, Platform, Text, useColorScheme } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
-import { AlertCircle, ArrowLeft, User } from 'lucide-react-native';
+import { AlertCircle, ArrowLeft, Phone, User } from 'lucide-react-native';
 import { COLORS } from '../../theme/designSystem';
 import { triggerSelectionHaptic, triggerWarningHaptic } from '../../utils/hapticUtils';
 
 export const CameraHeader: React.FC = () => {
   const {
     triggerSosAlert,
+    triggerEmergencyCallConfirm,
+    suppressGlobalSosTaps,
     userName,
     setProfileOpen,
     isFirstTimeUser,
@@ -51,6 +53,19 @@ export const CameraHeader: React.FC = () => {
               accessibilityRole="button"
             >
               <AlertCircle size={22} color="#FFFFFF" />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.callCircleFab}
+              onPress={() => {
+                suppressGlobalSosTaps(1500);
+                triggerEmergencyCallConfirm();
+              }}
+              accessibilityLabel="Emergency Call button"
+              accessibilityHint="Opens emergency call confirmation for your primary contact"
+              accessibilityRole="button"
+            >
+              <Phone size={20} color="#FFFFFF" />
             </TouchableOpacity>
           </View>
 
@@ -132,6 +147,21 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.45,
     shadowRadius: 8,
     elevation: 8,
+  },
+  callCircleFab: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: COLORS.forestGreen,
+    borderWidth: 1.5,
+    borderColor: COLORS.sageBorder,
+    justifyContent: 'center',
+    alignItems: 'center',
+    shadowColor: COLORS.forestGreenDark,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
+    elevation: 6,
   },
   profileCircleFab: {
     width: 52,
