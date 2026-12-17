@@ -1,0 +1,87 @@
+"""Run a private copy of the real OCR server with local models."""
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from smoke_live import frame
+
+
+class ServiceTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        cls.url = f"http://127.0.0.1:{port}"
+        server = Path(__file__).resolve().parents[1] / "ocr_server.py"
+        process = subprocess.Popen(
+            [sys.executable, str(server)],
+            env=dict(os.environ, OCR_HOST="127.0.0.1", OCR_PORT=str(port)),
+        )
+        cls.addClassCleanup(process.wait, timeout=15)
+        cls.addClassCleanup(process.terminate)
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline and process.poll() is None:
+            try:
+                if cls.request("/ready")[0] == 200:
+                    return
+            except URLError:
+                pass
+            time.sleep(0.3)
+        raise RuntimeError("Private OCR server failed to become ready")
+
+    @classmethod
+    def request(cls, path, payload=None):
+        body = None if payload is None else json.dumps(payload).encode()
+        req = Request(cls.url + path, body, {"Content-Type": "application/json"})
+        try:
+            response = urlopen(req, timeout=30)
+        except HTTPError as error:
+            response = error
+        with response:
+            return response.status, json.load(response)
+
+    def test_invalid_input(self):
+        for path in ("/ocr/read", "/ocr/glance", "/ocr/deep"):
+            for payload in (42, ["image"], {}, {"image": "***"}):
+                with self.subTest(path=path, payload=payload):
+                    status, result = self.request(path, payload)
+                    self.assertEqual(status, 400)
+                    self.assertFalse(result["success"])
+        self.assertEqual(self.request("/ocr/read", {"image": "A" * 8388609})[0], 413)
+
+    def test_busy_and_recovery(self):
+        payload = frame("EXIT 204")
+        before = self.request("/metrics")[1]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            scan = pool.submit(self.request, "/ocr/deep", payload)
+            while not scan.done() and not self.request("/health")[1]["busy"]:
+                time.sleep(0.01)
+            status, result = self.request("/ocr/glance", payload)
+            self.assertEqual(status, 429)
+            self.assertTrue(result["busy"])
+            status, result = scan.result()
+            self.assertEqual(status, 200)
+            self.assertIn("204", result["text"])
+        for _ in range(3):
+            start = time.monotonic()
+            status, result = self.request("/ocr/glance", payload)
+            print("Glance round trip (ms)", round(1000 * (time.monotonic() - start)))
+            self.assertEqual(status, 200)
+            self.assertIn("EXIT", result["text"].upper())
+        after = self.request("/metrics")[1]
+        self.assertEqual(after["busy_429_rejects"] - before["busy_429_rejects"], 1)
+        self.assertEqual(after["completed_requests"] - before["completed_requests"], 4)
+        self.assertTrue(self.request("/ready")[1]["ready"])
+
+
+if __name__ == "__main__":
+    unittest.main()

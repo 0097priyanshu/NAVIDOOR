@@ -40,6 +40,24 @@ npm run test:ocr
 python ocr/tests/test_ocr.py
 ```
 
+Run these from the repository root with the OCR dependencies and models installed.
+
+```bash
+# Starts and stops its own local server. Checks validation, busy responses and recovery.
+python ocr/tests/test_service.py -v
+
+# Requires a running OCR service on port 5004.
+python ocr/tests/accuracy_ocr.py --strict
+python ocr/tests/distant_signs.py
+
+# Also requires the local backend on port 5001. Use a test environment.
+python ocr/tests/smoke_live.py
+python ocr/tests/privacy_ocr.py
+```
+
+The service test reports three glance round trips. Compare them with the
+400 ms target separately from the functional pass/fail result.
+
 ---
 
 ## 📡 API Endpoints

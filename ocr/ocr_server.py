@@ -205,7 +205,7 @@ def read_text():
 
         if request.is_json:
             data = request.get_json()
-            if not data or "image" not in data:
+            if not isinstance(data, dict) or "image" not in data:
                 return jsonify({"success": False, "error": "Missing 'image' field in JSON"}), 400
             image_payload = data["image"]
             mode = data.get("mode", "glance")
@@ -248,7 +248,9 @@ def read_text():
 def glance_read():
     """Fast low-latency endpoint for live viewfinder scanning."""
     try:
-        data = request.get_json() or {}
+        data = request.get_json()
+        if not isinstance(data, dict):
+            return jsonify({"success": False, "error": "Expected JSON object"}), 400
         image_payload = data.get("image")
         category_hint = data.get("category_hint")
         language = data.get("language", "en")
@@ -267,7 +269,9 @@ def glance_read():
 def deep_read():
     """High-definition endpoint for dense documents, medicine prescriptions, and menus."""
     try:
-        data = request.get_json() or {}
+        data = request.get_json()
+        if not isinstance(data, dict):
+            return jsonify({"success": False, "error": "Expected JSON object"}), 400
         image_payload = data.get("image")
         category_hint = data.get("category_hint")
         language = data.get("language", "en")

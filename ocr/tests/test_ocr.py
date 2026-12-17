@@ -246,6 +246,8 @@ def run_all_tests():
     for name, passed in results_summary:
         status = "PASSED" if passed else "FAILED"
         print(f"  [{status}] {name}")
+    if not all(passed for _, passed in results_summary):
+        raise SystemExit("OCR checks failed")
     print("=" * 72)
 
 
