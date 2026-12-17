@@ -145,6 +145,11 @@ interface NavidoorState {
   setActiveLanguageCode: (code: SupportedLanguageCode) => void;
   isFirstTimeUser: boolean;
   setIsFirstTimeUser: (firstTime: boolean) => void;
+  returningUser: { name: string; phone: string } | null;
+  biometricEnabled: boolean;
+  setBiometricEnabled: (enabled: boolean) => void;
+  signInReturningUser: () => Promise<{ ok: boolean; name?: string }>;
+  signInWithPhoneLookup: (phoneInput: string) => Promise<{ ok: boolean; name?: string; message: string }>;
 
   // Active Mode & Navigation History
   activeMode: NavMode;
@@ -332,6 +337,8 @@ const snapshotFromState = (s: any) => ({
   userPhone: s.userPhone,
   userLanguage: s.userLanguage,
   userRole: s.userRole,
+  returningUser: s.returningUser || (s.userPhone ? { name: s.userName || 'NAVIDOOR User', phone: s.userPhone } : null),
+  biometricEnabled: Boolean(s.biometricEnabled),
   appearance: s.appearance,
   liveLocationSharing: s.liveLocationSharing,
   activePairingConnection: s.activePairingConnection && {
@@ -2211,6 +2218,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
           activePairingConnection: cached.activePairingConnection ?? null,
           userName: cached.userName || state.userName,
           userPhone: cached.userPhone || state.userPhone,
+          returningUser: cached.returningUser ?? (cached.userPhone ? { name: cached.userName || 'NAVIDOOR User', phone: cached.userPhone } : state.returningUser),
+          biometricEnabled: cached.biometricEnabled ?? state.biometricEnabled,
           activeLanguageCode: nextLangCode,
           userLanguage: nextUserLang,
           userRole: restoredRole,
@@ -2289,12 +2298,107 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     if (open) cancelVoiceInput();
     set({ isProfileOpen: open, confirmProfileSignOut: false });
   },
+  returningUser: null,
+  biometricEnabled: false,
+  setBiometricEnabled: (enabled) => {
+    set({ biometricEnabled: enabled });
+    saveProfile(false);
+  },
   signOut: () => {
     get().stopVoice();
     if (get().navigationState.status !== 'IDLE') get().dispatchNavigation({ type: 'CANCEL' });
     socketClient.disconnect();
-    set({ ...api.getInitialState(), userRole: 'undecided' });
+    const prevPhone = get().userPhone;
+    const prevName = get().userName;
+    const prevBio = get().biometricEnabled;
+    const savedReturning =
+      prevPhone || (prevName && prevName !== 'NAVIDOOR User')
+        ? { name: prevName || 'NAVIDOOR User', phone: prevPhone || '' }
+        : get().returningUser;
+    set({
+      ...api.getInitialState(),
+      userRole: 'undecided',
+      isFirstTimeUser: false,
+      returningUser: savedReturning,
+      biometricEnabled: prevBio,
+    });
     saveProfile(false);
+  },
+  signInReturningUser: async () => {
+    const saved = get().returningUser;
+    if (!saved) return { ok: false };
+    if (saved.phone) {
+      const lookup = await get().signInWithPhoneLookup(saved.phone);
+      if (lookup.ok) return { ok: true, name: lookup.name };
+    }
+    profileRevision++;
+    set({
+      userName: saved.name || 'NAVIDOOR User',
+      userPhone: saved.phone || '',
+      userRole: 'navidoor_user',
+      isFirstTimeUser: false,
+    });
+    saveProfile(false);
+    return { ok: true, name: saved.name || 'NAVIDOOR User' };
+  },
+  signInWithPhoneLookup: async (phoneInput) => {
+    const cleaned = cleanPhone(phoneInput);
+    const digits = cleaned.replace(/\D/g, '');
+    if (digits.length < 7) {
+      return { ok: false, message: 'Please provide a valid phone number.' };
+    }
+
+    const bootstrap = await offlineSyncService.fetchBootstrap(cleaned);
+    if (bootstrap?.success && bootstrap.user) {
+      profileRevision++;
+      const nextLangCode: SupportedLanguageCode = bootstrap.user.languageCode || get().activeLanguageCode;
+      const nextName =
+        bootstrap.user.name && bootstrap.user.name !== 'NAVIDOOR User'
+          ? bootstrap.user.name
+          : get().returningUser?.name || 'NAVIDOOR User';
+      set((state) => ({
+        userName: nextName,
+        userPhone: cleaned,
+        returningUser: { name: nextName, phone: cleaned },
+        userRole: 'navidoor_user',
+        isFirstTimeUser: false,
+        activeLanguageCode: nextLangCode,
+        userLanguage: LANGUAGE_DISPLAY_NAMES[nextLangCode] || state.userLanguage,
+        themeMode: bootstrap.user.themeMode || state.themeMode,
+        fontScale: bootstrap.user.fontScale || state.fontScale,
+        speechRate: typeof bootstrap.user.speechRate === 'number' ? bootstrap.user.speechRate : state.speechRate,
+        medicalProfile: bootstrap.medicalProfile
+          ? {
+              bloodGroup: bootstrap.medicalProfile.bloodGroup ?? '',
+              allergies: Array.isArray(bootstrap.medicalProfile.allergies) ? bootstrap.medicalProfile.allergies : state.medicalProfile.allergies,
+              chronicConditions: Array.isArray(bootstrap.medicalProfile.chronicConditions) ? bootstrap.medicalProfile.chronicConditions : state.medicalProfile.chronicConditions,
+              primaryPhysician: bootstrap.medicalProfile.primaryPhysician ?? '',
+              notes: bootstrap.medicalProfile.notes || undefined,
+            }
+          : state.medicalProfile,
+        emergencyContacts: primaryFirst(bootstrap.emergencyContacts?.length ? bootstrap.emergencyContacts : state.emergencyContacts),
+        medicines: bootstrap.medications?.length ? bootstrap.medications : state.medicines,
+        ocrHistory: Array.isArray(bootstrap.ocrScans) && bootstrap.ocrScans.length ? bootstrap.ocrScans : state.ocrHistory,
+        lastSyncedAt: Date.now(),
+      }));
+      saveProfile(false);
+      return { ok: true, name: nextName, message: `Welcome back, ${nextName}.` };
+    }
+
+    const saved = get().returningUser;
+    if (saved?.phone && contactNumber(saved.phone) === contactNumber(cleaned)) {
+      profileRevision++;
+      set({
+        userName: saved.name || 'NAVIDOOR User',
+        userPhone: saved.phone,
+        userRole: 'navidoor_user',
+        isFirstTimeUser: false,
+      });
+      saveProfile(false);
+      return { ok: true, name: saved.name || 'NAVIDOOR User', message: `Welcome back, ${saved.name || 'User'}.` };
+    }
+
+    return { ok: false, message: 'No saved account found for that phone number.' };
   },
 
   isSosModalOpen: false,

@@ -13,7 +13,8 @@
       "supportsTablet": true,
       "infoPlist": {
         "NSCameraUsageDescription": "NAVIDOOR requires camera access for AI vision obstacle detection, text reading, and spatial navigation.",
-        "NSMicrophoneUsageDescription": "NAVIDOOR requires microphone access for voice assistant navigation commands."
+        "NSMicrophoneUsageDescription": "NAVIDOOR requires microphone access for voice assistant navigation commands.",
+        "NSFaceIDUsageDescription": "NAVIDOOR uses Face ID so returning users can sign back in hands-free without typing a password."
       }
     },
     "android": {
@@ -25,7 +26,9 @@
         "RECORD_AUDIO",
         "ACCESS_FINE_LOCATION",
         "ACCESS_COARSE_LOCATION",
-        "VIBRATE"
+        "VIBRATE",
+        "USE_BIOMETRIC",
+        "USE_FINGERPRINT"
       ],
       "package": "com.anonymous.navidoor"
     },
