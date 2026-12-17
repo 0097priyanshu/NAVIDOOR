@@ -122,7 +122,11 @@ App Launch (frontend/App.tsx)
 ├── Checks userRole in Zustand store (default: 'undecided', also set on logout)
 ├── Case 'undecided': Renders <RoleSelectionScreen /> (Forest Green & sage landing page)
 │     ├── Speaks "How would you like to log in?" & auto-records voice choice (3.2s fallback)
-│     ├── Login as User -> Sets userRole = 'navidoor_user', opens 6-step <VoiceOnboardingModal />
+│     ├── Login as User ->
+│     │     ├── If returningUser cached (or "Returning user?" tapped): Opens Sign-In modal
+│     │     │     ├── Face ID / Fingerprint unlock (biometricAuthService.ts -> expo-local-authentication)
+│     │     │     └── Spoken or typed phone lookup (signInWithPhoneLookup -> /api/bootstrap)
+│     │     └── New user: Sets userRole = 'navidoor_user', opens 6-step <VoiceOnboardingModal />
 │     └── Login as Family Member -> Sets userRole = 'family_member', opens caregiver portal
 ├── Case 'family_member':
 │     ├── If not logged in -> Renders <FamilyAuthScreen />

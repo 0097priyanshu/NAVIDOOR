@@ -74,7 +74,7 @@ Follow a module link to its implementation. The last two rows cover services sha
 
 | # | Module | What it does |
 | :---: | --- | --- |
-| 1 | [Home and settings](frontend/src/components/home/HomeDashboard.tsx) | Start a task, open history or adjust language, text size, contrast and speech. |
+| 1 | [Home and settings](frontend/src/components/home/HomeDashboard.tsx) | Start a task, open history or adjust language, text size, contrast and speech. Returning users can sign back in via Face ID / Fingerprint or spoken/typed phone lookup. |
 | 2 | [Vision Assist](frontend/src/services/continuousVisionManager.ts) | Estimates obstacle distance and direction, reports reduced visibility and prioritizes critical alerts. |
 | 3 | [Outdoor navigation](frontend/src/components/navigation/NavigationMap.tsx) | Finds places and nearby facilities, confirms the destination and tracks walking progress on a map. |
 | 4 | [Medicine assistant](frontend/src/components/overlays/panels/MedicineAssistantPanel.tsx) | Shows scheduled doses and adherence. [Reminders](frontend/src/hooks/useMedicineReminders.ts) and voice search use saved medicines. |
