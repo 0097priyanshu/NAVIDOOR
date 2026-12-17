@@ -271,7 +271,7 @@ app.post('/api/ocr/analyze', validateOcrFrame, async (req, res) => {
     const rawOcr = await ocrClientService.readFrame(image, mode, categoryHint, language);
 
     if (rawOcr?.busy) {
-      return res.status(429).json({
+      return res.set('Retry-After', '1').status(429).json({
         success: false,
         busy: true,
         error: rawOcr.error || 'OCR engine busy processing previous frame.',
@@ -337,7 +337,7 @@ app.post('/api/ocr/glance', validateOcrFrame, async (req, res) => {
     }
     const rawOcr = await ocrClientService.glanceScan(image, categoryHint, language);
     if (rawOcr?.busy) {
-      return res.status(429).json({
+      return res.set('Retry-After', '1').status(429).json({
         success: false,
         busy: true,
         error: rawOcr.error || 'OCR engine busy processing previous frame.',
@@ -772,8 +772,9 @@ app.post('/api/location', async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[NAVIDOOR Node.js + Express.js + Socket.IO Backend] Server running on http://0.0.0.0:${PORT} (LAN accessible)`);
+const bindHost = process.env.NAVIDOOR_BIND_HOST || '0.0.0.0';
+server.listen(PORT, bindHost, () => {
+  console.log(`[NAVIDOOR Node.js + Express.js + Socket.IO Backend] Server running on http://${bindHost}:${PORT}`);
 });
 
 const shutdownVisionServices = () => {

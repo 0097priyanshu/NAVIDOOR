@@ -51,12 +51,16 @@ class ServiceTest(unittest.TestCase):
 
     def test_invalid_input(self):
         for path in ("/ocr/read", "/ocr/glance", "/ocr/deep"):
-            for payload in (42, ["image"], {}, {"image": "***"}):
+            for payload in (42, ["image"], {}, {"image": "***"},
+                            {"image": frame("EXIT")["image"], "category_hint": ["bus"]}):
                 with self.subTest(path=path, payload=payload):
                     status, result = self.request(path, payload)
                     self.assertEqual(status, 400)
                     self.assertFalse(result["success"])
         self.assertEqual(self.request("/ocr/read", {"image": "A" * 8388609})[0], 413)
+        metrics = self.request("/metrics")[1]
+        self.assertEqual(metrics["invalid_images"], 3)
+        self.assertEqual(metrics["error_count"], 0)
 
     def test_busy_and_recovery(self):
         payload = frame("EXIT 204")

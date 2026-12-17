@@ -213,6 +213,7 @@ def run_all_tests():
             _, info = engine.get_reader_for_language(code)
             stats = engine.get_cache_stats()
             assert stats["active_reader_count"] <= 2, f"Cache exceeded limit: {stats}"
+            assert engine._reader_cache.get(engine.default_languages) is engine.reader
             assert info["ocr_languages"] == ["en", code]
         stats = engine.get_cache_stats()
         print(f"  > Active Readers: {stats['loaded_language_pairs']} | Evictions: {stats['eviction_count']}")

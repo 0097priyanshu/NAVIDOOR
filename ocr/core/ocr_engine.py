@@ -113,7 +113,8 @@ class OCREngine:
             self.allow_download = bool(allow_download)
 
         self.models_dir = str(MODELS_DIR)
-        self.torch_threads = int(os.environ.get("OCR_TORCH_THREADS", min(4, os.cpu_count() or 4)))
+        self.torch_threads = max(1, int(os.environ.get("OCR_TORCH_THREADS", min(6, os.cpu_count() or 4))))
+        self.cpu_backend = "torch"
         try:
             torch.set_num_threads(max(1, self.torch_threads))
         except Exception:
@@ -133,12 +134,13 @@ class OCREngine:
         try:
             t0 = time.perf_counter()
             dummy = np.full((96, 224, 3), 240, dtype=np.uint8)
+            cv2.putText(dummy, "EXIT", (15, 70), cv2.FONT_HERSHEY_SIMPLEX, 2, (0, 0, 0), 3)
             with torch.inference_mode():
                 self.reader.readtext(dummy, paragraph=False, detail=0, batch_size=1, canvas_size=224, decoder="greedy")
             elapsed = round((time.perf_counter() - t0) * 1000, 1)
             print(f"[WARMUP] OCR runtime warmed up in {elapsed}ms (torch_threads={self.torch_threads}).")
         except Exception as err:
-            print(f"[WARMUP] Skipped warmup warning: {err}")
+            raise RuntimeError("OCR warmup failed") from err
 
     def _create_easyocr_reader(self, lang_tuple):
         lang_list = list(lang_tuple)
@@ -176,8 +178,23 @@ class OCREngine:
             return self._reader_cache[key]
 
         new_reader = self._create_easyocr_reader(key)
+        if key == self.default_languages and not self.gpu:
+            self.cpu_backend = "torch"
+            if os.getenv("OCR_CPU_BACKEND", "auto") != "torch":
+                try:
+                    from .cpu_inference import accelerate
+                    accelerate(new_reader, min(6, self.torch_threads))
+                    self.cpu_backend = "openvino"
+                except Exception as exc:
+                    if os.getenv("OCR_CPU_BACKEND") == "openvino":
+                        raise
+                    print(f"[OCR] Using PyTorch CPU fallback: {exc}")
 
         while len(self._reader_cache) >= self.max_readers:
+            # self.reader holds the default model for readiness and fallback.
+            # Evicting its cache entry would keep an uncounted model alive.
+            if self.max_readers > 1 and next(iter(self._reader_cache)) == self.default_languages:
+                self._reader_cache.move_to_end(self.default_languages)
             evicted_key, evicted_reader = self._reader_cache.popitem(last=False)
             self._eviction_count += 1
             print(f"[LRU] Evicted EasyOCR reader {list(evicted_key)} to cap RAM (max_readers={self.max_readers}).")
@@ -227,6 +244,7 @@ class OCREngine:
                 "loaded_language_pairs": [list(k) for k in self._reader_cache.keys()],
                 "eviction_count": self._eviction_count,
                 "torch_threads": self.torch_threads,
+                "default_backend": self.cpu_backend,
                 "ready": self.is_ready,
             }
 

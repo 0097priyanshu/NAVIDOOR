@@ -1,11 +1,12 @@
 """Check local OCR request boundaries without sending any personal data."""
 import json
+import os
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
 def expect(path, expected, data=None, content_type="application/json"):
-    request = Request("http://127.0.0.1:5001" + path, data,
+    request = Request(os.getenv("OCR_TEST_BACKEND", "http://127.0.0.1:5001") + path, data,
                       {"Content-Type": content_type} if data else {})
     try:
         response = urlopen(request, timeout=15)

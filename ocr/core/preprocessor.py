@@ -220,7 +220,16 @@ def trim_flat_margins(image):
     x, y, w, h = cv2.boundingRect(edges)
     if not w or not h:
         return image, 0, 0
-    pad = 48
+    # CRAFT rounds both dimensions up to multiples of 32. For a shallow
+    # sign, avoid an extra tile of blank context. Keep more on dense pages.
+    pad = 32
+    if h <= 96 and w >= 3 * h:
+        # Preserve context for tightly spaced rows. A single large line
+        # has multiple glyphs spanning most of the edge band.
+        contours, _ = cv2.findContours(edges[y:y + h, x:x + w], cv2.RETR_EXTERNAL,
+                                       cv2.CHAIN_APPROX_SIMPLE)
+        if sum(cv2.boundingRect(c)[3] >= 0.7 * h for c in contours) >= 3:
+            pad = 14
     left, top = max(0, x - pad), max(0, y - pad)
     return image[top:y + h + pad, left:x + w + pad], left, top
 

@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import warnings
+from collections import deque
 from flask import Flask, request, jsonify
 from werkzeug.exceptions import HTTPException
 from PIL import Image
@@ -63,12 +64,14 @@ _started_at = time.time()
 _shutting_down = False
 _wsgi_server = None
 _metrics_lock = threading.Lock()
+_recent_ms = deque(maxlen=100)
 _metrics = {
     "total_requests": 0,
     "completed_requests": 0,
     "empty_frame_skips": 0,
     "busy_429_rejects": 0,
     "error_count": 0,
+    "invalid_images": 0,
     "total_inference_ms": 0.0,
 }
 
@@ -106,7 +109,9 @@ def _run_ocr_locked(image_payload, mode="glance", category_hint=None, language="
     if _shutting_down:
         return jsonify({"success": False, "error": "OCR service shutting down."}), 503
 
-    if mode not in ("glance", "deep") or not isinstance(language, str) or not isinstance(image_payload, (str, np.ndarray)):
+    if (mode not in ("glance", "deep") or not isinstance(language, str)
+            or (category_hint is not None and not isinstance(category_hint, str))
+            or not isinstance(image_payload, (str, np.ndarray))):
         return jsonify({"success": False, "error": "Invalid scan parameters"}), 400
     if isinstance(image_payload, str) and len(image_payload) > MAX_BASE64_LENGTH:
         return jsonify({"success": False, "error": "Image payload exceeds 8MB limit."}), 413
@@ -118,7 +123,7 @@ def _run_ocr_locked(image_payload, mode="glance", category_hint=None, language="
             "success": False,
             "busy": True,
             "error": "OCR engine busy processing previous frame.",
-        }), 429
+        }), 429, {"Retry-After": "1"}
 
     try:
         result = ocr_engine.process_image(
@@ -132,7 +137,13 @@ def _run_ocr_locked(image_payload, mode="glance", category_hint=None, language="
             if result.get("skipped_empty_frame"):
                 _metrics["empty_frame_skips"] += 1
             _metrics["total_inference_ms"] += float(result.get("inference_time_ms") or 0.0)
+            if not result.get("skipped_empty_frame"):
+                _recent_ms.append(result["inference_time_ms"])
         return jsonify(result), 200
+    except (ValueError, OSError, Image.DecompressionBombError):
+        with _metrics_lock:
+            _metrics["invalid_images"] += 1
+        raise
     except Exception:
         with _metrics_lock:
             _metrics["error_count"] += 1
@@ -182,6 +193,9 @@ def readiness_check():
 def metrics_endpoint():
     with _metrics_lock:
         snapshot = dict(_metrics)
+        times = sorted(_recent_ms)
+    snapshot["recent_scans"] = len(times)
+    snapshot["p95_inference_ms"] = times[(95 * len(times) - 1) // 100] if times else None
     completed = max(1, snapshot["completed_requests"])
     snapshot["avg_inference_ms"] = round(snapshot["total_inference_ms"] / completed, 1) if snapshot["completed_requests"] else 0.0
     snapshot["uptime_sec"] = round(time.time() - _started_at, 1)

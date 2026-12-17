@@ -33,6 +33,31 @@ npm run ocr
 python ocr/ocr_server.py
 ```
 
+### CPU inference and operations
+
+Install `ocr/requirements.txt` with the same Python interpreter that runs the
+worker. On Windows x64 with Python 3.12 this includes OpenVINO. The default
+English/Hindi/Marathi reader uses FP32 OpenVINO for detection and visual
+features when available. EasyOCR still performs sequence recognition and
+decoding. Other readers use PyTorch. Set `OCR_CPU_BACKEND=torch` to disable
+conversion or `OCR_CPU_BACKEND=openvino` to require it at startup. The default
+`auto` falls back to PyTorch on conversion failure. Check
+`/health` under `reader_cache.default_backend` after restarting the worker.
+
+Provision models before deployment and set `OCR_ALLOW_DOWNLOAD=false` for
+offline operation. Route traffic only after `/ready` returns 200. Monitor
+`/metrics` for `error_count`, `invalid_images`, `busy_429_rejects` and
+`p95_inference_ms` across the most recent 100 scans excluding empty-frame
+skips. The percentile excludes network and backend time.
+
+Each worker runs one inference at a time. On HTTP 429, respect
+`Retry-After` and send the latest available frame. For additional simultaneous
+scans, provision independent workers according to available CPU and memory.
+For backend-managed recovery set `AUTO_SPAWN_OCR=true` and
+`OCR_PYTHON_BIN` to the worker interpreter. The next scan triggers recovery
+after a crash. Allow for a temporary 503 during startup. For a separately
+managed worker use a process supervisor and leave auto-spawn disabled.
+
 ## 🧪 Running Unit Tests
 ```bash
 npm run test:ocr
@@ -54,6 +79,17 @@ python ocr/tests/distant_signs.py
 python ocr/tests/smoke_live.py
 python ocr/tests/privacy_ocr.py
 ```
+
+### Isolated load and recovery test
+
+Install the frontend and backend dependencies and `python -m pip install psutil`, then run
+`npm run test:ocr-load`. The test starts its own loopback backend and OCR
+worker on temporary ports. It runs the frontend server-mode client in Node
+with the backend address supplied directly. It checks text, blank frames, reading order,
+privacy, 60 changing signs, ten bursts of five requests and recovery after
+terminating only its own worker. It samples worker RSS after each sequential
+scan. Set `OCR_LOAD_SCANS` for a longer run and `OCR_MAX_P95_MS` to enforce a
+backend latency budget. Run without competing benchmarks for comparable timings.
 
 The service test reports three glance round trips. Compare them with the
 400 ms target separately from the functional pass/fail result.

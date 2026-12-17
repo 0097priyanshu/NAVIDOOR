@@ -21,6 +21,7 @@
     "test": "node --import tsx --test frontend/src/services/profile.test.js backend/services/profileSharing.test.js frontend/src/services/navigation/navigation.test.ts frontend/src/services/navigation/navigationVoice.test.js frontend/src/services/navigation/routeTracker.test.ts frontend/src/services/navigation/navigationMap.test.ts frontend/src/services/voiceTranscription.test.ts frontend/src/services/medicine/medicineSchedule.test.ts backend/services/aiAssistantService.test.js backend/services/voiceHandlers.test.js backend/services/placeSearchService.test.js backend/services/puneServiceArea.test.js backend/services/routeService.test.js backend/services/landmarkService.test.js backend/services/nearbyFacilitiesService.test.js backend/services/medicationScheduleService.test.js",
     "ocr": "python ocr/ocr_server.py",
     "test:ocr": "python ocr/tests/test_ocr.py",
+    "test:ocr-load": "python ocr/tests/load_e2e.py",
     "benchmark:ocr": "python ocr/tests/benchmark_ocr.py",
     "test:ocr-backend": "node backend/test_ocr_backend_verification.js",
     "test:db": "node backend/test_neon_e2e.js"
