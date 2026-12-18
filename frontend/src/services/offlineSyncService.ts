@@ -30,6 +30,8 @@ export interface LocalOfflineSnapshot {
   userPhone?: string;
   userLanguage?: string;
   userRole?: 'navidoor_user' | 'family_member' | 'undecided';
+  returningUser?: { name: string; phone: string } | null;
+  biometricEnabled?: boolean;
   appearance?: AppearanceChoice;
   liveLocationSharing?: boolean;
   activePairingConnection?: { id: string; locationKey?: string; companionPhone?: string; companionName?: string; navidoorPhone?: string } | null;

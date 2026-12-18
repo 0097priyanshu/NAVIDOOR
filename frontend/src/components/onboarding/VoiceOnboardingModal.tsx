@@ -5,7 +5,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { SUPPORTED_LANGUAGES_META } from '../../services/voiceAssistantBackend';
 import Svg, { Path } from 'react-native-svg';
-import { Mic, User, Phone, ShieldAlert, Pill, ArrowRight, ArrowLeft, Check, Plus, X } from 'lucide-react-native';
+import { Mic, User, Phone, ShieldAlert, Pill, ArrowRight, ArrowLeft, Check, Plus, X, Fingerprint } from 'lucide-react-native';
+import { authenticateWithBiometrics, isBiometricAvailable } from '../../services/biometricAuthService';
 
 import { recordingFailure, voiceMessages } from '../../utils/translations';
 import { resolveRecordingTranscript } from '../../services/voiceTranscription';
@@ -32,6 +33,8 @@ export const VoiceOnboardingModal: React.FC = () => {
     addEmergencyContact,
     medicines, 
     addMedicine,
+    biometricEnabled,
+    setBiometricEnabled,
     speak 
   } = useNavidoorStore();
 
@@ -75,6 +78,21 @@ export const VoiceOnboardingModal: React.FC = () => {
       setStep(1);
     }
   }, [isFirstTimeUser, userRole]);
+
+  const handleSetupBiometrics = async () => {
+    const available = await isBiometricAvailable();
+    if (!available) {
+      speak('Fingerprint or Face ID is not set up in your phone settings yet.');
+      return;
+    }
+    const res = await authenticateWithBiometrics('Enable Face ID or Fingerprint unlock for NAVIDOOR');
+    if (res.success) {
+      setBiometricEnabled(true);
+      speak('Biometric unlock enabled for future sign in.');
+    } else {
+      speak(res.error || 'Biometric setup cancelled.');
+    }
+  };
 
   const handlePrevStep = () => {
     if (step > 1) {
@@ -582,6 +600,18 @@ export const VoiceOnboardingModal: React.FC = () => {
                 <Text style={styles.stepSub}>
                   All profile settings, emergency contacts, and language options are configured.
                 </Text>
+
+                <TouchableOpacity
+                  style={[styles.biometricSetupBtn, biometricEnabled && styles.biometricSetupBtnActive]}
+                  onPress={() => void handleSetupBiometrics()}
+                  accessibilityRole="button"
+                  accessibilityLabel={biometricEnabled ? 'Face ID or Fingerprint unlock enabled' : 'Set up Face ID or Fingerprint unlock'}
+                >
+                  <Fingerprint size={22} color={biometricEnabled ? '#FFFFFF' : '#13412F'} />
+                  <Text style={[styles.biometricSetupText, biometricEnabled && styles.biometricSetupTextActive]}>
+                    {biometricEnabled ? 'Face / Fingerprint Unlock Enabled ✓' : 'Enable Face / Fingerprint Unlock'}
+                  </Text>
+                </TouchableOpacity>
               </View>
             )}
 
@@ -966,5 +996,29 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     fontSize: 14,
     letterSpacing: 0.4,
+  },
+  biometricSetupBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    marginTop: 16,
+    backgroundColor: '#DCE8DF',
+    borderWidth: 1.5,
+    borderColor: '#13412F',
+    borderRadius: 20,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+  },
+  biometricSetupBtnActive: {
+    backgroundColor: '#13412F',
+  },
+  biometricSetupText: {
+    color: '#13412F',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  biometricSetupTextActive: {
+    color: '#FFFFFF',
   },
 });

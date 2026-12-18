@@ -47,13 +47,17 @@ const { ProfileScreen } = require('../components/profile/ProfileScreen');
 const { profileTheme } = require('../components/profile/profileStyles');
 const { ProfileDetails } = require('../components/profile/ProfileDetails');
 mocks['react-native-safe-area-context'].SafeAreaProvider = React.Fragment;
+mocks['react-native-safe-area-context'].useSafeAreaInsets = () => ({ top: 24, bottom: 24, left: 0, right: 0 });
+mocks.useContinuousVoiceLoop = { useContinuousVoiceLoop: noop };
+mocks.useNavigationTracking = { useNavigationTracking: noop };
 mocks.useMedicineReminders = { useMedicineReminders: noop };
 mocks.useSafetySharing = { useSafetySharing: () => 'off' };
 for (const component of [
-  'CameraViewCanvas', 'CameraHeader', 'HomeDashboard', 'RotatingAIModeWheel', 'SectionViewPanel',
+  'CameraViewCanvas', 'CameraHeader', 'HomeDashboard', 'CameraControlsOverlay',
+  'SettingsPanel', 'EmergencyPanel', 'LanguagesPanel', 'HistoryPanel', 'FamilyPanel', 'LocationPanel', 'MedicalInfoPanel',
   'VoiceOnboardingModal', 'SOSModal', 'FamilyCompanionModal', 'FamilyQRCodeModal', 'DesignSystemModal',
   'SectionToastNotification', 'FamilyAuthScreen', 'FamilyModeContainer', 'FamilyRequestReceivedModal',
-  'VoiceMicOverlay', 'RoleSelectionScreen',
+  'RoleSelectionScreen',
 ]) mocks[component] = { [component]: () => component };
 const App = require('../../App').default;
 Module._load = original;
@@ -81,6 +85,7 @@ test('profile uses real identity, approved controls and a dedicated back action'
 });
 
 test('the app replaces the home and camera screen with Profile until Back', () => {
+  store.setState({ userRole: 'navidoor_user', activeMode: 'home' });
   const render = () => renderToStaticMarkup(React.createElement(App));
   assert.ok(render().includes('HomeDashboard'));
   state().setProfileOpen(true);
@@ -89,6 +94,27 @@ test('the app replaces the home and camera screen with Profile until Back', () =
   assert.ok(!page.includes('HomeDashboard') && !page.includes('CameraViewCanvas') && !page.includes('CameraHeader'));
   state().setProfileOpen(false);
   assert.ok(render().includes('HomeDashboard'));
+});
+
+test('Medicine keeps one header, scanner, microphone and footer when returning from Profile', () => {
+  store.setState({ userRole: 'navidoor_user', activeMode: 'medicine', isFirstTimeUser: false });
+  const render = () => renderToStaticMarkup(React.createElement(App));
+  const checkMedicine = () => {
+    const html = render();
+    const items = ['CameraHeader', 'Medicine Assistant', 'Voice Reminders', 'CameraViewCanvas',
+      'SCHEDULE (', 'CameraControlsOverlay', 'Start hands-free voice conversation', 'Vision tab'];
+    let previous = -1;
+    for (const item of items) {
+      assert.equal(html.split(item).length - 1, 1, item);
+      assert.ok(html.indexOf(item) > previous, item);
+      previous = html.indexOf(item);
+    }
+  };
+  checkMedicine();
+  state().setProfileOpen(true);
+  assert.doesNotMatch(render(), /CameraHeader|CameraViewCanvas|Medicine Assistant|Vision tab/);
+  state().setProfileOpen(false);
+  checkMedicine();
 });
 
 test('opening and leaving Profile preserves the active mode and pending route choice', async () => {

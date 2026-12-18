@@ -11,6 +11,7 @@ import { NavigationMap } from '../navigation/NavigationMap';
 import { Camera as CameraIcon, ShieldAlert, VideoOff } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import { continuousVisionManager } from '../../services/continuousVisionManager';
+import { ACCESSIBILITY } from '../../theme/designSystem';
 import { getBackendUrl } from '../../services/voiceAssistantBackend';
 
 export const CameraViewCanvas: React.FC = () => {
@@ -54,6 +55,7 @@ export const CameraViewCanvas: React.FC = () => {
 
   // 'navigate' uses the full-screen interactive map (NavigationMap) instead of the live camera stream.
   // 'medicine' uses MedicineAssistantPanel with on-demand OCR when triggered.
+  const medicine = activeMode === 'medicine';
   const isYoloMode = ['assist', 'transport'].includes(activeMode);
   const isOcrMode = ['read', 'medicine', 'transport'].includes(activeMode);
   const isCameraVisionMode = isYoloMode || isOcrMode;
@@ -77,6 +79,7 @@ export const CameraViewCanvas: React.FC = () => {
   // Web Camera Stream setup - only open hardware stream when camera is actively needed
   useEffect(() => {
     let activeStream: MediaStream | null = null;
+    let disposed = false;
 
     if (Platform.OS === 'web' && isCameraNeeded) {
       setWebCameraError(null);
@@ -97,6 +100,10 @@ export const CameraViewCanvas: React.FC = () => {
             audio: false,
           });
 
+          if (disposed) {
+            stream.getTracks().forEach(track => track.stop());
+            return;
+          }
           activeStream = stream;
           if (videoRef.current) {
             videoRef.current.srcObject = stream;
@@ -107,9 +114,10 @@ export const CameraViewCanvas: React.FC = () => {
             } catch (pErr) {
               console.warn('[CameraViewCanvas] Web autoplay prevented:', pErr);
             }
-            continuousVisionManager.setVideoRef(videoRef.current);
+            if (!disposed) continuousVisionManager.setVideoRef(videoRef.current);
           }
         } catch (err: any) {
+          if (disposed) return;
           console.error('[CameraViewCanvas] Web camera stream error:', err);
           setWebCameraError(err.message || 'Camera permission denied or unavailable in this browser.');
         }
@@ -127,6 +135,7 @@ export const CameraViewCanvas: React.FC = () => {
     }
 
     return () => {
+      disposed = true;
       if (activeStream) {
         activeStream.getTracks().forEach((track) => track.stop());
       }
@@ -161,12 +170,19 @@ export const CameraViewCanvas: React.FC = () => {
 
   // Release the camera services when the app switches to a standalone screen.
   useEffect(() => () => {
-    continuousVisionManager.setCameraRef(null);
+    const state = useNavidoorStore.getState();
+    // Switching between the full camera and the inline scanner mounts a new
+    // camera owner. Its ref and service mode must survive the previous cleanup.
+    if (cameraRef.current && state.cameraRef === cameraRef.current) {
+      state.setCameraRef(null);
+      continuousVisionManager.setCameraRef(null);
+    }
+    if (state.userRole === 'navidoor_user' && !state.isProfileOpen && (state.activeMode === 'medicine') !== medicine) return;
     void fetch(`${getBackendUrl()}/api/services/mode`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ yolo: false, ocr: false, mode: 'inactive' }),
     }).catch(() => {});
-  }, []);
+  }, [medicine]);
 
   // Keep heavy Python services (YOLO / OCR) off when not needed by the active mode
   useEffect(() => {
@@ -225,7 +241,7 @@ export const CameraViewCanvas: React.FC = () => {
 
     if (!permission) {
       return (
-        <View style={styles.permissionContainer}>
+        <View style={[styles.permissionContainer, medicine && styles.inlinePermission]}>
           <Text style={styles.permissionText}>Initializing camera permissions...</Text>
         </View>
       );
@@ -233,14 +249,14 @@ export const CameraViewCanvas: React.FC = () => {
 
     if (!permission.granted) {
       return (
-        <View style={styles.permissionContainer}>
+        <View style={[styles.permissionContainer, medicine && styles.inlinePermission]}>
           <ShieldAlert size={48} color="#E11D48" style={{ marginBottom: 16 }} />
           <Text style={styles.permissionTitle}>Camera Access Needed</Text>
           <Text style={styles.permissionText}>
             NAVIDOOR requires live camera access to detect obstacles, read text, scan medicines, and provide real-time spatial navigation.
           </Text>
           <TouchableOpacity 
-            style={styles.grantButton}
+            style={[styles.grantButton, medicine && styles.inlinePermissionButton]}
             onPress={async () => {
               const res = await requestPermission();
               if (res.granted) {
@@ -251,11 +267,11 @@ export const CameraViewCanvas: React.FC = () => {
             accessibilityRole="button"
             >
             <CameraIcon size={20} color="#FFFFFF" />
-            <Text style={styles.grantButtonText}>Grant Camera Access</Text>
+            <Text style={[styles.grantButtonText, medicine && styles.inlinePermissionText]}>Grant Camera Access</Text>
           </TouchableOpacity>
 
           <TouchableOpacity 
-            style={styles.simulatedFallbackBtn}
+            style={[styles.simulatedFallbackBtn, medicine && styles.inlinePermissionButton]}
             onPress={() => {
               setSimulatedCamera(true);
               speak('Simulated camera mode activated.');
@@ -263,7 +279,7 @@ export const CameraViewCanvas: React.FC = () => {
             accessibilityLabel="Use Simulated Camera mode"
             accessibilityRole="button"
           >
-            <Text style={styles.simulatedFallbackText}>Use Simulated Camera Instead</Text>
+            <Text style={[styles.simulatedFallbackText, medicine && styles.inlinePermissionText]}>Use Simulated Camera Instead</Text>
           </TouchableOpacity>
         </View>
       );
@@ -313,59 +329,74 @@ export const CameraViewCanvas: React.FC = () => {
     })
   ).current;
 
-  return (
-    <View style={styles.container} {...panResponder.panHandlers}>
-      {/* Real Device Camera Stream active ONLY when camera is needed */}
-      {isCameraNeeded ? (
-        Platform.OS === 'web' ? (
-          webCameraError ? (
-            <View style={styles.permissionContainer}>
-              <VideoOff size={48} color="#F59E0B" style={{ marginBottom: 16 }} />
-              <Text style={styles.permissionTitle}>Web Camera Notice</Text>
-              <Text style={styles.permissionText}>
-                {webCameraError}
-              </Text>
-              <TouchableOpacity 
-                style={styles.grantButton}
-                onPress={() => {
-                  setSimulatedCamera(true);
-                  speak('Switched to simulated camera feed for Web testing.');
-                }}
-                accessibilityLabel="Use Simulated Camera for Web testing"
-                accessibilityRole="button"
-              >
-                <CameraIcon size={20} color="#FFFFFF" />
-                <Text style={styles.grantButtonText}>Use Simulated Camera Stream</Text>
-              </TouchableOpacity>
-            </View>
-          ) : (
-            // @ts-ignore
-            <video
-              ref={videoRef}
-              autoPlay
-              playsInline
-              muted
-              style={{
-                position: 'absolute',
-                top: 0,
-                left: 0,
-                right: 0,
-                bottom: 0,
-                width: '100%',
-                height: '100%',
-                objectFit: 'cover',
-                zIndex: 0,
-                backgroundColor: '#0F172A',
-              }}
-            />
-          )
-        ) : (
-          renderNativeCamera()
-        )
+  const preview = isCameraNeeded ? (
+    Platform.OS === 'web' ? (
+      webCameraError ? (
+        <View style={[styles.permissionContainer, medicine && styles.inlinePermission]}>
+          <VideoOff size={48} color="#F59E0B" style={{ marginBottom: 16 }} />
+          <Text style={styles.permissionTitle}>Web Camera Notice</Text>
+          <Text style={styles.permissionText}>
+            {webCameraError}
+          </Text>
+          <TouchableOpacity
+            style={[styles.grantButton, medicine && styles.inlinePermissionButton]}
+            onPress={() => {
+              setSimulatedCamera(true);
+              speak('Switched to simulated camera feed for Web testing.');
+            }}
+            accessibilityLabel="Use Simulated Camera for Web testing"
+            accessibilityRole="button"
+          >
+            <CameraIcon size={20} color="#FFFFFF" />
+            <Text style={[styles.grantButtonText, medicine && styles.inlinePermissionText]}>Use Simulated Camera Stream</Text>
+          </TouchableOpacity>
+        </View>
       ) : (
-        /* Standby slate canvas during profile setup, modal dialogs, or utility panels */
-        <View style={styles.solidUtilityCanvas} />
-      )}
+        // @ts-ignore
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          muted
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            zIndex: 0,
+            backgroundColor: '#0F172A',
+          }}
+        />
+      )
+    ) : (
+      renderNativeCamera()
+    )
+  ) : (
+    /* Standby slate canvas during profile setup, modal dialogs, or utility panels */
+    <View style={styles.solidUtilityCanvas} />
+  );
+
+  if (medicine) {
+    const hasPreview = Platform.OS === 'web' ? !webCameraError : permission?.granted || isSimulatedCamera;
+    return (
+      <>
+        {isCameraNeeded && (
+          <AIVisionOverlay hasPreview={!!hasPreview}>
+            <View style={hasPreview ? styles.inlinePreview : undefined}>{preview}</View>
+          </AIVisionOverlay>
+        )}
+        <CapturedPhotoPreviewModal />
+      </>
+    );
+  }
+
+  return (
+    <View style={activeMode === 'navigate' ? styles.mapContainer : styles.container} {...panResponder.panHandlers}>
+      {activeMode !== 'navigate' && preview}
 
       {/* Full-screen Map Navigation (independent of hardware camera permission) */}
       {isMapMode && <NavigationMap />}
@@ -394,6 +425,7 @@ export const CameraViewCanvas: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
+<<<<<<< HEAD
   zoomedCamera: {
     position: 'absolute',
     top: '-50%',
@@ -401,6 +433,13 @@ const styles = StyleSheet.create({
     width: '200%',
     height: '200%',
   },
+=======
+  mapContainer: { flex: 1, minHeight: 0 },
+  inlinePreview: { width: '100%', aspectRatio: 16 / 9 },
+  inlinePermission: { flex: 0, padding: 16 },
+  inlinePermissionButton: { minHeight: ACCESSIBILITY.minTouchTargetSize, justifyContent: 'center' },
+  inlinePermissionText: { flexShrink: 1, textAlign: 'center' },
+>>>>>>> main
   container: {
     overflow: 'hidden',
     position: 'absolute',

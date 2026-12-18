@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -7,21 +7,37 @@ import {
   ScrollView,
   Image,
   Dimensions,
+  Modal,
+  TextInput,
+  ActivityIndicator,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
-import { User, Users, ChevronRight } from 'lucide-react-native';
+import { User, Users, ChevronRight, Fingerprint, Phone, Mic, X } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { voiceRecordingService, type VoiceRecordingResult } from '../../services/voiceRecordingService';
 import { resolveRecordingTranscript } from '../../services/voiceTranscription';
 import { requestWhisperSTT } from '../../services/voiceAssistantBackend';
+import { authenticateWithBiometrics, isBiometricAvailable } from '../../services/biometricAuthService';
 import {
   addSpeechCompletionListener,
   speakAnnouncement,
   stopSpeech,
 } from '../../utils/speechUtils';
+
+const WORD_TO_DIGIT: Record<string, string> = {
+  zero: '0', oh: '0', o: '0',
+  one: '1', two: '2', three: '3', four: '4', five: '5',
+  six: '6', seven: '7', eight: '8', nine: '9',
+};
+
+function extractSpokenPhoneDigits(transcript: string): string {
+  const tokens = transcript.toLowerCase().replace(/[^a-z0-9+\s]/g, ' ').split(/\s+/).filter(Boolean);
+  const mapped = tokens.map((tok) => WORD_TO_DIGIT[tok] ?? tok).join('');
+  return mapped.replace(/[^+\d]/g, '');
+}
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -35,7 +51,28 @@ const NavidoorEmblem: React.FC = () => (
 );
 
 export const RoleSelectionScreen: React.FC = () => {
-  const { setUserRole, setIsFirstTimeUser, activeLanguageCode, speechRate, speak } = useNavidoorStore();
+  const {
+    setUserRole,
+    setIsFirstTimeUser,
+    activeLanguageCode,
+    speechRate,
+    speak,
+    returningUser,
+    biometricEnabled,
+    signInReturningUser,
+    signInWithPhoneLookup,
+  } = useNavidoorStore();
+
+  const [isSignInModalOpen, setIsSignInModalOpen] = useState(false);
+  const [biometricReady, setBiometricReady] = useState(false);
+  const [showPhoneFallback, setShowPhoneFallback] = useState(false);
+  const [phoneInput, setPhoneInput] = useState(returningUser?.phone || '');
+  const [isListeningPhone, setIsListeningPhone] = useState(false);
+  const [isSubmittingSignIn, setIsSubmittingSignIn] = useState(false);
+  const [signInError, setSignInError] = useState<string | null>(null);
+  const phoneRecIdRef = useRef(0);
+  const isPhoneRecActiveRef = useRef(false);
+
   const recordingIdRef = useRef(0);
   const isRecordingRef = useRef(false);
   const cancelledRef = useRef(false);
@@ -70,14 +107,14 @@ export const RoleSelectionScreen: React.FC = () => {
     stopSpeech();
     if (isRecordingRef.current) {
       isRecordingRef.current = false;
-      void voiceRecordingService.stopRecording().catch(() => {});
+      void voiceRecordingService.stopRecording().catch(() => { });
     }
   };
 
   const handleSelectRole = (role: 'navidoor_user' | 'family_member') => {
     try {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    } catch (e) {}
+    } catch (e) { }
 
     stopVoiceFlow();
     setUserRole(role);
@@ -87,6 +124,164 @@ export const RoleSelectionScreen: React.FC = () => {
       speak('Selected Navidoor User mode. Loading setup onboarding.');
     } else {
       setIsFirstTimeUser(false);
+    }
+  };
+
+  const openSignInModal = async () => {
+    stopVoiceFlow();
+    setSignInError(null);
+    if (returningUser?.phone && !phoneInput) {
+      setPhoneInput(returningUser.phone);
+    }
+    const bio = await isBiometricAvailable();
+    setBiometricReady(bio);
+
+    // Try biometric unlock immediately when returning user has it enabled/available
+    if (bio && (biometricEnabled || returningUser)) {
+      speak('Verify with your fingerprint or face ID to log in.');
+      const auth = await authenticateWithBiometrics(
+        returningUser ? `Log in to NAVIDOOR as ${returningUser.name}` : 'Log in to NAVIDOOR',
+      );
+      if (auth.success && returningUser) {
+        const res = await signInReturningUser();
+        if (res.ok) {
+          speak(`Welcome back, ${res.name || 'User'}.`);
+          return;
+        }
+      }
+      // Biometric failed, cancelled, or no cached profile -> enable phone number fallback
+      setShowPhoneFallback(true);
+      setIsSignInModalOpen(true);
+      const fallbackMsg = auth.success
+        ? 'Verified. Please speak or type your phone number to log in.'
+        : 'Biometric unlock failed or cancelled. Please speak or type your phone number to log in.';
+      setSignInError(auth.success ? null : (auth.error || 'Biometric verification failed.'));
+      speak(fallbackMsg);
+      return;
+    }
+
+    setShowPhoneFallback(true);
+    setIsSignInModalOpen(true);
+    speak('Speak or type your phone number to log in.');
+  };
+
+  const handleUserCardPress = () => {
+    try {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (e) { }
+    if (returningUser) {
+      void openSignInModal();
+      return;
+    }
+    handleSelectRole('navidoor_user');
+  };
+
+  const handleBiometricUnlock = async () => {
+    setSignInError(null);
+    setIsSubmittingSignIn(true);
+    try {
+      const auth = await authenticateWithBiometrics(
+        returningUser ? `Unlock NAVIDOOR as ${returningUser.name}` : 'Unlock NAVIDOOR',
+      );
+      if (!auth.success) {
+        const msg = auth.error || 'Biometric unlock failed.';
+        setSignInError(msg);
+        speak(msg);
+        return;
+      }
+
+      if (returningUser) {
+        const res = await signInReturningUser();
+        if (res.ok) {
+          setIsSignInModalOpen(false);
+          speak(`Welcome back, ${res.name || 'User'}.`);
+          return;
+        }
+      }
+      if (phoneInput.trim()) {
+        const res = await signInWithPhoneLookup(phoneInput);
+        if (res.ok) {
+          setIsSignInModalOpen(false);
+          speak(res.message);
+          return;
+        }
+      }
+      setSignInError('Verified! Please speak or enter your phone number to restore your profile.');
+      speak('Verified. Please speak or enter your phone number.');
+    } finally {
+      setIsSubmittingSignIn(false);
+    }
+  };
+
+  const handlePhoneSignIn = async (overridePhone?: string) => {
+    const target = (overridePhone ?? phoneInput).trim();
+    if (!target) {
+      setSignInError('Please type or speak your phone number.');
+      speak('Please type or speak your phone number.');
+      return;
+    }
+    setSignInError(null);
+    setIsSubmittingSignIn(true);
+    try {
+      const res = await signInWithPhoneLookup(target);
+      if (res.ok) {
+        setIsSignInModalOpen(false);
+        speak(res.message);
+      } else {
+        setSignInError(res.message);
+        speak(res.message);
+      }
+    } finally {
+      setIsSubmittingSignIn(false);
+    }
+  };
+
+  const handlePhoneVoiceResult = async (result: VoiceRecordingResult, id: number) => {
+    if (id !== phoneRecIdRef.current) return;
+    isPhoneRecActiveRef.current = false;
+    setIsListeningPhone(false);
+    try {
+      const transcript = await resolveRecordingTranscript(result, langRef.current, requestWhisperSTT);
+      if (id !== phoneRecIdRef.current) return;
+      const digits = extractSpokenPhoneDigits(transcript);
+      if (digits.length >= 7) {
+        setPhoneInput(digits);
+        await handlePhoneSignIn(digits);
+      } else {
+        const msg = 'Could not hear a phone number. Please speak your digits clearly or type it.';
+        setSignInError(msg);
+        speak(msg);
+      }
+    } catch {
+      if (id === phoneRecIdRef.current) {
+        setSignInError('Could not process audio. Please try again.');
+      }
+    }
+  };
+
+  const handleTogglePhoneMic = async () => {
+    const id = ++phoneRecIdRef.current;
+    stopSpeech();
+    if (isPhoneRecActiveRef.current) {
+      isPhoneRecActiveRef.current = false;
+      setIsListeningPhone(false);
+      try {
+        const res = await voiceRecordingService.stopRecording();
+        await handlePhoneVoiceResult(res, id);
+      } catch { }
+      return;
+    }
+    setSignInError(null);
+    isPhoneRecActiveRef.current = true;
+    setIsListeningPhone(true);
+    speak('Speak your phone number now.');
+    const started = await voiceRecordingService
+      .startRecording(langRef.current, (res) => void handlePhoneVoiceResult(res, id))
+      .catch(() => false);
+    if (!started && id === phoneRecIdRef.current) {
+      isPhoneRecActiveRef.current = false;
+      setIsListeningPhone(false);
+      setSignInError('Microphone unavailable. Please type your phone number.');
     }
   };
 
@@ -291,20 +486,20 @@ export const RoleSelectionScreen: React.FC = () => {
 
           {/* Role Action Buttons */}
           <View style={styles.buttonsContainer}>
-            {/* Primary Button: Login as User */}
+            {/* Primary Button: Sign in as User */}
             <TouchableOpacity
               style={[styles.roleCard, styles.userCard]}
               onPress={() => handleSelectRole('navidoor_user')}
               activeOpacity={0.88}
               accessibilityRole="button"
-              accessibilityLabel="Login as User. Access navigation, vision and daily assistance."
+              accessibilityLabel="Sign in as User. Access navigation, vision and daily assistance."
             >
               <View style={styles.iconSlot}>
                 <User size={34} color="#FFFFFF" fill="#FFFFFF" />
               </View>
               <View style={[styles.divider, styles.dividerLight]} />
               <View style={styles.cardTextGroup}>
-                <Text style={styles.userCardTitle}>Login as User</Text>
+                <Text style={styles.userCardTitle}>Sign in as User</Text>
                 <Text style={styles.userCardSubtitle}>
                   Access navigation, vision and daily assistance
                 </Text>
@@ -312,29 +507,141 @@ export const RoleSelectionScreen: React.FC = () => {
               <ChevronRight size={24} color="#FFFFFF" strokeWidth={2.5} />
             </TouchableOpacity>
 
-            {/* Secondary Button: Login as Family Member */}
+            {/* Secondary Button: Sign in as Family Member */}
             <TouchableOpacity
               style={[styles.roleCard, styles.familyCard]}
               onPress={() => handleSelectRole('family_member')}
               activeOpacity={0.88}
               accessibilityRole="button"
-              accessibilityLabel="Login as Family Member. Check your loved one's location, safety and activity status."
+              accessibilityLabel="Sign in as Family Member. Check your loved one's location, safety and activity status."
             >
               <View style={styles.iconSlot}>
                 <Users size={34} color="#184331" fill="#184331" />
               </View>
               <View style={[styles.divider, styles.dividerDark]} />
               <View style={styles.cardTextGroup}>
-                <Text style={styles.familyCardTitle}>Login as Family Member</Text>
+                <Text style={styles.familyCardTitle}>Sign in as Family Member</Text>
                 <Text style={styles.familyCardSubtitle}>
                   Check your loved one’s location, safety and activity status
                 </Text>
               </View>
               <ChevronRight size={24} color="#184331" strokeWidth={2.5} />
             </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.returningLinkBtn}
+              onPress={() => void openSignInModal()}
+              accessibilityRole="button"
+              accessibilityLabel="Already have an account? Log in"
+            >
+              <Text style={styles.returningLinkText}>
+                Already have an account? Log in
+              </Text>
+            </TouchableOpacity>
           </View>
         </ScrollView>
       </SafeAreaView>
+
+      {/* RETURNING USER SIGN-IN MODAL (Biometrics + Spoken/Typed Phone Lookup) */}
+      <Modal
+        visible={isSignInModalOpen}
+        transparent
+        statusBarTranslucent
+        animationType="slide"
+        onRequestClose={() => setIsSignInModalOpen(false)}
+      >
+        <View style={styles.signInBackdrop}>
+          <View style={styles.signInCard}>
+            <View style={styles.signInHeader}>
+              <Text style={styles.signInTitle}>
+                {returningUser ? `Welcome back, ${returningUser.name}` : 'Sign In to NAVIDOOR'}
+              </Text>
+              <TouchableOpacity
+                onPress={() => {
+                  phoneRecIdRef.current++;
+                  isPhoneRecActiveRef.current = false;
+                  setIsListeningPhone(false);
+                  setIsSignInModalOpen(false);
+                }}
+                style={styles.signInCloseBtn}
+                accessibilityLabel="Close sign in"
+              >
+                <X size={22} color="#112A24" />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.signInSub}>
+              Unlock with Face ID / Fingerprint, or speak or type your phone number.
+            </Text>
+
+            {(biometricReady || returningUser) && (
+              <TouchableOpacity
+                style={styles.biometricBtn}
+                onPress={() => void handleBiometricUnlock()}
+                disabled={isSubmittingSignIn}
+                accessibilityRole="button"
+                accessibilityLabel="Unlock with Face ID or Fingerprint"
+              >
+                <Fingerprint size={22} color="#FFFFFF" />
+                <Text style={styles.biometricBtnText}>Unlock with Face / Fingerprint</Text>
+              </TouchableOpacity>
+            )}
+
+            {showPhoneFallback && (
+              <>
+                <View style={styles.phoneInputRow}>
+                  <Phone size={18} color="#13412F" />
+                  <TextInput
+                    style={styles.phoneTextInput}
+                    value={phoneInput}
+                    onChangeText={setPhoneInput}
+                    keyboardType="phone-pad"
+                    placeholder="Type or speak phone number..."
+                    placeholderTextColor="#52655D"
+                    accessibilityLabel="Phone number input"
+                  />
+                  <TouchableOpacity
+                    style={[styles.phoneMicBtn, isListeningPhone && styles.phoneMicBtnActive]}
+                    onPress={() => void handleTogglePhoneMic()}
+                    accessibilityRole="button"
+                    accessibilityLabel={isListeningPhone ? 'Stop listening for phone number' : 'Speak phone number'}
+                  >
+                    <Mic size={18} color={isListeningPhone ? '#FFFFFF' : '#13412F'} />
+                  </TouchableOpacity>
+                </View>
+
+                {signInError ? <Text style={styles.signInErrorText}>{signInError}</Text> : null}
+
+                <TouchableOpacity
+                  style={styles.phoneSubmitBtn}
+                  onPress={() => void handlePhoneSignIn()}
+                  disabled={isSubmittingSignIn}
+                  accessibilityRole="button"
+                  accessibilityLabel="Sign in with phone number"
+                >
+                  {isSubmittingSignIn ? (
+                    <ActivityIndicator color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.phoneSubmitText}>Log In with Phone</Text>
+                  )}
+                </TouchableOpacity>
+              </>
+            )}
+
+            <TouchableOpacity
+              style={styles.newUserSetupBtn}
+              onPress={() => {
+                setIsSignInModalOpen(false);
+                handleSelectRole('navidoor_user');
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Start new user setup"
+            >
+              <Text style={styles.newUserSetupText}>New User? Start 6-Step Setup</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 };
@@ -466,5 +773,131 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: '500',
     lineHeight: 19,
+  },
+  returningLinkBtn: {
+    alignItems: 'center',
+    paddingVertical: 10,
+  },
+  returningLinkText: {
+    color: '#13412F',
+    fontSize: 13.5,
+    fontWeight: '800',
+    textDecorationLine: 'underline',
+  },
+  signInBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(14, 53, 38, 0.72)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  signInCard: {
+    width: '100%',
+    maxWidth: 420,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 28,
+    padding: 22,
+    borderWidth: 1.5,
+    borderColor: '#DCE8DF',
+    shadowColor: '#0E3526',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.2,
+    shadowRadius: 18,
+    elevation: 10,
+    gap: 12,
+  },
+  signInHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  signInTitle: {
+    flex: 1,
+    color: '#0E3526',
+    fontSize: 20,
+    fontWeight: '900',
+  },
+  signInCloseBtn: {
+    padding: 6,
+  },
+  signInSub: {
+    color: '#254236',
+    fontSize: 13.5,
+    lineHeight: 19,
+    fontWeight: '600',
+  },
+  biometricBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    backgroundColor: '#13412F',
+    borderRadius: 24,
+    paddingVertical: 15,
+    paddingHorizontal: 18,
+  },
+  biometricBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15.5,
+    fontWeight: '800',
+  },
+  phoneInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#F2F6F3',
+    borderRadius: 20,
+    borderWidth: 1.5,
+    borderColor: '#CFE0D5',
+    paddingHorizontal: 14,
+    height: 54,
+  },
+  phoneTextInput: {
+    flex: 1,
+    color: '#112A24',
+    fontSize: 15.5,
+    fontWeight: '700',
+  },
+  phoneMicBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#DCE8DF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  phoneMicBtnActive: {
+    backgroundColor: '#13412F',
+  },
+  signInErrorText: {
+    color: '#D9533F',
+    fontSize: 13,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  phoneSubmitBtn: {
+    backgroundColor: '#1F5649',
+    borderRadius: 24,
+    paddingVertical: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 50,
+  },
+  phoneSubmitText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  newUserSetupBtn: {
+    backgroundColor: '#DCE8DF',
+    borderRadius: 24,
+    paddingVertical: 13,
+    alignItems: 'center',
+  },
+  newUserSetupText: {
+    color: '#112A24',
+    fontSize: 14,
+    fontWeight: '800',
   },
 });

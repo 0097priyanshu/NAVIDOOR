@@ -481,6 +481,13 @@ export class VoiceCommandProcessor {
     }
 
     if (
+      /(call|dial|phone|ring).*(family|daughter|son|mom|mother|dad|father|caregiver|emergency\s*contact|home)/i.test(q) ||
+      q.includes('परिवार को कॉल') || q.includes('कुटुंबाला कॉल')
+    ) {
+      return { isCommand: true, action: 'callFamily' };
+    }
+
+    if (
       q.includes('family') || q.includes('caregiver') || q.includes('companion') || q.includes('family companion') ||
       q.includes('फैमिली') || q.includes('फॅमिली') || q.includes('परिवार') || q.includes('कुटुंब') || q.includes('आपले लोक') ||
       q.includes('ફેમિલી') || q.includes('પરિવાર') || q.includes('કુટુંબ') || q.includes('குடும்பம்') || q.includes('குழு') ||
@@ -543,13 +550,6 @@ export class VoiceCommandProcessor {
       /open.*sos/i.test(q) || /show.*sos/i.test(q) || clean === 'sos screen'
     ) {
       return { isCommand: true, action: 'openSosModal' };
-    }
-
-    if (
-      /call.*(family|daughter|son|mom|mother|dad|father|caregiver|emergency\s*contact|home)/i.test(q) ||
-      q.includes('परिवार को कॉल') || q.includes('कुटुंबाला कॉल')
-    ) {
-      return { isCommand: true, action: 'callFamily' };
     }
 
     if (

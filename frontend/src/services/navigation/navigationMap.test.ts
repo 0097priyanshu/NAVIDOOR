@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { clampZoom, MAX_ZOOM, MIN_ZOOM, OSM_RASTER_STYLE, rasterTile, TILE_SIZE, TILE_MAX_ZOOM } from './mapTiles';
 import { center } from './puneServiceArea.json';
 import { puneMapCenter, createInteractiveMapModel, createNavigationMapModel, toMapCoordinate } from './mapModel';
 import { initialNavigationState, reduceNavigation } from './navMachine';
@@ -129,4 +130,31 @@ test('confirmation and loading show only a destination pin until the route is re
 
 test('map fallback uses the Pune center in longitude, latitude order', () => {
   assert.deepEqual(puneMapCenter, [center.lon, center.lat]);
+});
+
+test('Expo and MapLibre use the same street tiles and keep the last detail level visible', () => {
+  const source = OSM_RASTER_STYLE.sources.osm;
+  assert.equal(source.maxzoom, TILE_MAX_ZOOM);
+  assert.equal('maxzoom' in OSM_RASTER_STYLE.layers[0], false);
+  assert.equal(clampZoom(100), MAX_ZOOM);
+  assert.equal(clampZoom(-1), MIN_ZOOM);
+  const pune = rasterTile(184852, 117344, 18);
+  assert.equal(pune.uri, 'https://tile.openstreetmap.org/18/184852/117344.png');
+  assert.equal(pune.uri, source.tiles[0].replace('{z}', '18').replace('{x}', '184852').replace('{y}', '117344'));
+  assert.equal(pune.size, TILE_SIZE);
+});
+
+test('overzoom and failed street tiles crop the correct quadrant without moving the map', () => {
+  for (const dx of [0, 1]) for (const dy of [0, 1]) {
+    const child = rasterTile(184852 * 2 + dx, 117344 * 2 + dy, 19);
+    assert.equal(child.uri, rasterTile(184852, 117344, 18).uri);
+    assert.equal(child.size, 2 * TILE_SIZE);
+    assert.equal(Math.abs(child.left), dx * TILE_SIZE);
+    assert.equal(Math.abs(child.top), dy * TILE_SIZE);
+  }
+  const retry = rasterTile(184853, 117345, 18, 1);
+  assert.equal(retry.uri, rasterTile(92426, 58672, 17).uri);
+  assert.equal(retry.left, -TILE_SIZE);
+  assert.equal(retry.top, -TILE_SIZE);
+  assert.equal(rasterTile(184853, 117345, 18, 2).size, 4 * TILE_SIZE);
 });
