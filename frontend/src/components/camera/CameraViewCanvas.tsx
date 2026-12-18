@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, Platform, TouchableOpacity, PanResponder, AppSt
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { PhoneReader } from './PhoneReader';
+import { ReadCamera } from './ReadCamera';
 import { supportsLocal } from '../../services/localOcr';
 import { AIVisionOverlay } from './AIVisionOverlay';
 import { CameraControlsOverlay } from './CameraControlsOverlay';
@@ -36,6 +37,7 @@ export const CameraViewCanvas: React.FC = () => {
   
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const cameraRef = useRef<any>(null);
+  const [readCameraReady, setReadCameraReady] = useState(false);
   const [foreground, setForeground] = useState(AppState.currentState !== 'background');
   useEffect(() => {
     const listener = AppState.addEventListener('change', state => setForeground(state === 'active'));
@@ -74,7 +76,8 @@ export const CameraViewCanvas: React.FC = () => {
   const isCameraNeeded = isCameraVisionMode && !isProfileOrModalActive;
   const isYoloNeeded = isYoloMode && !isProfileOrModalActive && isDetectionActive;
   const isOcrNeeded = isOcrMode && !isProfileOrModalActive && !(activeMode === 'read' && phoneOcr);
-  const isLiveReadNeeded = activeMode === 'read' && !isProfileOrModalActive && liveReadEnabled;
+  const isLiveReadNeeded = activeMode === 'read' && !isProfileOrModalActive && liveReadEnabled &&
+    foreground && (Platform.OS === 'web' || readCameraReady);
 
   // Web Camera Stream setup - only open hardware stream when camera is actively needed
   useEffect(() => {
@@ -285,6 +288,15 @@ export const CameraViewCanvas: React.FC = () => {
       );
     }
 
+    if (activeMode === 'read') {
+      return foreground ? (
+        <ReadCamera key={cameraFacing} facing={cameraFacing} enableTorch={torchOn}
+          style={zoomed ? styles.zoomedCamera : styles.cameraView}
+          pictureSize={Platform.OS === 'android' ? '1600x1200' : undefined}
+          onReadyChange={setReadCameraReady} />
+      ) : null;
+    }
+
     // Permission granted: Render live Expo CameraView at full native quality with shutter animation disabled
     return (
       <CameraView
@@ -295,9 +307,8 @@ export const CameraViewCanvas: React.FC = () => {
             continuousVisionManager.setCameraRef(ref);
           }
         }}
-        style={zoomed ? styles.zoomedCamera : styles.cameraView}
+        style={styles.cameraView}
         facing={cameraFacing}
-        pictureSize={Platform.OS === 'android' && activeMode === 'read' ? '1600x1200' : undefined}
         enableTorch={torchOn}
         animateShutter={false}
       />
@@ -425,7 +436,6 @@ export const CameraViewCanvas: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-<<<<<<< HEAD
   zoomedCamera: {
     position: 'absolute',
     top: '-50%',
@@ -433,13 +443,11 @@ const styles = StyleSheet.create({
     width: '200%',
     height: '200%',
   },
-=======
   mapContainer: { flex: 1, minHeight: 0 },
   inlinePreview: { width: '100%', aspectRatio: 16 / 9 },
   inlinePermission: { flex: 0, padding: 16 },
   inlinePermissionButton: { minHeight: ACCESSIBILITY.minTouchTargetSize, justifyContent: 'center' },
   inlinePermissionText: { flexShrink: 1, textAlign: 'center' },
->>>>>>> main
   container: {
     overflow: 'hidden',
     position: 'absolute',

@@ -1,12 +1,8 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Platform } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Platform, Dimensions } from 'react-native';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
-<<<<<<< HEAD
-import { COLORS, getThemeColors } from '../../theme/designSystem';
 import { supportsLocal } from '../../services/localOcr';
-=======
 import { ACCESSIBILITY, COLORS, getThemeColors } from '../../theme/designSystem';
->>>>>>> main
 import { getAccessibleFontMultiplier } from '../../services/ocrReaderHelper';
 import {
   Sparkles,
@@ -38,18 +34,16 @@ const CATEGORY_META: Record<string, { label: string; icon: string; color: string
   signboard: { label: 'SIGNBOARD', icon: '🛑', color: '#153E35' },
 };
 
-<<<<<<< HEAD
-type VisionOverlayProps = {
-  signZoom: boolean;
+const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
+type VisionOverlayProps = React.PropsWithChildren<{
+  hasPreview?: boolean;
+  signZoom?: boolean;
   onToggleSignZoom?: () => void;
-};
+}>;
 
-export const AIVisionOverlay: React.FC<VisionOverlayProps> = ({ signZoom, onToggleSignZoom }) => {
-=======
-export const AIVisionOverlay: React.FC<React.PropsWithChildren<{ hasPreview?: boolean }>> = ({
-  children, hasPreview = true,
+export const AIVisionOverlay: React.FC<VisionOverlayProps> = ({
+  children, hasPreview = true, signZoom = false, onToggleSignZoom,
 }) => {
->>>>>>> main
   const { 
     lastAnnouncement, 
     speak, 
@@ -62,6 +56,7 @@ export const AIVisionOverlay: React.FC<React.PropsWithChildren<{ hasPreview?: bo
     isDesignSystemOpen,
     userRole,
     detectedObjects,
+    ocrLines,
     ocrSentences,
     ocrSentenceIndex,
     nextOcrSentence,
@@ -95,6 +90,7 @@ export const AIVisionOverlay: React.FC<React.PropsWithChildren<{ hasPreview?: bo
   const isReadMode = activeMode === 'read';
   const isMedicineMode = activeMode === 'medicine';
   const isTransportMode = activeMode === 'transport';
+  const showOcrBoxes = isMedicineMode || isTransportMode;
   const isVisionSectionTab = activeMode === 'assist' || activeMode === 'read' || activeMode === 'medicine';
   const transcript = activeReadText || lastAnnouncement;
 
@@ -162,9 +158,7 @@ export const AIVisionOverlay: React.FC<React.PropsWithChildren<{ hasPreview?: bo
 
   return (
     <>
-<<<<<<< HEAD
       {/* OCR text is shown once, in reading order, below the camera preview. */}
-=======
       {isMedicineMode ? (
         <View style={styles.scannerFrame}>
           {children}
@@ -173,7 +167,6 @@ export const AIVisionOverlay: React.FC<React.PropsWithChildren<{ hasPreview?: bo
       ) : boxes}
 
       {/* B. If in YOLO mode, display only the single primary YOLO Obstacle Bounding Box */}
->>>>>>> main
       {!isReadMode && activeMode !== 'medicine' && detectedObjects && detectedObjects.length > 0 && (
         <View style={StyleSheet.absoluteFill} pointerEvents="none">
           {detectedObjects.slice(0, 1).map((obj) => {
@@ -377,7 +370,9 @@ export const AIVisionOverlay: React.FC<React.PropsWithChildren<{ hasPreview?: bo
               <TouchableOpacity
                 style={styles.ocrActionBtnSecondary}
                 onPress={handleQuickScan}
-                accessibilityLabel="Scan text in camera view"
+                disabled={isOcrScanning}
+                accessibilityLabel="Glance, scan once now"
+                accessibilityHint="Takes a quick snapshot even when automatic reading is paused"
                 accessibilityRole="button"
               >
                 <Eye size={16} color={COLORS.forestGreen} />
@@ -388,7 +383,9 @@ export const AIVisionOverlay: React.FC<React.PropsWithChildren<{ hasPreview?: bo
               <TouchableOpacity
                 style={styles.ocrActionBtnSecondary}
                 onPress={handleDeepScan}
-                accessibilityLabel="Capture high definition document snapshot"
+                disabled={isOcrScanning}
+                accessibilityLabel="Deep, scan a document"
+                accessibilityHint="Uses a higher quality image for pages and small print"
                 accessibilityRole="button"
               >
                 <Camera size={16} color={COLORS.forestGreen} />
@@ -492,6 +489,12 @@ export const AIVisionOverlay: React.FC<React.PropsWithChildren<{ hasPreview?: bo
 
 const styles = StyleSheet.create({
   scannerFrame: { overflow: 'hidden', borderRadius: 18 },
+  ocrBoundingBox: {
+    position: 'absolute', borderWidth: 2, borderRadius: 8,
+    backgroundColor: 'rgba(21, 62, 53, 0.15)', padding: 4, zIndex: 16,
+  },
+  ocrBadge: { alignSelf: 'flex-start', borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2 },
+  ocrBadgeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
   inlineHud: { gap: 10 },
   inlineTab: { minHeight: ACCESSIBILITY.minTouchTargetSize, minWidth: 0, paddingHorizontal: 4 },
   inlineText: { flexShrink: 1, maxWidth: '100%', textAlign: 'center' },
