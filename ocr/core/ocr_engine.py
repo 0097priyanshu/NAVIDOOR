@@ -41,7 +41,7 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-from .preprocessor import decode_image_payload, preprocess_frame, trim_flat_margins
+from .preprocessor import decode_image_payload, has_separate_rows, preprocess_frame, trim_flat_margins
 from .spatial_sorter import sort_reading_order
 from .category_classifier import classify_text_category, normalize_mixed_numerals
 
@@ -288,10 +288,17 @@ class OCREngine:
         h, w = processed_bgr.shape[:2]
 
         # 2. Run text detection and recognition (BGR -> RGB) with mode-tuned inference profile
-        region, left, top = trim_flat_margins(processed_bgr)
+        region, left, top = trim_flat_margins(processed_bgr, deskewed=bool(quality["skew_angle_deg"]))
         rgb_img = region[:, :, ::-1]
         # Enlarged sign crops already have sufficient contrast for greedy decoding.
         is_glance = mode != "deep" or "source_region" in quality
+        width_ths = 1.0
+        if quality["contrast_stretched"]:
+            width_ths = 0.2
+        elif "source_region" in quality:
+            # Group nearby words on each separated row to avoid one network
+            # pass per word. Keep isolated distant signs on the original path.
+            width_ths = 0.6 if has_separate_rows(region) else 0.2
         with torch.inference_mode():
             raw_results = reader.readtext(
                 rgb_img,
@@ -300,7 +307,7 @@ class OCREngine:
                 batch_size=8,
                 canvas_size=960 if is_glance else 1440,
                 # Faint strokes can bridge gaps when entire lines are recognized.
-                width_ths=0.2 if quality["contrast_stretched"] or "source_region" in quality else 1.0,
+                width_ths=width_ths,
                 mag_ratio=1.0,
                 decoder="greedy" if is_glance else "beamsearch",
             )

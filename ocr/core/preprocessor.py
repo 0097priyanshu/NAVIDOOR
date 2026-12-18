@@ -213,10 +213,20 @@ def stretch_faint_text(image):
     return cv2.LUT(image, np.clip(values, 0, 255).astype(np.uint8))
 
 
-def trim_flat_margins(image):
-    """Keep every visible edge plus padding. Return the crop origin for OCR boxes."""
+def trim_flat_margins(image, *, deskewed=False):
+    """Return the content crop and origin for mapping OCR boxes back."""
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     edges = cv2.Canny(gray, 12, 32)
+    if deskewed:
+        # Rotating white paper can leave a faint perimeter seam that forces
+        # CRAFT to scan the entire background. Keep all strong edges and
+        # interior strokes, including faint print on the rest of the page.
+        border = int(min(gray.shape) * 0.04)
+        strong = cv2.Canny(gray, 60, 150)
+        if border and cv2.countNonZero(strong):
+            seam = (gray >= 225) & (strong == 0)
+            seam[border:-border, border:-border] = False
+            edges[seam] = 0
     x, y, w, h = cv2.boundingRect(edges)
     if not w or not h:
         return image, 0, 0
@@ -232,6 +242,14 @@ def trim_flat_margins(image):
             pad = 14
     left, top = max(0, x - pad), max(0, y - pad)
     return image[top:y + h + pad, left:x + w + pad], left, top
+
+
+def has_separate_rows(image):
+    """Find separated bands of print in an enlarged, high-contrast crop."""
+    edges = cv2.Canny(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), 60, 150)
+    rows = np.flatnonzero(edges.any(axis=1))
+    bands = np.split(rows, np.flatnonzero(np.diff(rows) > 8) + 1)
+    return sum(len(band) >= 12 for band in bands) >= 2
 
 
 def distant_text_region(image):
