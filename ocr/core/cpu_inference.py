@@ -11,6 +11,11 @@ class CompiledNetwork(torch.nn.Module):
             network.eval(), example_input=torch.zeros(1, channels, 64, 128),
             input=[1, channels, -1, -1],
         )
+        # EasyOCR's CRAFT caller unpacks two outputs but only reads the score
+        # map. Avoid materializing the 32-channel feature map for every page.
+        self.scores_only = channels == 3 and len(model.outputs) == 2
+        if self.scores_only:
+            model.remove_result(model.get_results()[1])
         self.compiled = core.compile_model(model, "CPU", {
             "INFERENCE_PRECISION_HINT": "f32",
             "NUM_STREAMS": "1",
@@ -18,7 +23,9 @@ class CompiledNetwork(torch.nn.Module):
         })
 
     def forward(self, image):
-        result = self.compiled(image.numpy())
+        result = self.compiled(image.numpy(), share_inputs=True)
+        if self.scores_only:
+            return torch.from_numpy(result[0]), None
         outputs = [torch.from_numpy(result[i]) for i in range(len(result))]
         return outputs[0] if len(outputs) == 1 else outputs
 

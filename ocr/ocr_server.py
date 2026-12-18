@@ -15,6 +15,7 @@ import warnings
 from collections import deque
 from flask import Flask, request, jsonify
 from werkzeug.exceptions import HTTPException
+from werkzeug.datastructures import FileStorage
 from PIL import Image
 import numpy as np
 
@@ -58,8 +59,11 @@ app.config["MAX_CONTENT_LENGTH"] = 9 * 1024 * 1024
 
 MAX_BASE64_LENGTH = 8 * 1024 * 1024  # ~6MB binary image ceiling
 
-# Single-flight lock prevents concurrent PyTorch CPU threads from exhausting memory
-_inference_lock = threading.Lock()
+# One inference at a time, four waiting scans and spare threads for probes.
+_turn = threading.Condition()
+_tickets = deque()
+MAX_SCANS = 5
+MAX_WAIT_SECONDS = 8
 _started_at = time.time()
 _shutting_down = False
 _wsgi_server = None
@@ -70,6 +74,8 @@ _metrics = {
     "completed_requests": 0,
     "empty_frame_skips": 0,
     "busy_429_rejects": 0,
+    "queued_requests": 0,
+    "max_queue_wait_ms": 0,
     "error_count": 0,
     "invalid_images": 0,
     "total_inference_ms": 0.0,
@@ -82,6 +88,8 @@ ocr_engine = OCREngine(languages=["en", "hi"], gpu=False, max_readers=2)
 def _mark_shutting_down(*_args):
     global _shutting_down
     _shutting_down = True
+    with _turn:
+        _turn.notify_all()
     ocr_engine.is_ready = False
     if _wsgi_server is not None:
         try:
@@ -98,11 +106,25 @@ for _sig in (getattr(signal, "SIGINT", None), getattr(signal, "SIGTERM", None)):
             pass
 
 
+def _admit_scan():
+    ticket = object()
+    with _turn:
+        if len(_tickets) >= MAX_SCANS:
+            return False
+        if _tickets:
+            with _metrics_lock:
+                _metrics["queued_requests"] += 1
+        _tickets.append(ticket)
+        ready = _turn.wait_for(lambda: _shutting_down or _tickets[0] is ticket,
+                               timeout=MAX_WAIT_SECONDS)
+        if not ready or _shutting_down:
+            _tickets.remove(ticket)
+            _turn.notify_all()
+            return False
+        return True
+
+
 def _run_ocr_locked(image_payload, mode="glance", category_hint=None, language="en"):
-    """
-    Executes OCR under a non-blocking single-flight lock so burst requests
-    fail fast with HTTP 429 instead of saturating CPU/RAM.
-    """
     with _metrics_lock:
         _metrics["total_requests"] += 1
 
@@ -111,12 +133,15 @@ def _run_ocr_locked(image_payload, mode="glance", category_hint=None, language="
 
     if (mode not in ("glance", "deep") or not isinstance(language, str)
             or (category_hint is not None and not isinstance(category_hint, str))
-            or not isinstance(image_payload, (str, np.ndarray))):
+            or not isinstance(image_payload, (str, FileStorage))):
         return jsonify({"success": False, "error": "Invalid scan parameters"}), 400
     if isinstance(image_payload, str) and len(image_payload) > MAX_BASE64_LENGTH:
         return jsonify({"success": False, "error": "Image payload exceeds 8MB limit."}), 413
 
-    if not _inference_lock.acquire(blocking=False):
+    arrival = time.monotonic()
+    if not _admit_scan():
+        if _shutting_down:
+            return jsonify({"success": False, "error": "OCR service shutting down."}), 503
         with _metrics_lock:
             _metrics["busy_429_rejects"] += 1
         return jsonify({
@@ -126,6 +151,15 @@ def _run_ocr_locked(image_payload, mode="glance", category_hint=None, language="
         }), 429, {"Retry-After": "1"}
 
     try:
+        wait_ms = round((time.monotonic() - arrival) * 1000, 1)
+        with _metrics_lock:
+            _metrics["max_queue_wait_ms"] = max(wait_ms, _metrics["max_queue_wait_ms"])
+        # Keep queued uploads compressed until the worker owns the scan.
+        if isinstance(image_payload, FileStorage):
+            with Image.open(image_payload.stream) as image:
+                if image.width * image.height > 25000000:
+                    raise ValueError("Image dimensions too large")
+                image_payload = np.array(image.convert("RGB"))[:, :, ::-1]
         result = ocr_engine.process_image(
             image_payload,
             mode=mode,
@@ -149,7 +183,9 @@ def _run_ocr_locked(image_payload, mode="glance", category_hint=None, language="
             _metrics["error_count"] += 1
         raise
     finally:
-        _inference_lock.release()
+        with _turn:
+            _tickets.popleft()
+            _turn.notify_all()
 
 
 @app.route("/health", methods=["GET"])
@@ -160,9 +196,10 @@ def health_check():
         "ready": bool(ocr_engine.is_ready and not _shutting_down),
         "service": "NAVIDOOR OCR Reading Assistant",
         "port": PORT,
-        "engine": "EasyOCR (CRAFT + Multilingual Recognition)",
+        "engine": "RapidOCR + EasyOCR" if ocr_engine.english_reader is not None else "EasyOCR",
         "models_loaded": ocr_engine.reader is not None,
-        "busy": _inference_lock.locked(),
+        "busy": bool(_tickets),
+        "waiting": max(0, len(_tickets) - 1),
         "uptime_sec": round(time.time() - _started_at, 1),
         "supported_languages": ["en", "hi", "mr", "ta", "te", "kn", "bn", "gu", "pa", "ml"],
         "native_ocr_languages": ["en", "hi", "mr", "ta", "te", "kn", "bn"],
@@ -231,16 +268,10 @@ def read_text():
             if not file_key:
                 return jsonify({"success": False, "error": "No image file uploaded"}), 400
 
-            uploaded_file = request.files[file_key]
+            image_payload = request.files[file_key]
             mode = request.form.get("mode", "glance")
             category_hint = request.form.get("category_hint", None)
             language = request.form.get("language", "en")
-
-            pil_img = Image.open(uploaded_file.stream)
-            if pil_img.width * pil_img.height > 25000000:
-                raise ValueError("Image dimensions too large")
-            pil_img = pil_img.convert("RGB")
-            image_payload = np.array(pil_img)[:, :, ::-1]
 
         else:
             return jsonify({
@@ -304,11 +335,11 @@ if __name__ == "__main__":
     print(f"[*] Starting NAVIDOOR OCR Production Server on http://{HOST}:{PORT}")
     try:
         from waitress import create_server
-        print(f"[*] Serving via Waitress WSGI (threads=4, connection_limit=64) on http://{HOST}:{PORT}")
+        print(f"[*] Serving via Waitress WSGI (threads=8, connection_limit=64) on http://{HOST}:{PORT}")
         _wsgi_server = create_server(
             app,
             sockets=[listener],
-            threads=4,
+            threads=8,
             connection_limit=64,
             channel_timeout=60,
             max_request_body_size=9 * 1024 * 1024,

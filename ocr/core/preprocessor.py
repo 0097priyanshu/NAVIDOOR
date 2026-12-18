@@ -213,7 +213,7 @@ def stretch_faint_text(image):
     return cv2.LUT(image, np.clip(values, 0, 255).astype(np.uint8))
 
 
-def trim_flat_margins(image, *, deskewed=False):
+def trim_flat_margins(image, *, deskewed=False, enlarged_rows=False):
     """Return the content crop and origin for mapping OCR boxes back."""
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     edges = cv2.Canny(gray, 12, 32)
@@ -230,9 +230,11 @@ def trim_flat_margins(image, *, deskewed=False):
     x, y, w, h = cv2.boundingRect(edges)
     if not w or not h:
         return image, 0, 0
-    # CRAFT rounds both dimensions up to multiples of 32. For a shallow
-    # sign, avoid an extra tile of blank context. Keep more on dense pages.
-    pad = 32
+    # CRAFT rounds both dimensions up to multiples of 32. Trim only the
+    # empty context on separated lines, keeping every glyph at full scale.
+    pad = 24 if enlarged_rows else 32
+    if deskewed and h >= 72 and has_separate_rows(image[y:y + h, x:x + w]):
+        pad = 16
     if h <= 96 and w >= 3 * h:
         # Preserve context for tightly spaced rows. A single large line
         # has multiple glyphs spanning most of the edge band.

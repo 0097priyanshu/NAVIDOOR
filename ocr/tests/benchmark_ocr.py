@@ -4,7 +4,7 @@ Measures:
   1. Fast empty-frame text gate latency (< 30ms target across blank frames)
   2. Glance vs Deep single-frame inference latency
   3. Bounded LRU reader cache invariant (max_readers <= 2)
-  4. Real multi-threaded HTTP burst handling on Waitress + single-flight 429 guard
+  4. Real multi-threaded HTTP burst handling on Waitress with bounded queuing
 """
 
 import base64
@@ -97,7 +97,22 @@ def run_benchmark():
     assert cache_stats["max_readers"] == 2
     assert cache_stats["active_reader_count"] <= 2
 
-    # 4. Live Waitress WSGI Burst Test (5 concurrent POST /ocr/read -> single-flight 429 guard)
+    # A timed-out ticket must not block the next scan.
+    assert ocr_server._admit_scan()
+    timeout = ocr_server.MAX_WAIT_SECONDS
+    try:
+        ocr_server.MAX_WAIT_SECONDS = 0.01
+        with ocr_server.app.test_client() as client:
+            rejected = client.post("/ocr/glance", json={"image": encode_jpg_b64(sign_frame)})
+            assert rejected.status_code == 429 and rejected.headers["Retry-After"] == "1"
+            assert client.get("/health").get_json()["waiting"] == 0
+    finally:
+        ocr_server.MAX_WAIT_SECONDS = timeout
+        with ocr_server._turn:
+            ocr_server._tickets.popleft()
+            ocr_server._turn.notify_all()
+
+    # 4. Live Waitress WSGI burst test with five simultaneous callers.
     port = pick_free_port()
     server = create_server(ocr_server.app, host="127.0.0.1", port=port, threads=6)
     srv_thread = threading.Thread(target=server.run, daemon=True)
@@ -118,7 +133,7 @@ def run_benchmark():
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=5) as metrics_resp:
             metrics_body = json.loads(metrics_resp.read().decode("utf-8"))
             print(f"[5/5] /metrics snapshot: {metrics_body}")
-            assert metrics_body["total_requests"] >= 5 and metrics_body["busy_429_rejects"] >= 1
+            assert metrics_body["total_requests"] >= 5 and metrics_body["queued_requests"] >= 1
     finally:
         server.close()
 
@@ -126,11 +141,10 @@ def run_benchmark():
     count_200 = statuses.count(200)
     count_429 = statuses.count(429)
     print(f"[4/4] Waitress 5-Request Burst: statuses={statuses} (200={count_200}, 429={count_429})")
-    assert count_200 >= 1, "At least one request must succeed"
-    assert count_200 + count_429 == 5, f"Unexpected HTTP status codes in burst: {statuses}"
+    assert count_200 == 5, f"Unexpected HTTP status codes in burst: {statuses}"
 
     print("\n" + "=" * 72)
-    print("  [ALL BENCHMARKS PASSED] Production Bounds Verified (Waitress + LRU + 429)")
+    print("  [ALL BENCHMARKS PASSED] Waitress, reader cache and queue verified")
     print("=" * 72)
 
 

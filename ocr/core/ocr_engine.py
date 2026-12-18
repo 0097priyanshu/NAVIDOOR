@@ -43,6 +43,7 @@ if sys.platform == "win32":
 
 from .preprocessor import decode_image_payload, has_separate_rows, preprocess_frame, trim_flat_margins
 from .spatial_sorter import sort_reading_order
+from .english_reader import build_reader, read_english
 from .category_classifier import classify_text_category, normalize_mixed_numerals
 
 MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
@@ -125,6 +126,12 @@ class OCREngine:
         self._eviction_count = 0
         self.is_ready = False
         self.reader = self._get_or_load_reader_locked(self.default_languages)
+        self.english_reader = None
+        if os.getenv("OCR_ENGLISH_READER", "rapidocr") != "easyocr":
+            try:
+                self.english_reader = build_reader(self.torch_threads)
+            except Exception as exc:
+                print(f"[OCR] English reader unavailable, using EasyOCR: {exc}")
         if os.environ.get("OCR_WARMUP_ON_START", "true").lower() != "false":
             self.warmup()
         self.is_ready = True
@@ -137,6 +144,12 @@ class OCREngine:
             cv2.putText(dummy, "EXIT", (15, 70), cv2.FONT_HERSHEY_SIMPLEX, 2, (0, 0, 0), 3)
             with torch.inference_mode():
                 self.reader.readtext(dummy, paragraph=False, detail=0, batch_size=1, canvas_size=224, decoder="greedy")
+            if self.english_reader is not None:
+                try:
+                    read_english(self.english_reader, dummy)
+                except Exception as exc:
+                    self.english_reader = None
+                    print(f"[OCR] English warmup failed, using EasyOCR: {exc}")
             elapsed = round((time.perf_counter() - t0) * 1000, 1)
             print(f"[WARMUP] OCR runtime warmed up in {elapsed}ms (torch_threads={self.torch_threads}).")
         except Exception as err:
@@ -245,17 +258,50 @@ class OCREngine:
                 "eviction_count": self._eviction_count,
                 "torch_threads": self.torch_threads,
                 "default_backend": self.cpu_backend,
+                "english_reader": "rapidocr" if self.english_reader is not None else "easyocr",
                 "ready": self.is_ready,
             }
 
     def process_image(self, image_payload, mode="glance", category_hint=None, language="en"):
         """Retry the whole frame once if a candidate sign was actually background."""
-        start_time = time.time()
+        start_time = time.perf_counter()
         image = decode_image_payload(image_payload)
         result = self._read_image(image, mode, category_hint, language, start_time, allow_crop=True)
         if not result["text"] and "source_region" in result["quality"]:
             return self._read_image(image, mode, category_hint, language, start_time, allow_crop=False)
         return result
+
+    def _recognize(self, reader, processed_bgr, quality, mode, language):
+        if language == "en" and self.english_reader is not None:
+            try:
+                results = read_english(self.english_reader, processed_bgr)
+                quality["reader"] = "rapidocr"
+                return results
+            except Exception as exc:
+                print(f"[OCR] English inference failed, retrying with EasyOCR ({type(exc).__name__})")
+
+        quality["reader"] = "easyocr"
+        enlarged_rows = ("source_region" in quality and not quality["contrast_stretched"]
+                         and has_separate_rows(processed_bgr))
+        region, left, top = trim_flat_margins(
+            processed_bgr, deskewed=bool(quality["skew_angle_deg"]), enlarged_rows=enlarged_rows,
+        )
+        is_glance = mode != "deep" or "source_region" in quality
+        width_ths = 1.0
+        if quality["contrast_stretched"]:
+            width_ths = 0.2
+        elif "source_region" in quality:
+            width_ths = 0.6 if enlarged_rows else 0.2
+        with torch.inference_mode():
+            raw_results = reader.readtext(
+                region[:, :, ::-1], paragraph=False, detail=1, batch_size=8,
+                canvas_size=960 if is_glance else 1440, width_ths=width_ths,
+                mag_ratio=1.0, decoder="greedy" if is_glance else "beamsearch",
+            )
+        if left or top:
+            return [(np.asarray(box) + [left, top], text, score)
+                    for box, text, score in raw_results]
+        return raw_results
 
     def _read_image(self, image, mode, category_hint, language, start_time, *, allow_crop):
         lang_preview = resolve_ocr_languages(language)
@@ -279,7 +325,7 @@ class OCREngine:
                     "fallback_used": not lang_preview["native_script_supported"],
                     "fallback_reason": lang_preview["fallback_reason"],
                 },
-                "inference_time_ms": round((time.time() - start_time) * 1000, 1),
+                "inference_time_ms": round((time.perf_counter() - start_time) * 1000, 1),
             }
 
         # Sparse text can have low global variance even when perfectly readable.
@@ -287,34 +333,7 @@ class OCREngine:
         reader, language_info = self.get_reader_for_language(language)
         h, w = processed_bgr.shape[:2]
 
-        # 2. Run text detection and recognition (BGR -> RGB) with mode-tuned inference profile
-        region, left, top = trim_flat_margins(processed_bgr, deskewed=bool(quality["skew_angle_deg"]))
-        rgb_img = region[:, :, ::-1]
-        # Enlarged sign crops already have sufficient contrast for greedy decoding.
-        is_glance = mode != "deep" or "source_region" in quality
-        width_ths = 1.0
-        if quality["contrast_stretched"]:
-            width_ths = 0.2
-        elif "source_region" in quality:
-            # Group nearby words on each separated row to avoid one network
-            # pass per word. Keep isolated distant signs on the original path.
-            width_ths = 0.6 if has_separate_rows(region) else 0.2
-        with torch.inference_mode():
-            raw_results = reader.readtext(
-                rgb_img,
-                paragraph=False,
-                detail=1,
-                batch_size=8,
-                canvas_size=960 if is_glance else 1440,
-                # Faint strokes can bridge gaps when entire lines are recognized.
-                width_ths=width_ths,
-                mag_ratio=1.0,
-                decoder="greedy" if is_glance else "beamsearch",
-            )
-
-        if left or top:
-            raw_results = [(np.asarray(box) + [left, top], text, score)
-                           for box, text, score in raw_results]
+        raw_results = self._recognize(reader, processed_bgr, quality, mode, lang_preview["requested"])
 
         # 3. Spatial Sorting into natural reading order
         sorted_lines, full_text = sort_reading_order(raw_results, img_width=w, img_height=h)
@@ -339,7 +358,7 @@ class OCREngine:
                     left + x2 * (right - left), top + y2 * (bottom - top),
                 ]
 
-        inference_time_ms = round((time.time() - start_time) * 1000, 1)
+        inference_time_ms = round((time.perf_counter() - start_time) * 1000, 1)
 
         if not full_text:
             return {

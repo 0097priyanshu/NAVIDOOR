@@ -65,16 +65,16 @@ class ServiceTest(unittest.TestCase):
     def test_busy_and_recovery(self):
         payload = frame("EXIT 204")
         before = self.request("/metrics")[1]
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            scan = pool.submit(self.request, "/ocr/deep", payload)
-            while not scan.done() and not self.request("/health")[1]["busy"]:
-                time.sleep(0.01)
-            status, result = self.request("/ocr/glance", payload)
-            self.assertEqual(status, 429)
-            self.assertTrue(result["busy"])
-            status, result = scan.result()
-            self.assertEqual(status, 200)
-            self.assertIn("204", result["text"])
+        with ThreadPoolExecutor(max_workers=7) as pool:
+            scans = [pool.submit(self.request, "/ocr/deep", payload) for _ in range(7)]
+            results = [scan.result() for scan in scans]
+        self.assertEqual(sorted(status for status, _ in results), [200] * 5 + [429] * 2)
+        for status, result in results:
+            if status == 429:
+                self.assertTrue(result["busy"])
+            else:
+                self.assertIn("204", result["text"])
+        self.assertEqual(self.request("/health")[1]["waiting"], 0)
         for _ in range(3):
             start = time.monotonic()
             status, result = self.request("/ocr/glance", payload)
@@ -82,8 +82,9 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertIn("EXIT", result["text"].upper())
         after = self.request("/metrics")[1]
-        self.assertEqual(after["busy_429_rejects"] - before["busy_429_rejects"], 1)
-        self.assertEqual(after["completed_requests"] - before["completed_requests"], 4)
+        self.assertEqual(after["busy_429_rejects"] - before["busy_429_rejects"], 2)
+        self.assertEqual(after["queued_requests"] - before["queued_requests"], 4)
+        self.assertEqual(after["completed_requests"] - before["completed_requests"], 8)
         self.assertTrue(self.request("/ready")[1]["ready"])
 
 

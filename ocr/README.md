@@ -36,8 +36,15 @@ python ocr/ocr_server.py
 ### CPU inference and operations
 
 Install `ocr/requirements.txt` with the same Python interpreter that runs the
-worker. On Windows x64 with Python 3.12 this includes OpenVINO. The default
-English/Hindi/Marathi reader uses FP32 OpenVINO for detection and visual
+worker. English requests use RapidOCR with the bundled PP-OCRv6 small
+models and ONNX Runtime on the CPU. Recognition runs locally on the server.
+Low-confidence fragments and isolated letter-like marks outside paragraphs
+are suppressed, which can also omit faint text. Check `quality.reader` on
+processed scans. Set `OCR_ENGLISH_READER=easyocr` to revert. EasyOCR also
+handles initialization and inference failures and other language selections.
+
+On Windows x64 with Python 3.12 the EasyOCR English/Hindi/Marathi reader
+uses FP32 OpenVINO for detection and visual
 features when available. EasyOCR still performs sequence recognition and
 decoding. Other readers use PyTorch. Set `OCR_CPU_BACKEND=torch` to disable
 conversion or `OCR_CPU_BACKEND=openvino` to require it at startup. The default
@@ -50,7 +57,10 @@ offline operation. Route traffic only after `/ready` returns 200. Monitor
 `p95_inference_ms` across the most recent 100 scans excluding empty-frame
 skips. The percentile excludes network and backend time.
 
-Each worker runs one inference at a time. On HTTP 429, respect
+Each worker runs one inference at a time and accepts four waiting requests
+in arrival order. A full queue or an eight-second queue wait returns HTTP
+429. Check `/health` for `waiting` and `/metrics` for `queued_requests` and
+`max_queue_wait_ms`. On HTTP 429, respect
 `Retry-After` and send the latest available frame. For additional simultaneous
 scans, provision independent workers according to available CPU and memory.
 For backend-managed recovery set `AUTO_SPAWN_OCR=true` and
@@ -70,9 +80,11 @@ Run these from the repository root with the OCR dependencies and models installe
 ```bash
 # Starts and stops its own local server. Checks validation, busy responses and recovery.
 python ocr/tests/test_service.py -v
+python ocr/tests/test_english_reader.py
 
 # Requires a running OCR service on port 5004.
 python ocr/tests/accuracy_ocr.py --strict
+python ocr/tests/dense_page.py --strict
 python ocr/tests/distant_signs.py
 
 # Also requires the local backend on port 5001. Use a test environment.
@@ -86,10 +98,17 @@ Install the frontend and backend dependencies and `python -m pip install psutil`
 `npm run test:ocr-load`. The test starts its own loopback backend and OCR
 worker on temporary ports. It runs the frontend server-mode client in Node
 with the backend address supplied directly. It checks text, blank frames, reading order,
-privacy, 60 changing signs, ten bursts of five requests and recovery after
+privacy, 60 changing signs, ten bursts of five distinct images and recovery after
 terminating only its own worker. It samples worker RSS after each sequential
 scan. Set `OCR_LOAD_SCANS` for a longer run and `OCR_MAX_P95_MS` to enforce a
 backend latency budget. Run without competing benchmarks for comparable timings.
+
+The test also runs `ocr/tests/live_read.js` using the app's continuous reader
+with a simulated camera and speech callback. It starts in Read mode with
+automatic scanning enabled and checks two successive sign announcements
+over HTTP without a manual scan. Android uses phone OCR by default. Server
+OCR receives frames only when selected in the app. Physical device checks
+are in [ANDROID_TESTING.md](ANDROID_TESTING.md).
 
 The service test reports three glance round trips. Compare them with the
 400 ms target separately from the functional pass/fail result.

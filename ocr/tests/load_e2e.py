@@ -58,8 +58,11 @@ def exercise(node, env):
     endpoint = backend + "/api/ocr/analyze"
     for script in ("smoke_live", "privacy_ocr"):
         subprocess.run([sys.executable, str(TESTS / (script + ".py"))], env=env, check=True)
-    frames = {"sign": frame("EXIT 204")["image"], "blank": frame("")["image"]}
+    frames = {"sign": frame("EXIT 204")["image"], "blank": frame("")["image"],
+              "changed": frame("EXIT 205")["image"]}
     subprocess.run(["node", "scripts/test-server-ocr.js"], cwd=ROOT / "frontend",
+                   input=json.dumps(frames), text=True, env=env, check=True)
+    subprocess.run(["node", str(TESTS / "live_read.js")], cwd=ROOT,
                    input=json.dumps(frames), text=True, env=env, check=True)
 
     samples, memory = [], []
@@ -84,19 +87,20 @@ def exercise(node, env):
 
     busy = completed = 0
     with ThreadPoolExecutor(max_workers=5) as pool:
+        labels = ["EXIT 204", "EXIT 205", "NORTH EXIT", "GATE 204", "STOP"]
         for _ in range(10):
-            responses = list(pool.map(lambda p: request(endpoint, p), [frame("EXIT 204")] * 5))
-            assert any(status == 200 for status, _ in responses)
-            for status, result in responses:
+            responses = list(pool.map(lambda p: request(endpoint, p), [frame(s) for s in labels]))
+            for expected, (status, result) in zip(labels, responses):
                 if status == 429:
                     assert result["busy"]
                     busy += 1
                 else:
-                    assert status == 200 and result["text"].upper() == "EXIT 204", result
+                    assert status == 200 and result["text"].upper() == expected, result
                     completed += 1
     metrics = request(ocr + "/metrics")[1]
     print("Burst completed/busy", completed, busy, "metrics", metrics, flush=True)
-    assert metrics["busy_429_rejects"] - before["busy_429_rejects"] == busy > 0
+    assert metrics["busy_429_rejects"] - before["busy_429_rejects"] == busy == 0
+    assert completed == 50 and metrics["queued_requests"] > before["queued_requests"]
     assert metrics["completed_requests"] - before["completed_requests"] == count + completed
     assert metrics["error_count"] == before["error_count"]
     assert metrics["p95_inference_ms"] > 0
