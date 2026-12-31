@@ -70,6 +70,10 @@ import { Linking } from 'react-native';
 interface NavidoorState {
   // Voice System First
   voiceState: VoiceState;
+  voiceTranscript: string;
+  voiceReply: string;
+  voiceError: string;
+  microphoneReady: boolean;
   setVoiceState: (state: VoiceState) => void;
   continuousVoiceEnabled: boolean;
   setContinuousVoiceEnabled: (enabled: boolean) => void;
@@ -385,6 +389,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
 
   // Invalidate callbacks even when the recorder has already handed off to transcription.
   let voiceEpoch = 0;
+  let conversationNumber = 0;
   let nearbyEpoch = 0;
   let nextSpokenStep = 0;
   let pendingStops: string[] | null = null;
@@ -413,13 +418,16 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       voiceState: isCriticalSpeechActive() ? 'speaking' : 'idle',
       voiceSearchForNavigationPending: false,
       lastAnnouncement: message,
-      ...(pauseLoop ? { continuousVoiceEnabled: false, isVoiceLoopActive: false } : {}),
+      ...(pauseLoop ? {
+        continuousVoiceEnabled: false, isVoiceLoopActive: false,
+        voiceError: get().isVoiceLoopActive ? message : '',
+      } : {}),
     });
     if (!get().isVoiceMuted && !isCriticalSpeechActive()) void get().speak(message);
   };
 
   const micCue = (ready: boolean) => {
-    if (get().activeMode !== 'navigate' || isCriticalSpeechActive()) return;
+    if ((!get().isVoiceLoopActive && get().activeMode !== 'navigate') || isCriticalSpeechActive()) return;
     triggerMicHaptic(ready);
     if (get().isVoiceMuted) return;
     try {
@@ -435,9 +443,13 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
 
   const submitRecording = async (result: VoiceRecordingResult, epoch: number, automatic: boolean) => {
     if (epoch !== voiceEpoch) return;
+    set({ microphoneReady: false });
     micCue(false);
     const language = get().activeLanguageCode;
     let text: string;
+    if (!result.uri && !result.blob && !result.liveTranscript && get().isVoiceLoopActive) {
+      return reportVoiceFailure(voiceMessages(language).mic, true);
+    }
     if (!result.liveTranscript?.trim() && !result.speechDetected && (automatic || result.durationMs < 500)) {
       if (get().voiceSearchForNavigationPending || !get().isVoiceLoopActive) {
         reportVoiceFailure(voiceMessages(language).empty);
@@ -453,6 +465,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     }
     if (epoch !== voiceEpoch) return;
     if (!text) return reportVoiceFailure(voiceMessages(language).empty);
+    if (get().isVoiceLoopActive) set({ voiceTranscript: text, voiceReply: '' });
     await get().processVoiceInput(text);
   };
 
@@ -685,6 +698,10 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
 
   return ({
   // Voice System
+  voiceTranscript: '',
+  voiceReply: '',
+  voiceError: '',
+  microphoneReady: false,
   voiceState: 'idle',
   setVoiceState: (state) => set({ voiceState: state }),
   continuousVoiceEnabled: false,
@@ -696,7 +713,10 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
   setVoiceMuted: (muted) => {
     set({ isVoiceMuted: muted });
     if (muted) {
-      if (!isCriticalSpeechActive()) stopSpeech();
+      if (!isCriticalSpeechActive()) {
+        stopSpeech();
+        if (get().voiceState === 'speaking') set({ voiceState: 'idle' });
+      }
       navigationSpeaker?.clearNavigationPrompts();
     } else {
       unlockWebSpeech();
@@ -707,7 +727,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     get().setVoiceMuted(next);
   },
   speakNavigationMessage: (text, listenOnce = false) => {
-    set({ lastAnnouncement: text });
+    set({ lastAnnouncement: text, ...(get().isVoiceLoopActive && { voiceReply: text }) });
     if (get().isVoiceMuted) return;
     const epoch = voiceEpoch;
     void import('../services/continuousVisionManager').then(({ continuousVisionManager }) => {
@@ -720,7 +740,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
   speak: async (text, interrupt = true) => {
     if (!text || !text.trim()) return;
     if (get().isVoiceMuted) {
-      set({ lastAnnouncement: text.trim() });
+      set({ lastAnnouncement: text.trim(), ...(get().isVoiceLoopActive && { voiceReply: text.trim() }) });
+      if (get().voiceState === 'thinking') set({ voiceState: 'idle' });
       return;
     }
     const epoch = voiceEpoch;
@@ -736,7 +757,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     }
 
     if (epoch !== voiceEpoch || get().isVoiceMuted || isCriticalSpeechActive()) return;
-    set({ lastAnnouncement: finalSpeechText, voiceState: 'speaking', listenOnceAfterSpeech: false });
+    set({ lastAnnouncement: finalSpeechText, ...(get().isVoiceLoopActive && { voiceReply: finalSpeechText }), voiceState: 'speaking', listenOnceAfterSpeech: false });
     try {
       await speakAnnouncement(finalSpeechText, { rate: get().speechRate, interrupt, languageCode: activeLang });
     } catch (error) {
@@ -759,8 +780,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     set({ voiceState: 'idle', isReadingAloud: false, listenOnceAfterSpeech: false });
     await new Promise((resolve) => setTimeout(resolve, 350));
     if (epoch !== voiceEpoch || get().voiceState !== 'idle') return;
-    set({ voiceState: 'listening' });
-    if (get().activeMode !== 'navigate') {
+    set({ voiceState: 'listening', microphoneReady: false });
+    if (!get().isVoiceLoopActive && get().activeMode !== 'navigate') {
       try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); } catch {}
     }
 
@@ -768,13 +789,16 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       return submitRecording(result, epoch, true).catch((error) => {
         if (epoch === voiceEpoch) reportVoiceFailure(recordingFailure(get().activeLanguageCode, error));
       });
-    }).catch(() => false);
+    }, get().isVoiceLoopActive).catch(() => false);
     if (epoch !== voiceEpoch) {
       if (started && get().voiceState !== 'listening') await voiceRecordingService.stopRecording().catch(() => {});
       return;
     }
     if (!started) reportVoiceFailure(voiceMessages(get().activeLanguageCode).mic, true);
-    else if (get().voiceState === 'listening') micCue(true);
+    else if (get().voiceState === 'listening') {
+      set({ microphoneReady: true });
+      micCue(true);
+    }
   },
 
   stopVoiceListening: async () => {
@@ -794,6 +818,10 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     const activeLang = get().activeLanguageCode;
 
     const emergencyCommand = parseEmergencyCommand(cleanInput);
+    if (get().isVoiceLoopActive && /^(stop listening|end conversation|close assistant|सुनना बंद करो|ऐकणे थांबवा)[.!?।]*$/i.test(cleanInput)) {
+      get().setVoiceLoopActive(false);
+      return;
+    }
     if (emergencyCommand) {
       set({ voiceSearchForNavigationPending: false });
       if (emergencyCommand.action === 'triggerSosAlert') get().triggerSosAlert();
@@ -1088,6 +1116,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       const snapshotAgeMs = visionSnapshot?.capturedAt ? Date.now() - visionSnapshot.capturedAt : Infinity;
       console.log(`[VOICE] Attaching vision snapshot: count=${visionSnapshot?.objects?.length || 0} labels=${(visionSnapshot?.objects || []).map((o: any) => o.label).join(',') || '<none>'} ageMs=${Number.isFinite(snapshotAgeMs) ? snapshotAgeMs : 'unknown'} status=${snapshotAgeMs <= 3000 ? 'fresh' : 'stale/missing'}`);
       const liveContext = {
+        voiceConversation: get().isVoiceLoopActive,
+        conversationNumber,
         detectedObjects: get().detectedObjects,
         visionSnapshot: get().visionSnapshot,
         activeMode: get().activeMode,
@@ -1195,7 +1225,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       }
 
       if (answer) {
-        get().speak(answer);
+        await get().speak(answer);
       } else {
         set({ voiceState: 'idle' });
       }
@@ -1247,8 +1277,14 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
   lastNavigateMode: 'navigate',
   isVoiceLoopActive: false,
   setVoiceLoopActive: (active) => {
+    if (active && get().isVoiceLoopActive) return;
     if (!active) get().stopVoice();
-    set({ isVoiceLoopActive: active, continuousVoiceEnabled: active });
+    else {
+      conversationNumber++;
+      unlockWebSpeech();
+    }
+    set({ isVoiceLoopActive: active, continuousVoiceEnabled: active,
+      voiceError: '', voiceTranscript: '', voiceReply: '', microphoneReady: false });
   },
   toggleVoiceLoop: () => get().setVoiceLoopActive(!get().isVoiceLoopActive),
 
