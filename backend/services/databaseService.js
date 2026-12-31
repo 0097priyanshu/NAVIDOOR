@@ -23,6 +23,9 @@ const DEFAULT_USER_PHONE = '+919812345678';
 // Lightweight in-memory fallback when Neon DB is offline or unconfigured
 const memoryStore = {
   users: new Map(),
+  medicalProfiles: new Map(),
+  emergencyContacts: new Map(),
+  telegramLinkTokens: new Map(),
   pairingTokens: new Map(),
   connections: [],
   medications: new Map(),
@@ -30,6 +33,36 @@ const memoryStore = {
   sosAlerts: [],
   locations: [],
 };
+
+function formatEmergencyContact(c) {
+  if (!c) return null;
+  return {
+    id: c.id,
+    name: c.name,
+    relation: c.relation,
+    phone: c.phone,
+    isPrimary: Boolean(c.isPrimary),
+    telegramLinked: Boolean(c.telegramChatId),
+    telegramUsername: c.telegramUsername || null,
+    telegramFirstName: c.telegramFirstName || null,
+    telegramLinkedAt: c.telegramLinkedAt ? new Date(c.telegramLinkedAt).toISOString() : null,
+    telegramAlertsEnabled: c.telegramAlertsEnabled !== false,
+    createdAt: c.createdAt ? new Date(c.createdAt).toISOString() : undefined,
+  };
+}
+
+function getMemoryContacts(phoneKey) {
+  return memoryStore.emergencyContacts.get(phoneKey) || [];
+}
+
+function sortEmergencyContacts(list) {
+  return [...list].sort((a, b) => {
+    if (Boolean(b.isPrimary) !== Boolean(a.isPrimary)) return b.isPrimary ? 1 : -1;
+    const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+    const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+    return ta - tb;
+  });
+}
 
 function statusToClient(status) {
   return (status || 'PENDING').toLowerCase();
@@ -189,7 +222,7 @@ class DatabaseService {
           speechRate: user.speechRate,
         },
         medicalProfile: user.medicalProfile,
-        emergencyContacts: user.emergencyContacts,
+        emergencyContacts: (user.emergencyContacts || []).map(formatEmergencyContact),
         medications: user.medications,
         ocrScans: user.ocrScans,
         pendingRequests: (user.assistedLinks || []).map(formatConnection),
@@ -640,78 +673,507 @@ class DatabaseService {
   // -------------------- MEDICAL ID & EMERGENCY CONTACTS --------------------
 
   async getMedicalProfile(phone) {
+    const cleanPhone = normalizePhone(phone) || normalizePhone(DEFAULT_USER_PHONE);
     const db = this.db;
-    if (!db) return null;
-    try {
-      const user = await db.user.findUnique({
-        where: { phone: normalizePhone(phone) || normalizePhone(DEFAULT_USER_PHONE) },
-        include: { medicalProfile: true },
-      });
-      return user?.medicalProfile || null;
-    } catch (err) {
-      return null;
+    if (db) {
+      try {
+        const user = await db.user.findUnique({
+          where: { phone: cleanPhone },
+          include: { medicalProfile: true },
+        });
+        return user?.medicalProfile || null;
+      } catch (err) {
+        console.warn('[DatabaseService.getMedicalProfile] Fallback:', err.message);
+      }
     }
+    return memoryStore.medicalProfiles.get(cleanPhone) || null;
   }
 
   async upsertMedicalProfile({ phone, uid, bloodGroup, allergies, chronicConditions, primaryPhysician, notes }) {
+    const cleanPhone = normalizePhone(phone) || normalizePhone(DEFAULT_USER_PHONE);
     const db = this.db;
-    if (!db) return { bloodGroup, allergies, chronicConditions, primaryPhysician, notes };
+    if (db) {
+      try {
+        const user = await this.ensureUser({ phone: cleanPhone, uid, role: 'NAVIDOOR_USER' });
+        return await db.medicalProfile.upsert({
+          where: { userId: user.id },
+          update: {
+            ...(bloodGroup !== undefined ? { bloodGroup } : {}),
+            ...(Array.isArray(allergies) ? { allergies } : {}),
+            ...(Array.isArray(chronicConditions) ? { chronicConditions } : {}),
+            ...(primaryPhysician !== undefined ? { primaryPhysician } : {}),
+            ...(notes !== undefined ? { notes } : {}),
+          },
+          create: {
+            userId: user.id,
+            bloodGroup: bloodGroup || null,
+            allergies: Array.isArray(allergies) ? allergies : [],
+            chronicConditions: Array.isArray(chronicConditions) ? chronicConditions : [],
+            primaryPhysician: primaryPhysician || null,
+            notes: notes || null,
+          },
+        });
+      } catch (err) {
+        console.warn('[DatabaseService.upsertMedicalProfile] Fallback:', err.message);
+      }
+    }
 
-    const user = await this.ensureUser({ phone, uid, role: 'NAVIDOOR_USER' });
-    return await db.medicalProfile.upsert({
-      where: { userId: user.id },
-      update: {
-        ...(bloodGroup !== undefined ? { bloodGroup } : {}),
-        ...(Array.isArray(allergies) ? { allergies } : {}),
-        ...(Array.isArray(chronicConditions) ? { chronicConditions } : {}),
-        ...(primaryPhysician !== undefined ? { primaryPhysician } : {}),
-        ...(notes !== undefined ? { notes } : {}),
-      },
-      create: {
-        userId: user.id,
-        bloodGroup: bloodGroup || null,
-        allergies: Array.isArray(allergies) ? allergies : [],
-        chronicConditions: Array.isArray(chronicConditions) ? chronicConditions : [],
-        primaryPhysician: primaryPhysician || null,
-        notes: notes || null,
-      },
-    });
+    const existing = memoryStore.medicalProfiles.get(cleanPhone) || {};
+    const merged = {
+      bloodGroup: bloodGroup !== undefined ? bloodGroup : existing.bloodGroup || null,
+      allergies: Array.isArray(allergies) ? allergies : existing.allergies || [],
+      chronicConditions: Array.isArray(chronicConditions) ? chronicConditions : existing.chronicConditions || [],
+      primaryPhysician: primaryPhysician !== undefined ? primaryPhysician : existing.primaryPhysician || null,
+      notes: notes !== undefined ? notes : existing.notes || null,
+      updatedAt: new Date().toISOString(),
+    };
+    memoryStore.medicalProfiles.set(cleanPhone, merged);
+    return merged;
   }
 
   async listEmergencyContacts(phone) {
+    const cleanPhone = normalizePhone(phone) || normalizePhone(DEFAULT_USER_PHONE);
     const db = this.db;
-    if (!db) return [];
-    const user = await db.user.findUnique({
-      where: { phone: normalizePhone(phone) || normalizePhone(DEFAULT_USER_PHONE) },
-      include: { emergencyContacts: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }] } },
-    });
-    return user?.emergencyContacts || [];
+    if (db) {
+      try {
+        const user = await db.user.findUnique({
+          where: { phone: cleanPhone },
+          include: { emergencyContacts: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }] } },
+        });
+        if (user) {
+          return (user.emergencyContacts || []).map(formatEmergencyContact);
+        }
+      } catch (err) {
+        console.warn('[DatabaseService.listEmergencyContacts] Fallback:', err.message);
+      }
+    }
+    return sortEmergencyContacts(getMemoryContacts(cleanPhone)).map(formatEmergencyContact);
   }
 
   async addEmergencyContact({ phone, uid, name, relation, contactPhone, clientId, isPrimary = false }) {
+    const cleanPhone = normalizePhone(phone) || normalizePhone(DEFAULT_USER_PHONE);
+    const normalizedContactPhone = normalizePhone(contactPhone) || contactPhone;
+    const stableId = /^ec-\d+-[a-z0-9]+$/i.test(clientId || '') ? clientId : undefined;
     const db = this.db;
-    if (!db) {
-      return { id: `ec_${Date.now()}`, name, relation, phone: contactPhone, isPrimary };
+    if (db) {
+      try {
+        const user = await this.ensureUser({ phone: cleanPhone, uid, role: 'NAVIDOOR_USER' });
+        if (isPrimary) {
+          await db.emergencyContact.updateMany({
+            where: { userId: user.id },
+            data: { isPrimary: false },
+          }).catch(() => {});
+        }
+        const created = await db.emergencyContact.create({
+          data: {
+            userId: user.id,
+            name,
+            // Keep the same ID for an offline add followed by a queued removal.
+            ...(stableId ? { id: stableId } : {}),
+            relation: relation || 'Family',
+            phone: normalizedContactPhone,
+            isPrimary: Boolean(isPrimary),
+            telegramAlertsEnabled: true,
+          },
+        });
+        return formatEmergencyContact(created);
+      } catch (err) {
+        console.warn('[DatabaseService.addEmergencyContact] Fallback:', err.message);
+      }
     }
-    const user = await this.ensureUser({ phone, uid, role: 'NAVIDOOR_USER' });
-    return await db.emergencyContact.create({
-      data: {
-        userId: user.id,
-        name,
-        // Keep the same ID for an offline add followed by a queued removal.
-        ...(/^ec-\d+-[a-z0-9]+$/.test(clientId) ? { id: clientId } : {}),
-        relation: relation || 'Family',
-        phone: normalizePhone(contactPhone) || contactPhone,
-        isPrimary: Boolean(isPrimary),
-      },
-    });
+
+    const list = [...getMemoryContacts(cleanPhone)];
+    const existingIdx = stableId ? list.findIndex((c) => c.id === stableId) : -1;
+    if (isPrimary) {
+      for (const c of list) c.isPrimary = false;
+    }
+    const record = {
+      id: stableId || `ec-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      userPhone: cleanPhone,
+      name,
+      relation: relation || 'Family',
+      phone: normalizedContactPhone,
+      isPrimary: Boolean(isPrimary || list.length === 0),
+      telegramChatId: null,
+      telegramUsername: null,
+      telegramFirstName: null,
+      telegramLinkedAt: null,
+      telegramAlertsEnabled: true,
+      createdAt: new Date().toISOString(),
+    };
+    if (existingIdx >= 0) list[existingIdx] = { ...list[existingIdx], ...record };
+    else list.push(record);
+    memoryStore.emergencyContacts.set(cleanPhone, list);
+    return formatEmergencyContact(record);
+  }
+
+  async updateEmergencyContact(id, patch = {}) {
+    if (!id) return null;
+    const {
+      name,
+      relation,
+      contactPhone,
+      phone,
+      isPrimary,
+      telegramAlertsEnabled,
+      unlinkTelegram,
+    } = patch;
+    const normalizedContactPhone = contactPhone !== undefined
+      ? (normalizePhone(contactPhone) || contactPhone)
+      : (phone !== undefined ? (normalizePhone(phone) || phone) : undefined);
+
+    const db = this.db;
+    if (db) {
+      try {
+        const existing = await db.emergencyContact.findUnique({ where: { id } });
+        if (existing) {
+          if (isPrimary === true) {
+            await db.emergencyContact.updateMany({
+              where: { userId: existing.userId, id: { not: id } },
+              data: { isPrimary: false },
+            });
+          }
+          const updated = await db.emergencyContact.update({
+            where: { id },
+            data: {
+              ...(typeof name === 'string' && name.trim() ? { name: name.trim() } : {}),
+              ...(typeof relation === 'string' && relation.trim() ? { relation: relation.trim() } : {}),
+              ...(normalizedContactPhone !== undefined ? { phone: normalizedContactPhone } : {}),
+              ...(typeof isPrimary === 'boolean' ? { isPrimary } : {}),
+              ...(typeof telegramAlertsEnabled === 'boolean' ? { telegramAlertsEnabled } : {}),
+              ...(unlinkTelegram ? {
+                telegramChatId: null,
+                telegramUsername: null,
+                telegramFirstName: null,
+                telegramLinkedAt: null,
+              } : {}),
+            },
+          });
+          return formatEmergencyContact(updated);
+        }
+      } catch (err) {
+        console.warn('[DatabaseService.updateEmergencyContact] Fallback:', err.message);
+      }
+    }
+
+    for (const [phoneKey, list] of memoryStore.emergencyContacts.entries()) {
+      const idx = list.findIndex((c) => c.id === id);
+      if (idx >= 0) {
+        if (isPrimary === true) {
+          for (const item of list) item.isPrimary = false;
+        }
+        const current = list[idx];
+        const updated = {
+          ...current,
+          ...(typeof name === 'string' && name.trim() ? { name: name.trim() } : {}),
+          ...(typeof relation === 'string' && relation.trim() ? { relation: relation.trim() } : {}),
+          ...(normalizedContactPhone !== undefined ? { phone: normalizedContactPhone } : {}),
+          ...(typeof isPrimary === 'boolean' ? { isPrimary } : {}),
+          ...(typeof telegramAlertsEnabled === 'boolean' ? { telegramAlertsEnabled } : {}),
+          ...(unlinkTelegram ? {
+            telegramChatId: null,
+            telegramUsername: null,
+            telegramFirstName: null,
+            telegramLinkedAt: null,
+          } : {}),
+        };
+        list[idx] = updated;
+        memoryStore.emergencyContacts.set(phoneKey, list);
+        return formatEmergencyContact(updated);
+      }
+    }
+    return null;
   }
 
   async deleteEmergencyContact(id) {
     const db = this.db;
-    if (!db) return { deleted: true };
-    await db.emergencyContact.delete({ where: { id } }).catch(() => {});
+    if (db) {
+      await db.emergencyContact.delete({ where: { id } }).catch(() => {});
+    }
+    for (const [phoneKey, list] of memoryStore.emergencyContacts.entries()) {
+      const next = list.filter((c) => c.id !== id);
+      if (next.length !== list.length) {
+        if (next.length > 0 && !next.some((c) => c.isPrimary)) {
+          next[0].isPrimary = true;
+        }
+        memoryStore.emergencyContacts.set(phoneKey, next);
+        break;
+      }
+    }
     return { deleted: true };
+  }
+
+  // -------------------- TELEGRAM SECURE LINKING --------------------
+
+  async createTelegramLinkToken({ userPhone, userUid, userName, contactId, contactName, tokenHash, expiresAt }) {
+    if (!tokenHash || !contactId) throw new Error('tokenHash and contactId are required');
+    const cleanPhone = normalizePhone(userPhone) || normalizePhone(DEFAULT_USER_PHONE);
+    const expDate = expiresAt instanceof Date ? expiresAt : new Date(expiresAt || Date.now() + 10 * 60 * 1000);
+    const db = this.db;
+
+    if (db) {
+      try {
+        const user = await this.ensureUser({ phone: cleanPhone, uid: userUid, name: userName, role: 'NAVIDOOR_USER' });
+        const contact = await db.emergencyContact.findFirst({
+          where: { id: contactId, userId: user.id },
+        });
+        if (!contact) {
+          return { found: false };
+        }
+        await db.telegramLinkToken.updateMany({
+          where: { contactId, status: 'active' },
+          data: { status: 'revoked' },
+        });
+        const record = await db.telegramLinkToken.create({
+          data: {
+            tokenHash,
+            userId: user.id,
+            contactId,
+            contactName: contactName || contact.name || 'Emergency Contact',
+            status: 'active',
+            expiresAt: expDate,
+          },
+        });
+        return { found: true, tokenRecord: record, contact: formatEmergencyContact(contact), userName: user.name };
+      } catch (err) {
+        console.warn('[DatabaseService.createTelegramLinkToken] Fallback:', err.message);
+      }
+    }
+
+    const memContacts = getMemoryContacts(cleanPhone);
+    const memContact = memContacts.find((c) => c.id === contactId);
+    if (!memContact) {
+      return { found: false };
+    }
+    for (const entry of memoryStore.telegramLinkTokens.values()) {
+      if (entry.contactId === contactId && entry.status === 'active') {
+        entry.status = 'revoked';
+      }
+    }
+    const memUser = memoryStore.users.get(cleanPhone);
+    const record = {
+      id: `tg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      tokenHash,
+      userPhone: cleanPhone,
+      userId: memUser?.id || `mem_${cleanPhone}`,
+      userName: userName || memUser?.name || 'NAVIDOOR User',
+      contactId,
+      contactName: contactName || memContact.name || 'Emergency Contact',
+      status: 'active',
+      expiresAt: expDate.toISOString(),
+      createdAt: new Date().toISOString(),
+      usedAt: null,
+    };
+    memoryStore.telegramLinkTokens.set(tokenHash, record);
+    return { found: true, tokenRecord: record, contact: formatEmergencyContact(memContact), userName: record.userName };
+  }
+
+  async consumeTelegramLinkToken({ tokenHash, chatId, username, firstName }) {
+    if (!tokenHash || chatId === undefined || chatId === null) {
+      return { success: false, reason: 'invalid' };
+    }
+    const chatIdStr = String(chatId);
+    const now = new Date();
+    const db = this.db;
+
+    if (db) {
+      try {
+        const tokenRow = await db.telegramLinkToken.findUnique({ where: { tokenHash } });
+        if (tokenRow) {
+          if (tokenRow.status !== 'active') {
+            return { success: false, reason: tokenRow.status === 'revoked' ? 'invalid' : 'used' };
+          }
+          if (new Date(tokenRow.expiresAt).getTime() <= now.getTime()) {
+            await db.telegramLinkToken.update({ where: { id: tokenRow.id }, data: { status: 'expired' } }).catch(() => {});
+            return { success: false, reason: 'expired' };
+          }
+          const contact = await db.emergencyContact.findUnique({
+            where: { id: tokenRow.contactId },
+            include: { user: true },
+          });
+          if (!contact) {
+            return { success: false, reason: 'contact_missing' };
+          }
+          const claimed = await db.telegramLinkToken.updateMany({
+            where: { id: tokenRow.id, status: 'active' },
+            data: { status: 'used', usedAt: now },
+          });
+          if (claimed.count === 0) {
+            return { success: false, reason: 'used' };
+          }
+          const updatedContact = await db.emergencyContact.update({
+            where: { id: contact.id },
+            data: {
+              telegramChatId: chatIdStr,
+              telegramUsername: username || null,
+              telegramFirstName: firstName || null,
+              telegramLinkedAt: now,
+              telegramAlertsEnabled: true,
+            },
+          });
+          return {
+            success: true,
+            contact: formatEmergencyContact(updatedContact),
+            userName: contact.user?.name || 'NAVIDOOR User',
+            userPhone: contact.user?.phone || '',
+          };
+        }
+      } catch (err) {
+        console.warn('[DatabaseService.consumeTelegramLinkToken] Fallback:', err.message);
+      }
+    }
+
+    const memToken = memoryStore.telegramLinkTokens.get(tokenHash);
+    if (!memToken) return { success: false, reason: 'invalid' };
+    if (memToken.status !== 'active') {
+      return { success: false, reason: memToken.status === 'revoked' ? 'invalid' : 'used' };
+    }
+    if (new Date(memToken.expiresAt).getTime() <= now.getTime()) {
+      memToken.status = 'expired';
+      return { success: false, reason: 'expired' };
+    }
+    const list = getMemoryContacts(memToken.userPhone);
+    const contact = list.find((c) => c.id === memToken.contactId);
+    if (!contact) return { success: false, reason: 'contact_missing' };
+
+    memToken.status = 'used';
+    memToken.usedAt = now.toISOString();
+    contact.telegramChatId = chatIdStr;
+    contact.telegramUsername = username || null;
+    contact.telegramFirstName = firstName || null;
+    contact.telegramLinkedAt = now.toISOString();
+    contact.telegramAlertsEnabled = true;
+
+    return {
+      success: true,
+      contact: formatEmergencyContact(contact),
+      userName: memToken.userName || 'NAVIDOOR User',
+      userPhone: memToken.userPhone,
+    };
+  }
+
+  async unlinkTelegramByChatId(chatId) {
+    if (chatId === undefined || chatId === null) return { unlinkedCount: 0, users: [] };
+    const chatIdStr = String(chatId);
+    const db = this.db;
+    if (db) {
+      try {
+        const matches = await db.emergencyContact.findMany({
+          where: { telegramChatId: chatIdStr },
+          include: { user: true },
+        });
+        if (matches.length > 0) {
+          await db.emergencyContact.updateMany({
+            where: { telegramChatId: chatIdStr },
+            data: {
+              telegramChatId: null,
+              telegramUsername: null,
+              telegramFirstName: null,
+              telegramLinkedAt: null,
+            },
+          });
+          return {
+            unlinkedCount: matches.length,
+            users: [...new Set(matches.map((m) => m.user?.name || 'NAVIDOOR User'))],
+          };
+        }
+      } catch (err) {
+        console.warn('[DatabaseService.unlinkTelegramByChatId] Fallback:', err.message);
+      }
+    }
+
+    let unlinkedCount = 0;
+    const users = new Set();
+    for (const [phoneKey, list] of memoryStore.emergencyContacts.entries()) {
+      for (const c of list) {
+        if (String(c.telegramChatId) === chatIdStr) {
+          c.telegramChatId = null;
+          c.telegramUsername = null;
+          c.telegramFirstName = null;
+          c.telegramLinkedAt = null;
+          unlinkedCount++;
+          users.add(memoryStore.users.get(phoneKey)?.name || 'NAVIDOOR User');
+        }
+      }
+    }
+    return { unlinkedCount, users: [...users] };
+  }
+
+  async getLinkedContactsByChatId(chatId) {
+    if (chatId === undefined || chatId === null) return [];
+    const chatIdStr = String(chatId);
+    const db = this.db;
+    if (db) {
+      try {
+        const matches = await db.emergencyContact.findMany({
+          where: { telegramChatId: chatIdStr },
+          include: { user: true },
+        });
+        return matches.map((m) => ({
+          contactName: m.name,
+          userName: m.user?.name || 'NAVIDOOR User',
+          alertsEnabled: m.telegramAlertsEnabled !== false,
+        }));
+      } catch (err) {
+        console.warn('[DatabaseService.getLinkedContactsByChatId] Fallback:', err.message);
+      }
+    }
+
+    const out = [];
+    for (const [phoneKey, list] of memoryStore.emergencyContacts.entries()) {
+      for (const c of list) {
+        if (String(c.telegramChatId) === chatIdStr) {
+          out.push({
+            contactName: c.name,
+            userName: memoryStore.users.get(phoneKey)?.name || 'NAVIDOOR User',
+            alertsEnabled: c.telegramAlertsEnabled !== false,
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * SERVER-SIDE ONLY: Returns user profile, medical ID, and contacts INCLUDING telegramChatId.
+   * Never return this object directly in HTTP responses.
+   */
+  async getUserSafetyProfile({ phone, uid }) {
+    const cleanPhone = normalizePhone(phone) || normalizePhone(DEFAULT_USER_PHONE);
+    const db = this.db;
+    if (db) {
+      try {
+        const user = await db.user.findFirst({
+          where: uid ? { OR: [{ uid }, ...(cleanPhone ? [{ phone: cleanPhone }] : [])] } : { phone: cleanPhone },
+          include: {
+            medicalProfile: true,
+            emergencyContacts: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }] },
+          },
+        });
+        if (user) {
+          return {
+            user: { id: user.id, uid: user.uid, name: user.name, phone: user.phone, languageCode: user.languageCode },
+            medicalProfile: user.medicalProfile || null,
+            contacts: user.emergencyContacts || [],
+          };
+        }
+      } catch (err) {
+        console.warn('[DatabaseService.getUserSafetyProfile] Fallback:', err.message);
+      }
+    }
+
+    const memUser = memoryStore.users.get(cleanPhone) || {
+      id: `mem_${cleanPhone}`,
+      uid: uid || null,
+      name: 'NAVIDOOR User',
+      phone: cleanPhone,
+      languageCode: 'en',
+    };
+    return {
+      user: memUser,
+      medicalProfile: memoryStore.medicalProfiles.get(cleanPhone) || null,
+      contacts: sortEmergencyContacts(getMemoryContacts(cleanPhone)),
+    };
   }
 
   // -------------------- MEDICATIONS & ADHERENCE --------------------
@@ -1022,37 +1484,152 @@ class DatabaseService {
 
   // -------------------- SOS & LOCATION TRACKING --------------------
 
-  async logSosAlert({ phone, uid, latitude, longitude, address }) {
+  async findSosAlertByClientEventId(clientEventId) {
+    if (!clientEventId) return null;
     const db = this.db;
-    if (!db) {
-      const alert = { id: `sos_${Date.now()}`, latitude, longitude, address, status: 'ACTIVE', triggeredAt: new Date().toISOString() };
-      memoryStore.sosAlerts.unshift(alert);
-      return alert;
+    if (db) {
+      try {
+        const found = await db.sosAlert.findUnique({ where: { clientEventId } });
+        if (found) return found;
+      } catch (err) {
+        console.warn('[DatabaseService.findSosAlertByClientEventId] Fallback:', err.message);
+      }
     }
-    try {
-      const user = await this.ensureUser({ phone, uid, role: 'NAVIDOOR_USER' });
-      return await db.sosAlert.create({
-        data: {
-          userId: user.id,
-          latitude: typeof latitude === 'number' ? latitude : null,
-          longitude: typeof longitude === 'number' ? longitude : null,
-          address: address || null,
-          status: 'ACTIVE',
-        },
-      });
-    } catch (err) {
-      console.warn('[DatabaseService.logSosAlert] Non-blocking DB error:', err.message);
-      return null;
-    }
+    return memoryStore.sosAlerts.find((a) => a.clientEventId === clientEventId) || null;
   }
 
-  async resolveSosAlert(id) {
+  async findRecentActiveSos({ phone, uid, windowMs = 30000 }) {
+    const cleanPhone = normalizePhone(phone) || normalizePhone(DEFAULT_USER_PHONE);
+    const cutoff = Date.now() - Math.max(0, Number(windowMs) || 30000);
     const db = this.db;
-    if (!db) return { id, status: 'RESOLVED' };
-    return await db.sosAlert.update({
-      where: { id },
-      data: { status: 'RESOLVED', resolvedAt: new Date() },
-    });
+    if (db) {
+      try {
+        const user = await db.user.findFirst({
+          where: uid ? { OR: [{ uid }, ...(cleanPhone ? [{ phone: cleanPhone }] : [])] } : { phone: cleanPhone },
+        });
+        if (user) {
+          const found = await db.sosAlert.findFirst({
+            where: {
+              userId: user.id,
+              status: 'ACTIVE',
+              triggeredAt: { gte: new Date(cutoff) },
+            },
+            orderBy: { triggeredAt: 'desc' },
+          });
+          if (found) return found;
+        }
+      } catch (err) {
+        console.warn('[DatabaseService.findRecentActiveSos] Fallback:', err.message);
+      }
+    }
+    return memoryStore.sosAlerts.find((a) =>
+      a.status === 'ACTIVE' &&
+      (a.phone === cleanPhone || (uid && a.uid === uid)) &&
+      new Date(a.triggeredAt).getTime() >= cutoff
+    ) || null;
+  }
+
+  async getSosAlertById(id) {
+    if (!id) return null;
+    const db = this.db;
+    if (db) {
+      try {
+        const found = await db.sosAlert.findUnique({ where: { id } });
+        if (found) return found;
+      } catch (err) {
+        console.warn('[DatabaseService.getSosAlertById] Fallback:', err.message);
+      }
+    }
+    return memoryStore.sosAlerts.find((a) => a.id === id) || null;
+  }
+
+  async logSosAlert({ phone, uid, latitude, longitude, address, triggerSource, context, clientEventId, deliveryLog }) {
+    const cleanPhone = normalizePhone(phone) || normalizePhone(DEFAULT_USER_PHONE);
+    const db = this.db;
+    if (db) {
+      try {
+        const user = await this.ensureUser({ phone: cleanPhone, uid, role: 'NAVIDOOR_USER' });
+        const created = await db.sosAlert.create({
+          data: {
+            userId: user.id,
+            latitude: typeof latitude === 'number' ? latitude : null,
+            longitude: typeof longitude === 'number' ? longitude : null,
+            address: address || null,
+            triggerSource: triggerSource || null,
+            context: context || null,
+            clientEventId: clientEventId || null,
+            deliveryLog: deliveryLog ?? undefined,
+            status: 'ACTIVE',
+          },
+        });
+        return created;
+      } catch (err) {
+        console.warn('[DatabaseService.logSosAlert] Fallback:', err.message);
+      }
+    }
+    const alert = {
+      id: `sos_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      phone: cleanPhone,
+      uid: uid || null,
+      latitude: typeof latitude === 'number' ? latitude : null,
+      longitude: typeof longitude === 'number' ? longitude : null,
+      address: address || null,
+      triggerSource: triggerSource || null,
+      context: context || null,
+      clientEventId: clientEventId || null,
+      deliveryLog: deliveryLog || null,
+      status: 'ACTIVE',
+      triggeredAt: new Date().toISOString(),
+      resolvedAt: null,
+      resolvedReason: null,
+    };
+    memoryStore.sosAlerts.unshift(alert);
+    if (memoryStore.sosAlerts.length > 50) memoryStore.sosAlerts.pop();
+    return alert;
+  }
+
+  async updateSosAlertDelivery(id, deliveryLog) {
+    if (!id) return null;
+    const db = this.db;
+    if (db) {
+      try {
+        return await db.sosAlert.update({
+          where: { id },
+          data: { deliveryLog },
+        });
+      } catch (err) {
+        console.warn('[DatabaseService.updateSosAlertDelivery] Fallback:', err.message);
+      }
+    }
+    const alert = memoryStore.sosAlerts.find((a) => a.id === id);
+    if (alert) {
+      alert.deliveryLog = deliveryLog;
+      return alert;
+    }
+    return null;
+  }
+
+  async resolveSosAlert(id, reason = 'resolved') {
+    const db = this.db;
+    const now = new Date();
+    if (db) {
+      try {
+        return await db.sosAlert.update({
+          where: { id },
+          data: { status: 'RESOLVED', resolvedAt: now, resolvedReason: reason || 'resolved' },
+        });
+      } catch (err) {
+        console.warn('[DatabaseService.resolveSosAlert] Fallback:', err.message);
+      }
+    }
+    const alert = memoryStore.sosAlerts.find((a) => a.id === id);
+    if (alert) {
+      alert.status = 'RESOLVED';
+      alert.resolvedAt = now.toISOString();
+      alert.resolvedReason = reason || 'resolved';
+      return alert;
+    }
+    return { id, status: 'RESOLVED', resolvedAt: now.toISOString(), resolvedReason: reason || 'resolved' };
   }
 
   async locationRecipient(connectionId, sender) {

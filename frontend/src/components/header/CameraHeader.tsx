@@ -47,7 +47,7 @@ export const CameraHeader: React.FC = () => {
               style={[styles.sosCircleFab, inline && styles.inlineTarget]}
               onPress={() => {
                 triggerWarningHaptic();
-                triggerSosAlert();
+                triggerSosAlert({ source: 'header_button' });
               }}
               accessibilityLabel="Emergency SOS button"
               accessibilityHint="Triggers an emergency SOS alert"

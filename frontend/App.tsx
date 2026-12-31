@@ -180,7 +180,7 @@ export default function App() {
       } catch (e) { }
 
       if (!store.isSosModalOpen) {
-        store.triggerSosAlert();
+        store.triggerSosAlert({ source: 'triple_tap' });
       }
       return true; // Claim the 3rd tap so child controls under finger don't trigger accidental clicks
     }

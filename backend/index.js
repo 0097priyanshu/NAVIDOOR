@@ -26,6 +26,8 @@ const {
 } = require('./services/medicationScheduleService');
 const { checkDatabaseHealth } = require('./lib/prisma');
 const { setupSocketIO } = require('./services/socketService');
+const { telegramService } = require('./services/telegramService');
+const { createSosAlertService } = require('./services/sosAlertService');
 const { createPlaceSearchHandler, placeSearchService } = require('./services/placeSearchService');
 const { createNearbyFacilitiesHandler, nearbyFacilitiesService } = require('./services/nearbyFacilitiesService');
 const { createRouteHandler, createRoutesHandler, routeService } = require('./services/routeService');
@@ -71,7 +73,12 @@ const io = new Server(server, {
   }
 });
 
-setupSocketIO(io);
+const sosAlertService = createSosAlertService({
+  databaseService,
+  telegramService,
+  io,
+});
+setupSocketIO(io, { sosAlertService });
 
 // 1. Health & fast ping check endpoints
 app.get('/api/ping', (_req, res) => {
@@ -101,6 +108,7 @@ app.get('/api/health', async (req, res) => {
     databaseOnline: dbStatus.online,
     databaseConfigured: dbStatus.configured,
     databaseProvider: dbStatus.provider,
+    telegramConfigured: telegramService.isConfigured(),
   });
 });
 
@@ -670,10 +678,105 @@ app.post('/api/emergency-contacts', async (req, res) => {
   }
 });
 
+app.put('/api/emergency-contacts/:id', async (req, res) => {
+  try {
+    const contact = await databaseService.updateEmergencyContact(req.params.id, req.body || {});
+    if (!contact) return res.status(404).json({ success: false, error: 'Emergency contact not found.' });
+    res.json({ success: true, contact });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 app.delete('/api/emergency-contacts/:id', async (req, res) => {
   try {
     const result = await databaseService.deleteEmergencyContact(req.params.id);
     res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 8.1 Telegram Bot Safety Integration Endpoints (token stays strictly server-side)
+app.get('/api/telegram/status', (_req, res) => {
+  res.json({ success: true, ...telegramService.getPublicStatus() });
+});
+
+app.post('/api/telegram/link-token', async (req, res) => {
+  try {
+    const { phone, uid, userName, contactId, contactName } = req.body || {};
+    if (!contactId) {
+      return res.status(400).json({ success: false, error: 'contactId is required.' });
+    }
+    if (!telegramService.isConfigured()) {
+      return res.status(503).json({
+        success: false,
+        configured: false,
+        code: 'TELEGRAM_NOT_CONFIGURED',
+        error: 'Telegram Bot is not configured on the backend yet. Set TELEGRAM_BOT_TOKEN in backend/.env.',
+      });
+    }
+    const botUsername = await telegramService.resolveBotUsername();
+    if (!botUsername) {
+      return res.status(503).json({
+        success: false,
+        configured: true,
+        code: 'BOT_USERNAME_UNAVAILABLE',
+        error: 'Could not determine Telegram bot username. Check TELEGRAM_BOT_USERNAME or bot token.',
+      });
+    }
+
+    const { rawToken, tokenHash } = telegramService.generateLinkToken();
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+    const created = await databaseService.createTelegramLinkToken({
+      userPhone: phone,
+      userUid: uid,
+      userName,
+      contactId,
+      contactName,
+      tokenHash,
+      expiresAt,
+    });
+    if (!created.found) {
+      return res.status(404).json({ success: false, error: 'Save this emergency contact before linking Telegram.' });
+    }
+
+    const deepLink = telegramService.buildDeepLink(botUsername, rawToken);
+    res.json({
+      success: true,
+      configured: true,
+      botUsername,
+      contactId,
+      deepLink,
+      expiresAt: expiresAt.toISOString(),
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/telegram/webhook', async (req, res) => {
+  try {
+    const secretHeader = req.get('x-telegram-bot-api-secret-token');
+    if (!telegramService.verifyWebhookSecret(secretHeader)) {
+      return res.status(401).json({ ok: false, error: 'Invalid webhook secret.' });
+    }
+    const result = await telegramService.handleIncomingUpdate(req.body, { databaseService });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    console.warn('[API /api/telegram/webhook Error]:', err.message);
+    res.status(200).json({ ok: true });
+  }
+});
+
+app.post('/api/telegram/test-alert', async (req, res) => {
+  try {
+    const result = await sosAlertService.sendTestAlert(req.body || {});
+    if (!result.success) {
+      const status = result.code === 'RATE_LIMITED' ? 429 : result.code === 'TELEGRAM_NOT_CONFIGURED' ? 503 : 400;
+      return res.status(status).json(result);
+    }
+    res.json(result);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -766,16 +869,31 @@ app.get('/api/history', async (req, res) => {
   }
 });
 
+app.post('/api/medicines/reminder-alert', async (req, res) => {
+  try {
+    const result = await sosAlertService.sendMedicineReminderAlert(req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 app.post('/api/sos', async (req, res) => {
   try {
-    const alert = await databaseService.logSosAlert(req.body || {});
-    io.emit('emergency:broadcast', {
-      alertType: 'SOS_TRIGGERED',
-      phone: req.body?.phone || 'Unknown User',
-      location: req.body?.address || 'Live GPS',
-      timestamp: new Date().toISOString(),
-    });
-    res.json({ success: true, alert });
+    const result = await sosAlertService.triggerSos(req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/sos/:id/location', async (req, res) => {
+  try {
+    const result = await sosAlertService.updateSosLocation(req.params.id, req.body || {});
+    if (!result.success) {
+      return res.status(400).json(result);
+    }
+    res.json(result);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -783,8 +901,8 @@ app.post('/api/sos', async (req, res) => {
 
 app.post('/api/sos/:id/resolve', async (req, res) => {
   try {
-    const alert = await databaseService.resolveSosAlert(req.params.id);
-    res.json({ success: true, alert });
+    const result = await sosAlertService.resolveSos(req.params.id, req.body || {});
+    res.json(result);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -801,9 +919,11 @@ app.post('/api/location', async (req, res) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[NAVIDOOR Node.js + Express.js + Socket.IO Backend] Server running on http://0.0.0.0:${PORT} (LAN accessible)`);
+  telegramService.startPollingIfEnabled({ databaseService });
 });
 
 const shutdownVisionServices = () => {
+  telegramService.stopPolling();
   yoloClientService.stopServer();
   ocrClientService.stopServer();
   process.exit(0);

@@ -59,3 +59,59 @@ export function whatsappUrl(name: string, contact: EmergencyContact, fix: Safety
   ].join('\n');
   return `https://wa.me/${number}?text=${encodeURIComponent(message)}`;
 }
+
+export function emergencyWhatsappUrl({
+  userName,
+  userPhone,
+  contact,
+  fix,
+  address,
+  context,
+  triggerSource,
+  medicalProfile,
+  timestamp,
+}: {
+  userName: string;
+  userPhone?: string;
+  contact: EmergencyContact;
+  fix?: SafetyFix | null;
+  address?: string | null;
+  context?: string;
+  triggerSource?: string;
+  medicalProfile?: MedicalProfileInfo | null;
+  timestamp?: string;
+}) {
+  const number = contactNumber(contact.phone);
+  if (!number) return null;
+
+  const hasValidCoords = !!fix && Number.isFinite(fix.lat) && Number.isFinite(fix.lon) &&
+    Math.abs(fix.lat) <= 90 && Math.abs(fix.lon) <= 180 && (fix.lat !== 0 || fix.lon !== 0);
+
+  const lines = [
+    'EMERGENCY SOS ALERT - NAVIDOOR',
+    `User: ${userName.trim() || 'NAVIDOOR User'}`,
+    ...(userPhone?.trim() ? [`Phone: ${userPhone.trim()}`] : []),
+    ...(triggerSource ? [`Trigger: ${triggerSource.replace(/_/g, ' ')}`] : []),
+    ...(context?.trim() ? [`Context: ${context.trim()}`] : []),
+  ];
+
+  if (medicalProfile?.bloodGroup?.trim()) {
+    lines.push(`Blood Group: ${medicalProfile.bloodGroup.trim()}`);
+  }
+  if (medicalProfile?.allergies?.length) {
+    lines.push(`Allergies: ${medicalProfile.allergies.join(', ')}`);
+  }
+
+  if (hasValidCoords && fix) {
+    lines.push(`GPS: ${fix.lat.toFixed(6)}, ${fix.lon.toFixed(6)}`);
+    if (address?.trim()) lines.push(`Area: ${address.trim()}`);
+    lines.push(`Google Maps: https://maps.google.com/?q=${fix.lat},${fix.lon}`);
+  } else {
+    lines.push('GPS: Location unavailable at trigger time');
+  }
+
+  lines.push(`Time: ${timestamp ? new Date(timestamp).toLocaleString() : new Date().toLocaleString()}`);
+  lines.push('Please contact me or emergency services immediately.');
+
+  return `https://wa.me/${number}?text=${encodeURIComponent(lines.join('\n'))}`;
+}

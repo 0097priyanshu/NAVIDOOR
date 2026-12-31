@@ -1,12 +1,25 @@
 import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Linking, Modal, useColorScheme } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { Phone, ShieldAlert, Mic } from 'lucide-react-native';
+import { Phone, ShieldAlert, Mic, MessageCircle, Settings } from 'lucide-react-native';
 import { useNavidoorStore } from '../../../store/useNavidoorStore';
+import { emergencyWhatsappUrl } from '../../../services/profile';
 import { voiceRecordingService } from '../../../services/voiceRecordingService';
 
 export const EmergencyPanel = () => {
-  const { emergencyContacts, speak, setVoiceState, activeLanguageCode, appearance } = useNavidoorStore();
+  const {
+    emergencyContacts,
+    userName,
+    userPhone,
+    medicalProfile,
+    liveUserPosition,
+    liveUserAddress,
+    setActiveMode,
+    speak,
+    setVoiceState,
+    activeLanguageCode,
+    appearance,
+  } = useNavidoorStore();
   const scheme = useColorScheme();
   const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
   const [callingContact, setCallingContact] = React.useState<{ name: string, phone: string } | null>(null);
@@ -97,21 +110,59 @@ export const EmergencyPanel = () => {
       </TouchableOpacity>
 
       {emergencyContacts.map(contact => (
-        <TouchableOpacity 
-          key={contact.id} 
-          style={styles.contactBtn}
-          onPress={() => initiateCallConfirm(contact.name, contact.phone)}
-          accessibilityLabel={`Call ${contact.name}`}
-        >
-          <View style={styles.contactInfo}>
-            <Text style={styles.contactName}>{contact.name} ({contact.relation})</Text>
-            <Text style={styles.contactPhone}>{contact.phone}</Text>
-          </View>
-          <View style={styles.callIconBox}>
-            <Phone size={20} color="#FFFFFF" />
-          </View>
-        </TouchableOpacity>
+        <View key={contact.id} style={styles.contactRow}>
+          <TouchableOpacity 
+            style={[styles.contactBtn, { flex: 1, marginBottom: 0 }]}
+            onPress={() => initiateCallConfirm(contact.name, contact.phone)}
+            accessibilityLabel={`Call ${contact.name}`}
+          >
+            <View style={styles.contactInfo}>
+              <Text style={styles.contactName}>
+                {contact.name} ({contact.relation}){contact.telegramLinked ? ' · Telegram ✓' : ''}
+              </Text>
+              <Text style={styles.contactPhone}>{contact.phone}</Text>
+            </View>
+            <View style={styles.callIconBox}>
+              <Phone size={20} color="#FFFFFF" />
+            </View>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.waFallbackIconBtn}
+            onPress={() => {
+              const url = emergencyWhatsappUrl({
+                userName,
+                userPhone,
+                contact,
+                fix: liveUserPosition
+                  ? { lat: liveUserPosition.lat, lon: liveUserPosition.lon, timestamp: liveUserPosition.timestamp }
+                  : null,
+                address: liveUserAddress,
+                triggerSource: 'emergency_panel',
+                medicalProfile,
+              });
+              if (url) {
+                Linking.openURL(url).catch(() => speak(`Could not open WhatsApp for ${contact.name}.`));
+              }
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={`Send WhatsApp SOS to ${contact.name}`}
+          >
+            <MessageCircle size={20} color="#FFFFFF" />
+          </TouchableOpacity>
+        </View>
       ))}
+
+      <TouchableOpacity
+        style={styles.manageBtn}
+        onPress={() => setActiveMode('settings')}
+        accessibilityRole="button"
+        accessibilityLabel="Manage emergency contacts and Telegram linking in Settings"
+      >
+        <Settings size={16} color={dark ? '#A7F3D0' : '#153E35'} />
+        <Text style={[styles.manageBtnText, dark && styles.textDark]}>
+          Manage Contacts & Telegram in Settings
+        </Text>
+      </TouchableOpacity>
 
       {/* CONFIRMATION MODAL */}
       <Modal visible={!!callingContact} transparent animationType="fade">
@@ -218,6 +269,34 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.2)',
     padding: 10,
     borderRadius: 20,
+  },
+  contactRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 8,
+    marginBottom: 10,
+  },
+  waFallbackIconBtn: {
+    backgroundColor: '#16A34A',
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  manageBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 12,
+    borderRadius: 14,
+    backgroundColor: '#E4ECE2',
+    marginTop: 4,
+  },
+  manageBtnText: {
+    color: '#153E35',
+    fontSize: 13,
+    fontWeight: '800',
   },
   voiceCommandBtn: {
     flexDirection: 'row',
