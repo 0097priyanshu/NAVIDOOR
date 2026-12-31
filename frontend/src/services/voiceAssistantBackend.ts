@@ -184,7 +184,7 @@ export async function queryAIAssistant(query: string, language: SupportedLanguag
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, language, context, sessionId: VOICE_SESSION_ID })
-  }, 13000);
+  }, 18000);
 
   if (!res.ok) {
     throw new Error('Assistant unavailable');
@@ -262,26 +262,12 @@ export async function requestWhisperSTT(audioBlob: Blob | null, languageCode: Su
   }
 }
 
-// AI4Bharat IndicF5 Neural TTS: calls backend /api/tts and returns raw audio ArrayBuffer
-export async function requestIndicF5TTS(text: string, languageCode: SupportedLanguageCode = 'en'): Promise<ArrayBuffer | null> {
-  try {
-    const baseUrl = await discoverBackendUrl();
-    const res = await fetchWithTimeout(`${baseUrl}/api/tts`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, language: languageCode })
-    }, 15000);
-    
-    if (!res.ok) {
-      console.warn('[VoiceAssistantBackend] /api/tts response status:', res.status);
-      return null;
-    }
-    const audioBuffer = await res.arrayBuffer();
-    console.log(`[VoiceAssistantBackend] IndicF5 TTS audio received: ${audioBuffer.byteLength} bytes`);
-    return audioBuffer;
-  } catch (err) {
-    console.warn('[VoiceAssistantBackend] requestIndicF5TTS error:', err);
-    return null;
-  }
+export async function requestVoiceAudio(text: string, language: SupportedLanguageCode): Promise<string | null> {
+  const baseUrl = await discoverBackendUrl();
+  const response = await fetchWithTimeout(`${baseUrl}/api/tts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, language, format: 'base64' }),
+  }, 5500);
+  return response.ok ? (await response.json()).audio || null : null;
 }
-

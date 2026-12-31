@@ -22,7 +22,7 @@ import {
 import { ocrVisionService } from '../services/ocrVisionService';
 import { splitIntoReadableChunks } from '../services/ocrReaderHelper';
 import { offlineSyncService } from '../services/offlineSyncService';
-import { speakAnnouncement, isCriticalSpeechActive, stopSpeech, playObstacleBeep, unlockWebSpeech, playBase64Audio } from '../utils/speechUtils';
+import { speakAnnouncement, isCriticalSpeechActive, stopSpeech, playObstacleBeep, unlockWebSpeech } from '../utils/speechUtils';
 import { getTranslation, recordingFailure, voiceMessages } from '../utils/translations';
 import { parseEmergencyCommand, voiceCommandProcessor } from '../services/voiceCommandProcessor';
 import { voiceSearchService } from '../services/voiceSearchService';
@@ -2099,7 +2099,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
           } catch (e) {}
         }
         if (mode === 'deep' && ocrResult.audioBase64) {
-          await playBase64Audio(ocrResult.audioBase64, announcement, {
+          await speakAnnouncement(announcement, {
+            audioBase64: ocrResult.audioBase64,
             rate: get().speechRate,
             interrupt: true,
             languageCode: get().activeLanguageCode,
