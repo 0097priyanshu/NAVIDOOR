@@ -11,6 +11,8 @@ import {
   MedicineDoseSlot,
   MedicineInfo, 
   EmergencyContact,
+  ActiveSosSession,
+  SosTriggerSource,
   ContextInsight,
   SupportedLanguageCode,
   OCRCategory,
@@ -20,6 +22,12 @@ import {
   OcrHistoryEntry
 } from '../types';
 import { ocrVisionService } from '../services/ocrVisionService';
+import {
+  dispatchSosAlertRemote,
+  fetchEmergencyContactsRemote,
+  resolveSosAlertRemote,
+  sendSosLocationUpdateRemote,
+} from '../services/safetyAlertService';
 import { splitIntoReadableChunks } from '../services/ocrReaderHelper';
 import { offlineSyncService } from '../services/offlineSyncService';
 import { speakAnnouncement, isCriticalSpeechActive, stopSpeech, playObstacleBeep, unlockWebSpeech } from '../utils/speechUtils';
@@ -243,6 +251,8 @@ interface NavidoorState {
   detectedMedicine: MedicineInfo | null;
   medicineVoiceRemindersEnabled: boolean;
   toggleMedicineVoiceReminders: () => void;
+  medicineTelegramAlertsEnabled: boolean;
+  toggleMedicineTelegramAlerts: () => void;
   activeMedicineReminder: MedicineDoseSlot | null;
   setActiveMedicineReminder: (slot: MedicineDoseSlot | null) => void;
   isLoadingMedicines: boolean;
@@ -286,8 +296,15 @@ interface NavidoorState {
   suppressGlobalSosTaps: (ms?: number) => void;
   emergencyContacts: EmergencyContact[];
   addEmergencyContact: (contact: Omit<EmergencyContact, 'id'>) => void;
+  updateEmergencyContact: (id: string, patch: Partial<EmergencyContact> & { unlinkTelegram?: boolean }) => void;
+  setPrimaryEmergencyContact: (id: string) => void;
+  refreshEmergencyContacts: () => Promise<EmergencyContact[] | null>;
   deleteEmergencyContact: (id: string) => void;
-  triggerSosAlert: () => void;
+  activeSosSession: ActiveSosSession | null;
+  triggerSosAlert: (options?: { source?: SosTriggerSource; context?: string }) => void;
+  dispatchActiveSos: (overrides?: { fix?: { lat: number; lon: number; accuracy?: number | null; timestamp: number } | null; address?: string | null; context?: string }) => Promise<void>;
+  updateActiveSosLocation: (fix: { lat: number; lon: number; accuracy?: number | null; timestamp: number; speed?: number | null }, address?: string | null) => Promise<void>;
+  resolveActiveSos: (reason?: 'cancelled' | 'false_alarm' | 'resolved') => Promise<void>;
   callPrimaryEmergencyContact: () => void;
 
   isFamilyCompanionOpen: boolean;
@@ -366,6 +383,7 @@ const snapshotFromState = (s: any) => ({
   themeMode: s.themeMode,
   fontScale: s.fontScale,
   speechRate: s.speechRate,
+  medicineTelegramAlertsEnabled: s.medicineTelegramAlertsEnabled,
   medicalProfile: s.medicalProfile,
   emergencyContacts: s.emergencyContacts,
   medicines: s.medicines,
@@ -824,7 +842,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     }
     if (emergencyCommand) {
       set({ voiceSearchForNavigationPending: false });
-      if (emergencyCommand.action === 'triggerSosAlert') get().triggerSosAlert();
+      if (emergencyCommand.action === 'triggerSosAlert') get().triggerSosAlert({ source: 'voice_command', context: cleanInput });
       else if (emergencyCommand.action === 'openSosModal') get().setSosModalOpen(true);
       return;
     }
@@ -1092,7 +1110,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
         const fallback = activeLang === 'mr' ? 'नेव्हिडूर सिस्टीम सज्ज आहे.' : (activeLang === 'hi' ? 'नेवीडूर सिस्टम तैयार है।' : 'Navidoor assist is ready.');
         get().speak(last || fallback, true);
       } else if (parsed.action === 'triggerSosAlert') {
-        get().triggerSosAlert();
+        get().triggerSosAlert({ source: 'voice_command', context: cleanInput });
       } else if (parsed.action === 'toggleSpatialAudio') {
         get().toggleSpatialAudio();
       } else if (parsed.action === 'voiceSearch') {
@@ -1183,7 +1201,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
         } else if (intent.action === 'cyclePrevMode') {
           get().cyclePrevMode();
         } else if (intent.action === 'triggerSosAlert') {
-          get().triggerSosAlert();
+          get().triggerSosAlert({ source: 'voice_command', context: cleanInput });
         } else if ((intent as any).action === 'callFamily') {
           get().callPrimaryEmergencyContact();
         } else if (intent.action === 'toggleTorch') {
@@ -2176,6 +2194,17 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     announceForScreenReader(msg);
     void get().speak(msg);
   },
+  medicineTelegramAlertsEnabled: true,
+  toggleMedicineTelegramAlerts: () => {
+    const next = !get().medicineTelegramAlertsEnabled;
+    set({ medicineTelegramAlertsEnabled: next });
+    offlineSyncService.saveLocalSnapshot(snapshotFromState(get())).catch(() => {});
+    const msg = next
+      ? 'Telegram medicine reminders enabled for linked contacts.'
+      : 'Telegram medicine reminders paused.';
+    announceForScreenReader(msg);
+    void get().speak(msg);
+  },
   activeMedicineReminder: null,
   setActiveMedicineReminder: (slot) => set({ activeMedicineReminder: slot }),
   isLoadingMedicines: false,
@@ -2441,6 +2470,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
           themeMode: cached.themeMode || state.themeMode,
           fontScale: cached.fontScale || state.fontScale,
           speechRate: typeof cached.speechRate === 'number' ? cached.speechRate : state.speechRate,
+          medicineTelegramAlertsEnabled: cached.medicineTelegramAlertsEnabled ?? state.medicineTelegramAlertsEnabled,
           medicalProfile: cached.medicalProfile || state.medicalProfile,
           emergencyContacts: primaryFirst(cached.emergencyContacts ?? state.emergencyContacts),
           medicines: cached.medicines?.length ? cached.medicines : state.medicines,
@@ -2646,7 +2676,14 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     const phone = cleanPhone(contact.phone);
     if (!phone || !contact.name.trim() || contacts.some(c => contactNumber(c.phone) === contactNumber(phone))) return;
     const id = `ec-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const newContact = { ...contact, phone, id, isPrimary: contacts.length === 0 };
+    const newContact: EmergencyContact = {
+      ...contact,
+      phone,
+      id,
+      isPrimary: contacts.length === 0,
+      telegramLinked: false,
+      telegramAlertsEnabled: true,
+    };
     set({ emergencyContacts: [...contacts, newContact] });
     saveProfile(false);
     if (get().userPhone) void offlineSyncService.sendOrQueue('POST', '/api/emergency-contacts', {
@@ -2654,16 +2691,86 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       contactPhone: phone, isPrimary: newContact.isPrimary,
     }).catch(() => {});
   },
+  updateEmergencyContact: (id, patch) => {
+    const { unlinkTelegram, ...fields } = patch;
+    set((state) => {
+      const updatedList = state.emergencyContacts.map((c) => {
+        if (c.id !== id) return fields.isPrimary ? { ...c, isPrimary: false } : c;
+        return {
+          ...c,
+          ...fields,
+          ...(unlinkTelegram ? {
+            telegramLinked: false,
+            telegramUsername: null,
+            telegramFirstName: null,
+            telegramLinkedAt: null,
+          } : {}),
+        };
+      });
+      return { emergencyContacts: primaryFirst(updatedList) };
+    });
+    saveProfile(false);
+    if (get().userPhone) {
+      void offlineSyncService.sendOrQueue('PUT', `/api/emergency-contacts/${encodeURIComponent(id)}`, {
+        ...(fields.name !== undefined ? { name: fields.name } : {}),
+        ...(fields.relation !== undefined ? { relation: fields.relation } : {}),
+        ...(fields.phone !== undefined ? { contactPhone: cleanPhone(fields.phone) || fields.phone } : {}),
+        ...(fields.isPrimary !== undefined ? { isPrimary: fields.isPrimary } : {}),
+        ...(fields.telegramAlertsEnabled !== undefined ? { telegramAlertsEnabled: fields.telegramAlertsEnabled } : {}),
+        ...(unlinkTelegram ? { unlinkTelegram: true } : {}),
+      }).catch(() => {});
+    }
+  },
+  setPrimaryEmergencyContact: (id) => {
+    get().updateEmergencyContact(id, { isPrimary: true });
+  },
+  refreshEmergencyContacts: async () => {
+    const phone = get().userPhone;
+    if (!phone) return null;
+    const remote = await fetchEmergencyContactsRemote(phone);
+    if (!remote) return null;
+    if (remote.length > 0 || get().emergencyContacts.length === 0) {
+      set({ emergencyContacts: primaryFirst(remote) });
+      saveProfile(false);
+    }
+    return remote;
+  },
   deleteEmergencyContact: (id) => {
     set((state) => ({ emergencyContacts: primaryFirst(state.emergencyContacts.filter(c => c.id !== id)) }));
     saveProfile(false);
     if (get().userPhone) void offlineSyncService.sendOrQueue('DELETE', `/api/emergency-contacts/${encodeURIComponent(id)}`).catch(() => {});
   },
-  triggerSosAlert: () => {
+  activeSosSession: null,
+  triggerSosAlert: (options = {}) => {
     if (get().userRole === 'undecided') {
       set({ userRole: 'navidoor_user' });
     }
-    set({ isSosModalOpen: true });
+    const existing = get().activeSosSession;
+    // Prevent duplicate SOS sessions if user triggers repeatedly while modal is open
+    if (get().isSosModalOpen && existing) {
+      return;
+    }
+
+    const clientEventId = `sos_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const livePos = get().liveUserPosition;
+    const hasFreshPos = livePos && Date.now() - livePos.timestamp <= maxLocationAgeMs && (livePos.lat !== 0 || livePos.lon !== 0);
+    const session: ActiveSosSession = {
+      clientEventId,
+      alertId: null,
+      triggerSource: options.source || 'manual',
+      context: options.context,
+      triggeredAt: new Date().toISOString(),
+      dispatched: false,
+      liveTrackingActive: false,
+      lastFix: hasFreshPos
+        ? { lat: livePos.lat, lon: livePos.lon, accuracy: livePos.accuracy, timestamp: livePos.timestamp }
+        : null,
+      lastAddress: hasFreshPos ? get().liveUserAddress : null,
+      lastLocationSentAt: null,
+      delivery: { status: 'pending' },
+    };
+
+    set({ isSosModalOpen: true, activeSosSession: session });
     cancelVoiceInput();
     const message = voiceMessages(get().activeLanguageCode).sos;
     set({ lastAnnouncement: message });
@@ -2671,13 +2778,110 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       continuousVisionManager.enqueueEmergencyPrompt(message);
     }).catch(() => speakAnnouncement(message, { languageCode: get().activeLanguageCode, critical: true }));
     playObstacleBeep(1200, 400);
-    try {
-      socketClient.emitEmergencySOS('Emergency SOS · Location not attached');
-    } catch (e) {}
-    offlineSyncService.sendOrQueue('POST', '/api/sos', {
+  },
+  dispatchActiveSos: async (overrides = {}) => {
+    const current = get().activeSosSession;
+    if (!current || current.dispatched || current.delivery.status === 'sending') {
+      return;
+    }
+
+    const fix = overrides.fix !== undefined ? overrides.fix : current.lastFix;
+    const address = overrides.address !== undefined ? overrides.address : current.lastAddress;
+    const context = overrides.context !== undefined ? overrides.context : current.context;
+
+    set({
+      activeSosSession: {
+        ...current,
+        lastFix: fix || current.lastFix,
+        lastAddress: address || current.lastAddress,
+        context,
+        delivery: { ...current.delivery, status: 'sending' },
+      },
+    });
+
+    const destination = get().navigationState?.selectedPlace?.name || undefined;
+    const payload = {
+      clientEventId: current.clientEventId,
       phone: get().userPhone,
-      address: 'Emergency SOS · Location not attached',
-    }).catch(() => {});
+      userName: get().userName,
+      triggerSource: current.triggerSource,
+      context: context || (destination ? `Navigating to ${destination}` : undefined),
+      destination,
+      ...(fix ? { latitude: fix.lat, longitude: fix.lon, accuracy: fix.accuracy ?? undefined } : {}),
+      ...(address ? { address } : {}),
+      timestamp: current.triggeredAt,
+      medicalProfile: get().medicalProfile,
+    };
+
+    // Real-time socket emission carries the same clientEventId so backend strictly deduplicates
+    try {
+      socketClient.emitEmergencySOS({
+        ...payload,
+        location: address || (fix ? `${fix.lat.toFixed(5)}, ${fix.lon.toFixed(5)}` : 'Location unavailable'),
+      });
+    } catch {}
+
+    const result = await dispatchSosAlertRemote(payload);
+    const latest = get().activeSosSession;
+    if (!latest || latest.clientEventId !== current.clientEventId) return;
+
+    const delivery = result.delivery || {
+      status: result.success ? 'sent' : 'offline',
+      error: result.error || null,
+    };
+
+    set({
+      activeSosSession: {
+        ...latest,
+        alertId: result.alert?.id || latest.alertId,
+        dispatched: true,
+        liveTrackingActive: Boolean(result.alert?.id && result.delivery?.telegramConfigured),
+        delivery: {
+          ...delivery,
+          status: delivery.status || (result.success ? 'sent' : 'failed'),
+        },
+      },
+    });
+  },
+  updateActiveSosLocation: async (fix, address = null) => {
+    const current = get().activeSosSession;
+    if (!current || !fix || (!fix.lat && !fix.lon)) return;
+
+    const now = Date.now();
+    // Always store the freshest fix locally for WhatsApp fallback & UI display
+    set({
+      activeSosSession: {
+        ...current,
+        lastFix: { lat: fix.lat, lon: fix.lon, accuracy: fix.accuracy, timestamp: fix.timestamp },
+        lastAddress: address || current.lastAddress,
+      },
+    });
+
+    if (!current.dispatched || !current.alertId) return;
+    if (current.lastLocationSentAt && now - current.lastLocationSentAt < 6000) return;
+
+    set({
+      activeSosSession: {
+        ...get().activeSosSession!,
+        lastLocationSentAt: now,
+      },
+    });
+
+    await sendSosLocationUpdateRemote(current.alertId, {
+      phone: get().userPhone,
+      latitude: fix.lat,
+      longitude: fix.lon,
+      accuracy: fix.accuracy ?? undefined,
+      address: address || current.lastAddress,
+      speed: fix.speed ?? undefined,
+    });
+  },
+  resolveActiveSos: async (reason = 'cancelled') => {
+    const current = get().activeSosSession;
+    set({ isSosModalOpen: false, activeSosSession: null });
+    if (current?.dispatched && current.alertId) {
+      await resolveSosAlertRemote(current.alertId, reason);
+    }
   },
   callPrimaryEmergencyContact: () => {
     const contacts = get().emergencyContacts || [];

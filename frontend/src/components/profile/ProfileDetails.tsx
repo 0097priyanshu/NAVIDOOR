@@ -152,6 +152,11 @@ export function ProfileDetails({ theme, detail, contactId, back, done }: {
       {detail === 'contact' && contact && <>
         <Text style={s.title}>{contact.name}</Text>
         <Text selectable style={s.label}>{contact.relation} · {contact.phone}</Text>
+        <Text style={[s.small, { color: contact.telegramLinked ? c.green : c.muted }]}>
+          {contact.telegramLinked
+            ? `Telegram Linked${contact.telegramUsername ? ` (@${contact.telegramUsername})` : ''}`
+            : 'Telegram not linked · Link in Settings → Emergency Contacts'}
+        </Text>
         {remove ? <>
           <Text style={s.value}>Remove this contact from your Safety ID?</Text>
           <TouchableOpacity style={[s.button, s.danger]} accessibilityRole="button" onPress={() => {
@@ -180,7 +185,7 @@ export function ProfileDetails({ theme, detail, contactId, back, done }: {
         <Text style={s.label}>You can also triple-tap anywhere to trigger SOS immediately. Delivery depends on connectivity.</Text>
         <TouchableOpacity accessibilityRole="button" style={[s.button, s.danger]} onPress={() => {
           back();
-          state.triggerSosAlert();
+          state.triggerSosAlert({ source: 'profile_button' });
         }}><Text style={[s.actionText, { color: c.red }]}>Trigger emergency SOS</Text></TouchableOpacity>
       </>}
       {!!error && <Text accessibilityRole="alert" style={[s.label, { color: c.red }]}>{error}</Text>}

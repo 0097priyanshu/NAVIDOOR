@@ -385,7 +385,7 @@ export const HomeDashboard: React.FC = () => {
         {/* 6. EMERGENCY SOS ACTION BAR */}
         <TouchableOpacity
           style={[styles.emergencyBar, styles.sosBar]}
-          onPress={triggerSosAlert}
+          onPress={() => triggerSosAlert({ source: 'home_button' })}
           activeOpacity={0.88}
           accessibilityLabel="Emergency SOS"
           accessibilityHint="Triggers an emergency SOS alert"

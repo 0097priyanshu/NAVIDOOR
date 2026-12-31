@@ -116,6 +116,54 @@ export interface EmergencyContact {
   relation: string;
   phone: string;
   isPrimary?: boolean;
+  telegramLinked?: boolean;
+  telegramUsername?: string | null;
+  telegramFirstName?: string | null;
+  telegramLinkedAt?: string | null;
+  telegramAlertsEnabled?: boolean;
+}
+
+export type SosTriggerSource =
+  | 'home_button'
+  | 'header_button'
+  | 'triple_tap'
+  | 'voice_command'
+  | 'profile_button'
+  | 'manual';
+
+export interface SosDeliveryRecipient {
+  contactId: string;
+  name: string;
+  sent: boolean;
+  error?: string | null;
+  liveTracking?: boolean;
+}
+
+export interface SosDeliverySummary {
+  status: 'pending' | 'sending' | 'sent' | 'partial' | 'no_linked_contacts' | 'unconfigured' | 'failed' | 'offline';
+  telegramConfigured?: boolean;
+  linkedContactCount?: number;
+  disabledContactCount?: number;
+  sentCount?: number;
+  failedCount?: number;
+  sentAt?: string;
+  mapsUrl?: string | null;
+  recipients?: SosDeliveryRecipient[];
+  error?: string | null;
+}
+
+export interface ActiveSosSession {
+  clientEventId: string;
+  alertId: string | null;
+  triggerSource: SosTriggerSource;
+  context?: string;
+  triggeredAt: string;
+  dispatched: boolean;
+  liveTrackingActive: boolean;
+  lastFix: { lat: number; lon: number; accuracy?: number | null; timestamp: number } | null;
+  lastAddress: string | null;
+  lastLocationSentAt: number | null;
+  delivery: SosDeliverySummary;
 }
 
 export type SupportedLanguageCode = 

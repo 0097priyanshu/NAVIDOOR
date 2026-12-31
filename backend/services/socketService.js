@@ -3,7 +3,8 @@ const aiAssistantService = require('./aiAssistantService');
 const translationService = require('./translationService');
 const databaseService = require('./databaseService');
 
-function setupSocketIO(io) {
+function setupSocketIO(io, options = {}) {
+  const { sosAlertService = null } = options;
   io.phoneSockets = {};
   io.socketPhones = {};
 
@@ -74,11 +75,31 @@ function setupSocketIO(io) {
       }
     });
 
-    // 3. Real-Time Emergency SOS Broadcast Channel
-    socket.on('emergency:sos', (data) => {
+    // 3. Real-Time Emergency SOS Broadcast Channel (deduplicated through sosAlertService when wired)
+    socket.on('emergency:sos', async (data) => {
       console.log(`[Socket.IO] EMERGENCY SOS ALERT from ${socket.id}:`, data);
-      
       const phone = io.socketPhones[socket.id] || data?.phone || 'Unknown User';
+
+      if (sosAlertService) {
+        try {
+          await sosAlertService.triggerSos({
+            phone,
+            uid: data?.uid,
+            userName: data?.userName,
+            latitude: typeof data?.latitude === 'number' ? data.latitude : undefined,
+            longitude: typeof data?.longitude === 'number' ? data.longitude : undefined,
+            accuracy: typeof data?.accuracy === 'number' ? data.accuracy : undefined,
+            address: typeof data?.location === 'string' ? data.location : data?.address,
+            triggerSource: data?.triggerSource || 'socket',
+            context: data?.context,
+            clientEventId: data?.clientEventId,
+          });
+        } catch (err) {
+          console.warn('[Socket.IO emergency:sos] Dispatch error:', err.message);
+        }
+        return;
+      }
+
       io.emit('emergency:broadcast', {
         alertType: 'SOS_TRIGGERED',
         socketId: socket.id,
@@ -93,6 +114,7 @@ function setupSocketIO(io) {
         latitude: typeof data?.latitude === 'number' ? data.latitude : undefined,
         longitude: typeof data?.longitude === 'number' ? data.longitude : undefined,
         address: typeof data?.location === 'string' ? data.location : data?.address,
+        clientEventId: data?.clientEventId,
       }).catch(() => {});
     });
 

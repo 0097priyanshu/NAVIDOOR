@@ -44,6 +44,7 @@ export interface LocalOfflineSnapshot {
   fontScale?: FontScale;
   speechRate?: number;
   medicineVoiceRemindersEnabled?: boolean;
+  medicineTelegramAlertsEnabled?: boolean;
   medicalProfile?: MedicalProfileInfo;
   emergencyContacts?: EmergencyContact[];
   medicines?: MedicineInfo[];

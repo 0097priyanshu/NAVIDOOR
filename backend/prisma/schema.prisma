@@ -76,17 +76,38 @@ model MedicalProfile {
 }
 
 model EmergencyContact {
-  id        String   @id @default(cuid())
-  userId    String
-  name      String
-  relation  String
-  phone     String
-  isPrimary Boolean  @default(false)
-  createdAt DateTime @default(now())
+  id                    String    @id @default(cuid())
+  userId                String
+  name                  String
+  relation              String
+  phone                 String
+  isPrimary             Boolean   @default(false)
+  telegramChatId        String?
+  telegramUsername      String?
+  telegramFirstName     String?
+  telegramLinkedAt      DateTime?
+  telegramAlertsEnabled Boolean   @default(true)
+  createdAt             DateTime  @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([telegramChatId])
+}
+
+model TelegramLinkToken {
+  id          String    @id @default(cuid())
+  tokenHash   String    @unique
+  userId      String
+  contactId   String
+  contactName String    @default("Emergency Contact")
+  status      String    @default("active")
+  expiresAt   DateTime
+  createdAt   DateTime  @default(now())
+  usedAt      DateTime?
+
+  @@index([contactId, status])
+  @@index([userId, status])
 }
 
 model CaregiverConnection {
@@ -182,14 +203,19 @@ model OcrScan {
 }
 
 model SosAlert {
-  id          String    @id @default(cuid())
-  userId      String
-  latitude    Float?
-  longitude   Float?
-  address     String?
-  status      SosStatus @default(ACTIVE)
-  triggeredAt DateTime  @default(now())
-  resolvedAt  DateTime?
+  id             String    @id @default(cuid())
+  userId         String
+  latitude       Float?
+  longitude      Float?
+  address        String?
+  triggerSource  String?
+  context        String?
+  clientEventId  String?   @unique
+  resolvedReason String?
+  deliveryLog    Json?
+  status         SosStatus @default(ACTIVE)
+  triggeredAt    DateTime  @default(now())
+  resolvedAt     DateTime?
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 

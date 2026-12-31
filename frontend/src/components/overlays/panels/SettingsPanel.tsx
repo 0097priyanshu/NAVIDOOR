@@ -1,6 +1,7 @@
 import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Switch, useColorScheme } from 'react-native';
 import { JourneyFooter } from '../../common/JourneyFooter';
+import { EmergencyContactsSection } from '../../settings/EmergencyContactsSection';
 import { useNavidoorStore } from '../../../store/useNavidoorStore';
 import { SUPPORTED_LANGUAGES_META } from '../../../services/voiceAssistantBackend';
 import { Sliders, Eye, Globe, Check, AudioLines, Vibrate } from 'lucide-react-native';
@@ -202,6 +203,7 @@ export const SettingsPanel = () => {
         </View>
       </View>
       </View>
+      <EmergencyContactsSection dark={dark} />
       <JourneyFooter dark={dark} contrast={themeMode !== 'standard'} fontScale={fontScale} />
     </View>
   );

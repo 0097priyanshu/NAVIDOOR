@@ -47,9 +47,23 @@ class NavidoorSocketClient {
     }
   }
 
-  emitEmergencySOS(locationInfo: string = 'Location unavailable') {
+  emitEmergencySOS(
+    locationInfo: string | {
+      location?: string;
+      address?: string;
+      phone?: string;
+      userName?: string;
+      latitude?: number;
+      longitude?: number;
+      accuracy?: number;
+      triggerSource?: string;
+      context?: string;
+      clientEventId?: string;
+    } = 'Location unavailable'
+  ) {
     if (!this.socket) this.connect();
-    this.socket?.emit('emergency:sos', { location: locationInfo });
+    const payload = typeof locationInfo === 'string' ? { location: locationInfo } : locationInfo;
+    this.socket?.emit('emergency:sos', payload);
   }
 
   emitSpatialAlert(obstacleInfo: string) {
