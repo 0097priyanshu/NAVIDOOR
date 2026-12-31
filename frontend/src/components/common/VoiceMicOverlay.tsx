@@ -2,6 +2,7 @@ import React from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
+import { VoiceConversationPanel } from './VoiceConversationPanel';
 import { useContinuousVoiceLoop } from '../../hooks/useContinuousVoiceLoop';
 import { useNavigationTracking } from '../../hooks/useNavigationTracking';
 import { UnifiedMicButton } from './UnifiedMicButton';
@@ -12,15 +13,17 @@ export const VoiceMicOverlay: React.FC = () => {
   const {
     isFirstTimeUser,
     isProfileOpen,
-    userRole,
+    voiceError,
     activeMode,
     isVoiceLoopActive,
   } = useNavidoorStore();
   const insets = useSafeAreaInsets();
-  const loopEnabled = isVoiceLoopActive && !isFirstTimeUser && !isProfileOpen && userRole === 'navidoor_user';
-
-  useContinuousVoiceLoop(loopEnabled);
+  useContinuousVoiceLoop();
   useNavigationTracking();
+
+  if ((isVoiceLoopActive || voiceError) && !isProfileOpen && !isFirstTimeUser) {
+    return <VoiceConversationPanel />;
+  }
 
   // On Home, the dedicated "Ask NAVIDOOR by voice" button inside the hero card drives the same voice loop,
   // preventing any floating mic overlap over Home cards or the Emergency SOS bar.

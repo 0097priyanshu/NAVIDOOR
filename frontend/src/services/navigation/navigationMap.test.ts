@@ -164,7 +164,9 @@ test('Expo Android shortcut installs once and forwards volume key events', () =>
   const source = addShortcut('class MainActivity : ReactActivity() {}');
   assert.equal(addShortcut(source), source);
   assert.match(source, /KEYCODE_VOLUME_DOWN/);
+  assert.match(source, /KEYCODE_VOLUME_UP/);
+  assert.doesNotMatch(source, /lastVolumeDownAt/);
   assert.match(source, /event.repeatCount == 0/);
-  assert.match(source, /emitDeviceEvent\("NavidoorVolumeDown"/);
+  assert.match(source, /emitDeviceEvent\("NavidoorVolumePress"/);
   assert.match(source, /return super.dispatchKeyEvent\(event\)/);
 });

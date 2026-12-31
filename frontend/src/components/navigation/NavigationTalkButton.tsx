@@ -1,30 +1,18 @@
-import React, { useEffect } from 'react';
-import { AppState, DeviceEventEmitter, Platform } from 'react-native';
+import React from 'react';
 import { useNavidoorStore } from '../../store/useNavidoorStore';
-import { unlockWebSpeech } from '../../utils/speechUtils';
 import { UnifiedMicButton } from '../common/UnifiedMicButton';
 
-// A single recording, independent of trip controls and continuous conversation.
+// Keep manual submission available for a pending destination or confirmation.
 function talk() {
   const state = useNavidoorStore.getState();
   if (state.activeMode !== 'navigate' || state.isProfileOpen || state.isSosModalOpen ||
       state.voiceState === 'thinking') return;
-  unlockWebSpeech();
   if (state.voiceState === 'listening') void state.stopVoiceListening();
-  else void state.startVoiceListening();
+  else state.setVoiceLoopActive(true);
 }
 
 export function NavigationTalkButton({ iconOnly }: { iconOnly: boolean }) {
   const voiceState = useNavidoorStore(state => state.voiceState);
-  useEffect(() => {
-    // iOS, web and Expo Go have no app-level hardware volume key events. Talk stays available.
-    if (Platform.OS !== 'android') return;
-    const listener = DeviceEventEmitter.addListener('NavidoorVolumeDown', () => {
-      if (AppState.currentState === 'active') talk();
-    });
-    return () => listener.remove();
-  }, []);
-
   return (
     <UnifiedMicButton
       voiceState={voiceState}
