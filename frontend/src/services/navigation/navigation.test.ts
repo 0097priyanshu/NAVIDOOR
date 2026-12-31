@@ -1,3 +1,5 @@
+import { localPlan, nearbyQuery, remainingStops, walkVia } from './walkingPlan';
+import { nearbyChoice } from './navIntent';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseEmergencyCommand, voiceCommandProcessor } from '../voiceCommandProcessor';
@@ -730,4 +732,55 @@ test('Marathi navigation shares the destination, choice and state-specific confi
   assert.match(spoken.turnPrompt(30, 'Turn left onto MG Road.'), /MG Road वर डावीकडे वळा/);
   assert.match(spoken.repeatInstruction('Turn right.'), /उजवीकडे वळा/);
   assert.match(spoken.outsideServiceArea, /पुणे/);
+});
+
+test('spoken routes retain the source and ordered stops offline across scripts', () => {
+  assert.deepEqual(localPlan('Take me from Pune Station via Mandai to Swargate'),
+    { source: 'Pune Station', stops: ['Mandai'], destination: 'Swargate' });
+  assert.equal(localPlan('Pune Station se Swargate tak le chalo')?.destination, 'Swargate');
+  assert.equal(localPlan('पुणे स्टेशन से स्वारगेट तक ले चलो')?.source, 'पुणे स्टेशन');
+  assert.equal(localPlan('पुणे स्टेशनपासून स्वारगेटपर्यंत')?.destination, 'स्वारगेट');
+  assert.equal(nearbyQuery('closest metro station'), 'metro');
+  assert.equal(nearbyQuery('nearest pharmacy'), 'medical');
+  assert.equal(nearbyQuery('What’s nearby?'), 'all');
+  assert.equal(nearbyChoice('walk to the second one'), 2);
+});
+
+test('itinerary choices are resolved in sequence before one explicit confirmation', () => {
+  let state = reduceNavigation(initialNavigationState, { type: 'SET_DESTINATION', query: 'Station', remaining: ['Swargate'] }).state;
+  state = reduceNavigation(state, { type: 'SEARCH_COMPLETE', searchId: state.searchId, places: choosingState.places }).state;
+  assert.equal(state.status, 'CHOOSING');
+  const choice = reduceNavigation(state, { type: 'SELECT', index: 2 });
+  assert.deepEqual(choice.effects.map(e => e.type), ['search']);
+  assert.equal(choice.state.query, 'Swargate');
+  const final = reduceNavigation(choice.state, { type: 'SEARCH_COMPLETE', searchId: choice.state.searchId, places: [choosingState.places[0]] });
+  assert.equal(final.state.status, 'CONFIRMING');
+  assert.deepEqual(final.state.itinerary?.via, [choosingState.places[1]]);
+  assert.deepEqual(final.effects.map(e => e.type), ['speak']);
+  assert.equal(reduceNavigation(final.state, { type: 'CONFIRM' }).effects[0].type, 'requestRoute');
+  assert.equal(reduceNavigation(final.state, { type: 'CANCEL' }).state.itinerary, undefined);
+});
+
+test('walking legs keep shape offsets, ETA and checkpoints, and stop fetching on cancellation', async () => {
+  const origin = { lat: 18.51, lon: 73.86 };
+  const via = [{ ...origin, lat: 18.511, name: 'Mandai' }];
+  const end = { ...origin, lat: 18.512 };
+  let calls = 0;
+  const request: typeof requestWalkingRoute = async (start, finish) => {
+    calls++;
+    return { shape: [start, finish], distanceMeters: 111, durationSeconds: 90, maneuvers: [
+      { instruction: 'Go north', type: 1, bearingAfter: 0, beginShapeIndex: 0, endShapeIndex: 1 },
+      { instruction: 'Arrive', type: 4, bearingAfter: null, beginShapeIndex: 1, endShapeIndex: 1 },
+    ] };
+  };
+  const route = await walkVia(origin, via, end, 'en', () => true, request);
+  assert.equal(route.durationSeconds, 180);
+  assert.equal(route.distanceMeters, 222);
+  assert.equal(route.maneuvers.at(-1)?.endShapeIndex, 3);
+  assert.equal(route.maneuvers.filter(m => m.instruction === 'Arrive').length, 1);
+  assert.equal(remainingStops(route, 0).length, 1);
+  assert.equal(remainingStops(route, 120).length, 0);
+  calls = 0;
+  await assert.rejects(walkVia(origin, via, end, 'en', () => calls < 1, request), /Cancelled/);
+  assert.equal(calls, 1);
 });

@@ -130,11 +130,11 @@ function createPlaceSearchService(options = {}) {
   let nextRequestAt = 0;
 
   async function waitForRateLimit() {
-    const now = Date.now();
-    const requestAt = Math.max(now, nextRequestAt);
-    nextRequestAt = requestAt + minIntervalMs;
-    const delay = requestAt - now;
-    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    // Recheck after a timer wakes. A late callback must not shorten the next interval.
+    while (Date.now() < nextRequestAt) {
+      await new Promise(resolve => setTimeout(resolve, nextRequestAt - Date.now()));
+    }
+    nextRequestAt = Date.now() + minIntervalMs;
   }
 
   function pruneCache(now) {
@@ -162,8 +162,6 @@ function createPlaceSearchService(options = {}) {
 
       const baseUrl = getPhotonBaseUrl(options.photonUrl);
       pruneCache(now);
-      await waitForRateLimit();
-
       const url = new URL(`${baseUrl}/api`);
       url.searchParams.set('q', request.q);
       url.searchParams.set('lat', String(request.lat));
@@ -171,6 +169,7 @@ function createPlaceSearchService(options = {}) {
       url.searchParams.set('limit', String(MAX_PROVIDER_RESULTS));
       url.searchParams.set('bbox', [bbox.west, bbox.south, bbox.east, bbox.north].join(','));
 
+      await waitForRateLimit();
       const controller = new AbortController();
       let timedOut = false;
       const timer = setTimeout(() => {

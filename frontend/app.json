@@ -36,6 +36,7 @@
       "bundler": "metro"
     },
     "plugins": [
+      "./plugins/withNavigationVolume",
       [
         "expo-camera",
         {

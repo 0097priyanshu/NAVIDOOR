@@ -22,7 +22,7 @@ import {
 import { ocrVisionService } from '../services/ocrVisionService';
 import { splitIntoReadableChunks } from '../services/ocrReaderHelper';
 import { offlineSyncService } from '../services/offlineSyncService';
-import { speakAnnouncement, isCriticalSpeechActive, stopSpeech, playObstacleBeep, unlockWebSpeech, playBase64Audio } from '../utils/speechUtils';
+import { speakAnnouncement, isCriticalSpeechActive, stopSpeech, playObstacleBeep, unlockWebSpeech } from '../utils/speechUtils';
 import { getTranslation, recordingFailure, voiceMessages } from '../utils/translations';
 import { parseEmergencyCommand, voiceCommandProcessor } from '../services/voiceCommandProcessor';
 import { voiceSearchService } from '../services/voiceSearchService';
@@ -35,10 +35,14 @@ import { socketClient } from '../services/socketClient';
 import { yoloVisionService } from '../services/yoloVisionService';
 import { familyPairingService } from '../services/familyPairingService';
 import { isVoiceExitCommand } from '../utils/voiceExit';
-import { parseNavIntent, extractDestinationQuery, NavIntent } from '../services/navigation/navIntent';
+import { createAudioPlayer } from 'expo-audio';
+import { itineraryOverview, extractPlan, isPlanRequest, nearbyQuery, remainingStops, walkVia } from '../services/navigation/walkingPlan';
+import { maxLocationAgeMs } from '../services/navigation/puneServiceArea.json';
+import { isInPuneRegion } from '../services/navigation/puneFacilitiesCatalog';
+import { nearbyChoice, parseNavIntent, extractDestinationQuery, NavIntent } from '../services/navigation/navIntent';
 import { initialNavigationState, NavigationAction, NavigationState, NavSpeechEffect, reduceNavigation } from '../services/navigation/navMachine';
 import { getCurrentFix, LocationCoordinates, LocationFixError, PlaceResult, searchPlaces } from '../services/navigation/placeSearch';
-import { NavigationFix, RelativeDirection, createRouteTrackerState, updateRouteTracker } from '../services/navigation/routeTracker';
+import { distanceBetween, estimateRemainingSeconds, getRouteSteps, NavigationFix, RelativeDirection, createRouteTrackerState, updateRouteTracker } from '../services/navigation/routeTracker';
 import { RouteRequestError, TravelMode, requestWalkingRoute } from '../services/navigation/routeService';
 import { FacilityCategory, NearbyFacility, fetchNearbyFacilities } from '../services/navigation/nearbyFacilities';
 import { announceForScreenReader } from '../utils/accessibilityUtils';
@@ -53,6 +57,7 @@ import { discoverBackendUrl } from '../services/voiceAssistantBackend';
 import {
   setHapticsEnabled,
   triggerActionHaptic,
+  triggerMicHaptic,
   triggerArrivalHaptic,
   triggerRerouteHaptic,
   triggerSuccessHaptic,
@@ -65,6 +70,10 @@ import { Linking } from 'react-native';
 interface NavidoorState {
   // Voice System First
   voiceState: VoiceState;
+  voiceTranscript: string;
+  voiceReply: string;
+  voiceError: string;
+  microphoneReady: boolean;
   setVoiceState: (state: VoiceState) => void;
   continuousVoiceEnabled: boolean;
   setContinuousVoiceEnabled: (enabled: boolean) => void;
@@ -380,9 +389,16 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
 
   // Invalidate callbacks even when the recorder has already handed off to transcription.
   let voiceEpoch = 0;
+  let conversationNumber = 0;
+  let nearbyEpoch = 0;
+  let nextSpokenStep = 0;
+  let pendingStops: string[] | null = null;
+  const localized = (en: string, hi: string, mr: string) =>
+    get().activeLanguageCode === 'hi' ? hi : get().activeLanguageCode === 'mr' ? mr : en;
   let navigationSpeaker: typeof import('../services/continuousVisionManager').continuousVisionManager | undefined;
   const cancelVoiceInput = () => {
     voiceEpoch++;
+    pendingStops = null;
     if (get().voiceState === 'listening') void voiceRecordingService.stopRecording().catch(() => {});
     const { voiceState } = get();
     set({
@@ -402,15 +418,38 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       voiceState: isCriticalSpeechActive() ? 'speaking' : 'idle',
       voiceSearchForNavigationPending: false,
       lastAnnouncement: message,
-      ...(pauseLoop ? { continuousVoiceEnabled: false, isVoiceLoopActive: false } : {}),
+      ...(pauseLoop ? {
+        continuousVoiceEnabled: false, isVoiceLoopActive: false,
+        voiceError: get().isVoiceLoopActive ? message : '',
+      } : {}),
     });
     if (!get().isVoiceMuted && !isCriticalSpeechActive()) void get().speak(message);
   };
 
+  const micCue = (ready: boolean) => {
+    if ((!get().isVoiceLoopActive && get().activeMode !== 'navigate') || isCriticalSpeechActive()) return;
+    triggerMicHaptic(ready);
+    if (get().isVoiceMuted) return;
+    try {
+      const player = createAudioPlayer(ready
+        ? require('../../assets/mic-ready.wav')
+        : require('../../assets/mic-processing.wav'));
+      setTimeout(() => player.remove(), 1500);
+      player.play();
+    } catch {
+      // Audio focus or browser autoplay can be unavailable. Keep haptics and the live label.
+    }
+  };
+
   const submitRecording = async (result: VoiceRecordingResult, epoch: number, automatic: boolean) => {
     if (epoch !== voiceEpoch) return;
+    set({ microphoneReady: false });
+    micCue(false);
     const language = get().activeLanguageCode;
     let text: string;
+    if (!result.uri && !result.blob && !result.liveTranscript && get().isVoiceLoopActive) {
+      return reportVoiceFailure(voiceMessages(language).mic, true);
+    }
     if (!result.liveTranscript?.trim() && !result.speechDetected && (automatic || result.durationMs < 500)) {
       if (get().voiceSearchForNavigationPending || !get().isVoiceLoopActive) {
         reportVoiceFailure(voiceMessages(language).empty);
@@ -426,6 +465,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     }
     if (epoch !== voiceEpoch) return;
     if (!text) return reportVoiceFailure(voiceMessages(language).empty);
+    if (get().isVoiceLoopActive) set({ voiceTranscript: text, voiceReply: '' });
     await get().processVoiceInput(text);
   };
 
@@ -493,9 +533,25 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     } else if (effect.key === 'nearDestination') {
       triggerArrivalHaptic();
     } else if (effect.key === 'gpsWeak') {
-      triggerRerouteHaptic();
+      navigationSpeaker?.clearNavigationPrompts();
+      triggerWarningHaptic();
     } else if (effect.key === 'routeReady') {
       triggerSuccessHaptic();
+    }
+    const nav = store.navigationState;
+    if (effect.key === 'confirmDestination' && nav.itinerary?.via.length) {
+      const names = nav.itinerary.via.map(place => place.name).join(', ');
+      text = localized(`Walk from here via ${names}. `, `यहाँ से ${names} होकर पैदल। `, `इथून ${names} मार्गे पायी. `) + text;
+    }
+    if (effect.key === 'chooseDestination' && nav.itinerary) text = `${nav.query}. ${text}`;
+    if (effect.key === 'routeReady' && nav.route) {
+      if (nav.route.safetyInfo?.provider === 'osrm') {
+        text += localized(' Backup foot route. Check crossings and sidewalks.', ' वैकल्पिक पैदल मार्ग। सड़क और फुटपाथ जाँचें।', ' पर्यायी पायी मार्ग. रस्ता आणि पदपथ तपासा.');
+      }
+    }
+    if (effect.key === 'nearDestination' && nav.route && nav.selectedPlace &&
+        distanceBetween(nav.selectedPlace, nav.route.shape[nav.route.shape.length - 1]) > 15) {
+      text = localized('End of the mapped path. The entrance is unverified.', 'नक्शे का रास्ता समाप्त। प्रवेश द्वार की पुष्टि नहीं हुई।', 'नकाशातील मार्ग संपला. प्रवेशद्वार तपासा.');
     }
     announceForScreenReader(text);
     const listenOnceAfterSpeech = ['chooseDestination', 'confirmDestination', 'selectPrompt'].includes(effect.key);
@@ -509,10 +565,17 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     } else if (action.type === 'ROUTE_COMPLETE') {
       set({ navigationError: null });
     }
+    if (['SET_DESTINATION', 'CANCEL', 'CONFIRM'].includes(action.type)) {
+      nearbyEpoch++;
+      set({ isLoadingFacilities: false, showFacilitiesSheet: false });
+    }
     const previousState = get().navigationState;
     const result = reduceNavigation(previousState, action);
     if (result.state !== previousState) set({ navigationState: result.state });
     if (action.type === 'ROUTE_COMPLETE' && result.state.route === action.route) {
+      navigationSpeaker?.clearNavigationPrompts();
+      nextSpokenStep = 0;
+      lastNavigationFix = null;
       routeTrackerState = createRouteTrackerState(routeTrackerState.lastRerouteAt);
       if (get().activeMode !== 'navigate') {
         set({ activeMode: 'navigate' });
@@ -530,7 +593,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
           try {
             const customOrigin = get().navigationOriginMode === 'custom' ? get().customOriginPlace : null;
             const cached = get().liveUserPosition;
-            const isFresh = cached && Date.now() >= cached.timestamp && (Date.now() - cached.timestamp) < 15000;
+            const isFresh = cached && Date.now() >= cached.timestamp && Date.now() - cached.timestamp < maxLocationAgeMs;
             const location = customOrigin
               ? { lat: customOrigin.lat, lon: customOrigin.lon }
               : isFresh
@@ -576,7 +639,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
               ? get().customOriginPlace
               : null;
             const cached = get().liveUserPosition;
-            const isFresh = cached && (Date.now() - cached.timestamp) < 15000;
+            const isFresh = cached && cached.timestamp <= Date.now() && Date.now() - cached.timestamp < maxLocationAgeMs;
             const origin = effect.origin ||
               (customOrigin
                 ? { lat: customOrigin.lat, lon: customOrigin.lon }
@@ -584,12 +647,19 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
                   ? { lat: cached.lat, lon: cached.lon }
                   : await getCurrentFix(Location, Location.Accuracy.Balanced));
             const travelMode = get().navigationTravelMode;
-            const route = await requestWalkingRoute(
-              origin,
-              { lat: effect.place.lat, lon: effect.place.lon },
-              language,
-              travelMode === 'pedestrian' ? {} : { mode: travelMode },
-            );
+            const via = effect.rerouting && previousState.route
+              ? remainingStops(previousState.route, previousState.navigationProgressMeters)
+              : previousState.itinerary?.via;
+            const current = () => get().navigationState.routeRequestId === effect.routeRequestId;
+            if (!current()) return;
+            const route = via?.length
+              ? await walkVia(origin, via, effect.place, language, current)
+              : await requestWalkingRoute(
+                  origin,
+                  { lat: effect.place.lat, lon: effect.place.lon },
+                  language,
+                  travelMode === 'pedestrian' ? {} : { mode: travelMode },
+                );
             dispatchNavigationAction({
               type: 'ROUTE_COMPLETE',
               routeRequestId: effect.routeRequestId,
@@ -628,6 +698,10 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
 
   return ({
   // Voice System
+  voiceTranscript: '',
+  voiceReply: '',
+  voiceError: '',
+  microphoneReady: false,
   voiceState: 'idle',
   setVoiceState: (state) => set({ voiceState: state }),
   continuousVoiceEnabled: false,
@@ -639,7 +713,10 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
   setVoiceMuted: (muted) => {
     set({ isVoiceMuted: muted });
     if (muted) {
-      if (!isCriticalSpeechActive()) stopSpeech();
+      if (!isCriticalSpeechActive()) {
+        stopSpeech();
+        if (get().voiceState === 'speaking') set({ voiceState: 'idle' });
+      }
       navigationSpeaker?.clearNavigationPrompts();
     } else {
       unlockWebSpeech();
@@ -650,7 +727,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     get().setVoiceMuted(next);
   },
   speakNavigationMessage: (text, listenOnce = false) => {
-    set({ lastAnnouncement: text });
+    set({ lastAnnouncement: text, ...(get().isVoiceLoopActive && { voiceReply: text }) });
     if (get().isVoiceMuted) return;
     const epoch = voiceEpoch;
     void import('../services/continuousVisionManager').then(({ continuousVisionManager }) => {
@@ -663,7 +740,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
   speak: async (text, interrupt = true) => {
     if (!text || !text.trim()) return;
     if (get().isVoiceMuted) {
-      set({ lastAnnouncement: text.trim() });
+      set({ lastAnnouncement: text.trim(), ...(get().isVoiceLoopActive && { voiceReply: text.trim() }) });
+      if (get().voiceState === 'thinking') set({ voiceState: 'idle' });
       return;
     }
     const epoch = voiceEpoch;
@@ -679,7 +757,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     }
 
     if (epoch !== voiceEpoch || get().isVoiceMuted || isCriticalSpeechActive()) return;
-    set({ lastAnnouncement: finalSpeechText, voiceState: 'speaking', listenOnceAfterSpeech: false });
+    set({ lastAnnouncement: finalSpeechText, ...(get().isVoiceLoopActive && { voiceReply: finalSpeechText }), voiceState: 'speaking', listenOnceAfterSpeech: false });
     try {
       await speakAnnouncement(finalSpeechText, { rate: get().speechRate, interrupt, languageCode: activeLang });
     } catch (error) {
@@ -702,21 +780,25 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     set({ voiceState: 'idle', isReadingAloud: false, listenOnceAfterSpeech: false });
     await new Promise((resolve) => setTimeout(resolve, 350));
     if (epoch !== voiceEpoch || get().voiceState !== 'idle') return;
-    set({ voiceState: 'listening' });
-    try {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    } catch (e) {}
+    set({ voiceState: 'listening', microphoneReady: false });
+    if (!get().isVoiceLoopActive && get().activeMode !== 'navigate') {
+      try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); } catch {}
+    }
 
     const started = await voiceRecordingService.startRecording(get().activeLanguageCode, (result) => {
       return submitRecording(result, epoch, true).catch((error) => {
         if (epoch === voiceEpoch) reportVoiceFailure(recordingFailure(get().activeLanguageCode, error));
       });
-    }).catch(() => false);
+    }, get().isVoiceLoopActive).catch(() => false);
     if (epoch !== voiceEpoch) {
       if (started && get().voiceState !== 'listening') await voiceRecordingService.stopRecording().catch(() => {});
       return;
     }
     if (!started) reportVoiceFailure(voiceMessages(get().activeLanguageCode).mic, true);
+    else if (get().voiceState === 'listening') {
+      set({ microphoneReady: true });
+      micCue(true);
+    }
   },
 
   stopVoiceListening: async () => {
@@ -736,6 +818,10 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     const activeLang = get().activeLanguageCode;
 
     const emergencyCommand = parseEmergencyCommand(cleanInput);
+    if (get().isVoiceLoopActive && /^(stop listening|end conversation|close assistant|सुनना बंद करो|ऐकणे थांबवा)[.!?।]*$/i.test(cleanInput)) {
+      get().setVoiceLoopActive(false);
+      return;
+    }
     if (emergencyCommand) {
       set({ voiceSearchForNavigationPending: false });
       if (emergencyCommand.action === 'triggerSosAlert') get().triggerSosAlert();
@@ -743,7 +829,99 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       return;
     }
 
-    const navIntent = parseNavIntent(cleanInput, get().navigationState);
+    const nav = get().navigationState;
+    const navIntent = parseNavIntent(cleanInput, nav);
+    const inMap = get().activeMode === 'navigate' || nav.status === 'NAVIGATING';
+    const answer = (message: string, listen = false) => {
+      set({ voiceState: 'idle', voiceSearchForNavigationPending: false });
+      get().speakNavigationMessage(message, listen);
+    };
+    const phrases = getTranslation(activeLang).navigation || getTranslation('en').navigation!;
+    if (inMap && /where am i|my (?:current )?location|main kaha|मैं कहाँ|मैं कहां|मी कुठे/i.test(cleanInput)) {
+      const pos = get().liveUserPosition;
+      if (!pos || pos.timestamp > Date.now() || Date.now() - pos.timestamp > maxLocationAgeMs) return answer(phrases.locationUnavailable);
+      if (!isInPuneRegion(pos.lat, pos.lon)) return answer(phrases.outsideServiceArea);
+      const address = get().liveUserAddress || `${pos.lat.toFixed(5)}, ${pos.lon.toFixed(5)}`;
+      return answer(localized(`Near ${address}.`, `${address} के पास।`, `${address} जवळ.`) +
+        (pos.accuracy != null && pos.accuracy > 20 ? ' ' + phrases.gpsWeak : ''));
+    }
+    if (inMap && /how (?:much time|long)|time (?:is )?left|\beta\b|when .*arrive|कितना समय|किती वेळ|kitna (?:time|samay)/i.test(cleanInput)) {
+      if (!nav.route || nav.status !== 'NAVIGATING') return answer(phrases.distanceUnavailable);
+      if (routeTrackerState.gpsWeak) return answer(phrases.gpsWeak);
+      const meters = nav.remainingRouteDistanceMeters ?? nav.route.distanceMeters;
+      const mins = Math.max(1, Math.round(estimateRemainingSeconds(nav.route, meters) / 60));
+      return answer(phrases.remainingRouteDistance(meters) + localized(` About ${mins} minutes.`, ` करीब ${mins} मिनट।`, ` सुमारे ${mins} मिनिटे.`));
+    }
+    if (inMap && /^(?:(?:read|tell me|show)(?: me)? (?:the |my )?)?(?:(?:route |next |more )?steps?|itinerary|route plan|what(?:'s| is) next|अगला मोड़|पुढचे वळण)[?.!।]*$/i.test(cleanInput)) {
+      if (!nav.route || nav.status !== 'NAVIGATING') return answer(phrases.distanceUnavailable);
+      if (routeTrackerState.gpsWeak) return answer(phrases.gpsWeak);
+      const steps = getRouteSteps(nav.route, nav.navigationProgressMeters).filter(step => step.status !== 'completed');
+      if (/itinerary|route plan/i.test(cleanInput)) {
+        set({ voiceState: 'idle', voiceSearchForNavigationPending: false });
+        const points = await itineraryOverview(nav.route, steps);
+        const latest = get().navigationState;
+        if (epoch !== voiceEpoch || latest.route !== nav.route || latest.status !== 'NAVIGATING' ||
+            latest.lastSpeech !== nav.lastSpeech || latest.routeRequestId !== nav.routeRequestId ||
+            get().voiceState !== 'idle' || isCriticalSpeechActive()) return;
+        const intro = localized('Route overview', 'मार्ग का सारांश', 'मार्गाचा आढावा');
+        get().speakNavigationMessage([intro, ...points, nav.selectedPlace?.name].filter(Boolean).join('. '));
+        return;
+      }
+      const start = /(?:next|more) steps/i.test(cleanInput) ? nextSpokenStep : 0;
+      const page = steps.filter(step => step.index >= start).slice(0, 3);
+      if (!page.length) return answer(localized('End of the route steps.', 'मार्ग के निर्देश समाप्त।', 'मार्गाच्या सूचना संपल्या.'));
+      nextSpokenStep = page[page.length - 1].index + 1;
+      return answer(page.map(step => `${step.index + 1}. ${step.instruction}`).join(' '));
+    }
+    if (inMap && get().showFacilitiesSheet && !['CONFIRMING', 'CHOOSING'].includes(nav.status)) {
+      const choice = nearbyChoice(cleanInput);
+      if (choice) {
+        const facility = get().nearbyFacilities[choice - 1];
+        if (facility && nav.status === 'NAVIGATING') {
+          return answer(localized('Say stop navigation first.', 'पहले नेविगेशन बंद करो बोलें।', 'आधी नेव्हिगेशन बंद करा म्हणा.'));
+        }
+        if (facility) return get().navigateToFacility(facility);
+        return answer(phrases.selectPrompt, true);
+      }
+    }
+    const category = nearbyQuery(cleanInput);
+    if (inMap && category && ['CHOOSING', 'CONFIRMING'].includes(nav.status)) {
+      return answer(localized('Say cancel first to search nearby.', 'पहले रद्द करें बोलें।', 'आधी रद्द करा म्हणा.'));
+    }
+    if (inMap && category && !/\b(?:from|via)\b/i.test(cleanInput)) {
+      set({ voiceState: 'idle', voiceSearchForNavigationPending: false });
+      await get().loadNearbyFacilities(category);
+      return;
+    }
+    if (pendingStops && (isVoiceExitCommand(cleanInput) || /^(?:no|cancel|नहीं|नाही)[.!?]?$/i.test(cleanInput))) {
+      pendingStops = null;
+      return answer(phrases.cancelled);
+    }
+    if ((!navIntent || navIntent.type === 'SET_DESTINATION') && (pendingStops || isPlanRequest(cleanInput))) {
+      if (nav.status === 'NAVIGATING') {
+        return answer(localized('Say stop navigation before starting a new route.', 'पहले नेविगेशन बंद करो बोलें।', 'आधी नेव्हिगेशन बंद करा म्हणा.'));
+      }
+      const pending = pendingStops;
+      pendingStops = null;
+      const plan = pending
+        ? { source: null, stops: pending, destination: navIntent?.query || cleanInput }
+        : await extractPlan(cleanInput, activeLang);
+      if (epoch !== voiceEpoch || get().navigationState.searchId !== nav.searchId) return;
+      const via = plan?.source ? [plan.source, ...plan.stops] : plan?.stops ?? [];
+      if (!plan?.destination && navIntent?.query && !plan && !/\b(?:from|via|se|to)$|\bvia\b|पासून| से /i.test(cleanInput)) {
+        set({ activeMode: 'navigate', voiceState: 'idle' });
+        dispatchNavigationAction(navIntent);
+        return;
+      }
+      if (!plan?.destination || (plan.stops.length > 3 && !pending)) {
+        pendingStops = via.length <= 4 ? via : [];
+        return answer(localized('Where would you like to walk?', 'आप पैदल कहाँ जाना चाहते हैं?', 'तुम्हाला पायी कुठे जायचे आहे?'), true);
+      }
+      const [query, ...remaining] = [...via, plan.destination];
+      set({ activeMode: 'navigate', navigationTravelMode: 'pedestrian', navigationOriginMode: 'gps', customOriginPlace: null, voiceState: 'idle' });
+      dispatchNavigationAction({ type: 'SET_DESTINATION', query, remaining });
+      return;
+    }
     if (navIntent) {
       set({ voiceState: 'idle', voiceSearchForNavigationPending: false });
       if (navIntent.type === 'SET_DESTINATION') set({ activeMode: 'navigate' });
@@ -938,6 +1116,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       const snapshotAgeMs = visionSnapshot?.capturedAt ? Date.now() - visionSnapshot.capturedAt : Infinity;
       console.log(`[VOICE] Attaching vision snapshot: count=${visionSnapshot?.objects?.length || 0} labels=${(visionSnapshot?.objects || []).map((o: any) => o.label).join(',') || '<none>'} ageMs=${Number.isFinite(snapshotAgeMs) ? snapshotAgeMs : 'unknown'} status=${snapshotAgeMs <= 3000 ? 'fresh' : 'stale/missing'}`);
       const liveContext = {
+        voiceConversation: get().isVoiceLoopActive,
+        conversationNumber,
         detectedObjects: get().detectedObjects,
         visionSnapshot: get().visionSnapshot,
         activeMode: get().activeMode,
@@ -1045,7 +1225,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       }
 
       if (answer) {
-        get().speak(answer);
+        await get().speak(answer);
       } else {
         set({ voiceState: 'idle' });
       }
@@ -1097,8 +1277,14 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
   lastNavigateMode: 'navigate',
   isVoiceLoopActive: false,
   setVoiceLoopActive: (active) => {
+    if (active && get().isVoiceLoopActive) return;
     if (!active) get().stopVoice();
-    set({ isVoiceLoopActive: active, continuousVoiceEnabled: active });
+    else {
+      conversationNumber++;
+      unlockWebSpeech();
+    }
+    set({ isVoiceLoopActive: active, continuousVoiceEnabled: active,
+      voiceError: '', voiceTranscript: '', voiceReply: '', microphoneReady: false });
   },
   toggleVoiceLoop: () => get().setVoiceLoopActive(!get().isVoiceLoopActive),
 
@@ -1500,11 +1686,16 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
   isLoadingFacilities: false,
   facilitiesError: null,
   showFacilitiesSheet: false,
-  setShowFacilitiesSheet: (open) => set({ showFacilitiesSheet: open }),
+  setShowFacilitiesSheet: (open) => {
+    if (!open) nearbyEpoch++;
+    set({ showFacilitiesSheet: open, ...(!open && { isLoadingFacilities: false }) });
+  },
   loadNearbyFacilities: async (category) => {
+    const request = ++nearbyEpoch;
     const targetCategory = category ?? get().selectedFacilityCategory;
     set({
       selectedFacilityCategory: targetCategory,
+      nearbyFacilities: [],
       isLoadingFacilities: true,
       facilitiesError: null,
       showFacilitiesSheet: true,
@@ -1512,13 +1703,14 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     try {
       const customOrigin = get().navigationOriginMode === 'custom' ? get().customOriginPlace : null;
       const cached = get().liveUserPosition;
-      const isFresh = cached && (Date.now() - cached.timestamp) < 15000;
+      const isFresh = cached && cached.timestamp <= Date.now() && Date.now() - cached.timestamp < maxLocationAgeMs;
       const origin = customOrigin
         ? { lat: customOrigin.lat, lon: customOrigin.lon }
         : isFresh
           ? { lat: cached.lat, lon: cached.lon }
           : await getCurrentFix(Location, Location.Accuracy.Balanced);
       const result = await fetchNearbyFacilities(origin, targetCategory, 2500);
+      if (request !== nearbyEpoch) return;
       const facilities = result.places;
       const phrases = getTranslation(get().activeLanguageCode).navigation || getTranslation('en').navigation!;
       if (result.status === 'unavailable' || result.status === 'outside_service_area') {
@@ -1527,7 +1719,6 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
         get().speakNavigationMessage(message);
         return;
       }
-      if (result.source === 'local') get().speakNavigationMessage(phrases.nearbyLocal);
       set({
         nearbyFacilities: facilities,
         selectedFacilityId: facilities[0]?.id ?? null,
@@ -1536,16 +1727,19 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       });
       if (facilities.length > 0) {
         triggerSuccessHaptic();
-        const top = facilities[0];
-        announceForScreenReader(
-          `Found ${facilities.length} nearby places. Closest is ${top.name}, ${top.distanceMeters} meters away.`,
-        );
+        const list = facilities.slice(0, 3).map((item, i) =>
+          phrases.placeChoice(i + 1, item.name, item.area, item.distanceMeters)).join('. ');
+        const message = (result.source === 'local' ? phrases.nearbyLocal + ' ' : '') + list +
+          localized('. Say a number to walk there.', '। पैदल जाने के लिए नंबर बोलें।', '. पायी जाण्यासाठी क्रमांक सांगा.');
+        announceForScreenReader(message);
+        get().speakNavigationMessage(message, true);
       } else {
         triggerWarningHaptic();
         announceForScreenReader(phrases.noResults);
         get().speakNavigationMessage(phrases.noResults);
       }
     } catch (error) {
+      if (request !== nearbyEpoch) return;
       const phrases = getTranslation(get().activeLanguageCode).navigation || getTranslation('en').navigation!;
       const msg = error instanceof LocationFixError ? phrases.locationUnavailable : phrases.nearbyUnavailable;
       get().speakNavigationMessage(msg);
@@ -1572,6 +1766,7 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
     set({
       activeMode: 'navigate',
       showFacilitiesSheet: false,
+      navigationTravelMode: 'pedestrian',
       selectedFacilityId: facility.id,
       navigationError: null,
     });
@@ -1580,6 +1775,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       navigationState: {
         ...state.navigationState,
         status: 'SEARCHING',
+        itinerary: undefined,
+        routeRequestId: state.navigationState.routeRequestId + 1,
         query: facility.name,
         searchId: nextSearchId,
         places: [],
@@ -1593,12 +1790,16 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       places: [destinationPlace],
     });
   },
-  clearNearbyFacilities: () => set({
-    nearbyFacilities: [],
-    selectedFacilityId: null,
-    facilitiesError: null,
-    showFacilitiesSheet: false,
-  }),
+  clearNearbyFacilities: () => {
+    nearbyEpoch++;
+    set({
+      isLoadingFacilities: false,
+      nearbyFacilities: [],
+      selectedFacilityId: null,
+      facilitiesError: null,
+      showFacilitiesSheet: false,
+    });
+  },
   voiceSearchForNavigationPending: false,
   startNavigationVoiceSearch: async () => {
     if (get().voiceState === 'listening') {
@@ -1637,6 +1838,20 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
   repeatNavigationInstruction: () => dispatchNavigationAction({ type: 'REPEAT' }),
   dispatchNavigation: (intent) => dispatchNavigationAction(intent),
   updateNavigationFix: (fix) => {
+    if (!isInPuneRegion(fix.lat, fix.lon)) return get().announceNavigationGpsWeak();
+    const navigation = get().navigationState;
+    if (navigation.status !== 'NAVIGATING' || !navigation.route ||
+        (lastNavigationFix && fix.timestamp <= lastNavigationFix.timestamp)) return;
+    const expectedRouteLanguage: 'en' | 'hi' = get().activeLanguageCode === 'hi' ? 'hi' : 'en';
+    if (navigation.routeLanguage && navigation.routeLanguage !== expectedRouteLanguage) {
+      get().syncNavigationLanguage();
+      return;
+    }
+
+    const result = updateRouteTracker(navigation.route, routeTrackerState, fix, Date.now());
+    if (result.state.gpsWeak) return get().announceNavigationGpsWeak();
+    const firstReliableFix = !lastNavigationFix || routeTrackerState.gpsWeak;
+    lastNavigationFix = fix;
     set({
       liveUserPosition: {
         lat: fix.lat,
@@ -1647,16 +1862,6 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
         timestamp: fix.timestamp,
       },
     });
-    const navigation = get().navigationState;
-    if (navigation.status !== 'NAVIGATING' || !navigation.route) return;
-    const expectedRouteLanguage: 'en' | 'hi' = get().activeLanguageCode === 'hi' ? 'hi' : 'en';
-    if (navigation.routeLanguage && navigation.routeLanguage !== expectedRouteLanguage) {
-      get().syncNavigationLanguage();
-      return;
-    }
-
-    lastNavigationFix = fix;
-    const result = updateRouteTracker(navigation.route, routeTrackerState, fix, Date.now());
     routeTrackerState = result.state;
     const event = result.events[0];
     dispatchNavigationAction({
@@ -1665,12 +1870,15 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       remainingMeters: result.remainingMeters,
       currentInstruction: result.currentInstruction,
       currentPosition: { lat: fix.lat, lon: fix.lon },
-      gpsWeak: event?.type === 'gpsWeak',
       turnPrompt: event?.type === 'turn'
         ? { stage: event.stage, instruction: event.instruction }
         : undefined,
       nearDestination: event?.type === 'nearDestination',
     });
+    if (firstReliableFix && !event && !result.state.offRouteFixes) {
+      const step = getRouteSteps(navigation.route, result.state.progressMeters).find(item => item.status === 'active');
+      if (step && step.type !== 4) get().speakNavigationMessage(step.instruction);
+    }
     if (event?.type === 'reroute') {
       triggerRerouteHaptic();
       announceForScreenReader('Off route detected. Recalculating walking route.');
@@ -1709,6 +1917,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
       : { type: 'GUIDANCE_PROMPT', key: 'initialDirectionUnreliable' });
   },
   announceNavigationGpsWeak: () => {
+    if (get().navigationState.status !== 'NAVIGATING' || routeTrackerState.gpsWeak) return;
+    routeTrackerState = { ...routeTrackerState, gpsWeak: true, offRouteFixes: 0 };
     dispatchNavigationAction({ type: 'GUIDANCE_PROMPT', key: 'gpsWeak' });
   },
   syncNavigationLanguage: () => {
@@ -1925,7 +2135,8 @@ export const useNavidoorStore = create<NavidoorState>((set, get, api) => {
           } catch (e) {}
         }
         if (mode === 'deep' && ocrResult.audioBase64) {
-          await playBase64Audio(ocrResult.audioBase64, announcement, {
+          await speakAnnouncement(announcement, {
+            audioBase64: ocrResult.audioBase64,
             rate: get().speechRate,
             interrupt: true,
             languageCode: get().activeLanguageCode,

@@ -136,3 +136,11 @@ export function triggerTestVibrationPulse(): void {
     } catch {}
   }
 }
+
+export function triggerMicHaptic(ready: boolean): void {
+  if (!hapticsEnabled) return;
+  vibrateNativeOrWeb(ready ? 45 : [0, 30, 40, 30]);
+  if (Platform.OS === 'ios') {
+    void Haptics.impactAsync(ready ? Haptics.ImpactFeedbackStyle.Medium : Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+  }
+}

@@ -12,6 +12,7 @@ export type FacilityCategory =
   | 'cafe'
   | 'atm'
   | 'bus_stop'
+  | 'metro'
   | 'railway_station'
   | 'public_building';
 
@@ -48,6 +49,7 @@ export const FACILITY_CATEGORIES: Array<{
   { id: 'cafe', label: 'Cafes', shortLabel: 'Cafe' },
   { id: 'atm', label: 'ATMs & Banks', shortLabel: 'ATM' },
   { id: 'bus_stop', label: 'Bus Stops', shortLabel: 'Bus' },
+  { id: 'metro', label: 'Metro Stations', shortLabel: 'Metro' },
   { id: 'railway_station', label: 'Railway Stations', shortLabel: 'Train' },
   { id: 'public_building', label: 'Public Buildings', shortLabel: 'Public' },
 ];
@@ -76,6 +78,7 @@ const PHOTON_QUERIES: Record<Exclude<FacilityCategory, 'all'>, { query: string; 
   cafe: { query: 'cafe', label: 'Cafe' },
   atm: { query: 'atm bank', label: 'ATM / Bank' },
   bus_stop: { query: 'bus stop', label: 'Bus Stop' },
+  metro: { query: 'metro station', label: 'Metro Station' },
   railway_station: { query: 'railway station', label: 'Railway Station' },
   public_building: { query: 'library post office town hall', label: 'Public Building' },
 };
@@ -102,6 +105,7 @@ async function fetchNearbyViaDirectOverpassOrPhoton(
       cafe: `nwr(around:${radiusMeters},${origin.lat.toFixed(6)},${origin.lon.toFixed(6)})["amenity"="cafe"];`,
       atm: `nwr(around:${radiusMeters},${origin.lat.toFixed(6)},${origin.lon.toFixed(6)})["amenity"~"^(atm|bank)$"];`,
       bus_stop: `nwr(around:${radiusMeters},${origin.lat.toFixed(6)},${origin.lon.toFixed(6)})["highway"="bus_stop"];`,
+      metro: `nwr(around:${radiusMeters},${origin.lat.toFixed(6)},${origin.lon.toFixed(6)})["station"="subway"];nwr(around:${radiusMeters},${origin.lat.toFixed(6)},${origin.lon.toFixed(6)})["railway"="subway_entrance"];`,
       railway_station: `nwr(around:${radiusMeters},${origin.lat.toFixed(6)},${origin.lon.toFixed(6)})["railway"~"^(station|halt)$"];`,
       public_building: `nwr(around:${radiusMeters},${origin.lat.toFixed(6)},${origin.lon.toFixed(6)})["amenity"~"^(townhall|post_office|library|police|courthouse)$"];`,
     };
@@ -127,6 +131,7 @@ async function fetchNearbyViaDirectOverpassOrPhoton(
         if (category === 'all') {
           if (tags.amenity === 'hospital' || tags.amenity === 'clinic') cat = 'hospital';
           else if (tags.amenity === 'pharmacy' || tags.amenity === 'doctors') cat = 'medical';
+          else if (tags.station === 'subway' || tags.railway === 'subway_entrance') cat = 'metro';
           else if (tags.highway === 'bus_stop') cat = 'bus_stop';
           else if (tags.amenity === 'atm' || tags.amenity === 'bank') cat = 'atm';
           else if (tags.amenity === 'restaurant') cat = 'restaurant';
@@ -177,6 +182,10 @@ async function fetchNearbyViaDirectOverpassOrPhoton(
       const f = features[i];
       const coords = f?.geometry?.coordinates;
       const props = f?.properties || {};
+      if (targetCat === 'metro' && !(
+        (props.osm_key === 'railway' && ['station', 'subway_entrance'].includes(props.osm_value)) ||
+        (props.osm_key === 'building' && ['transportation', 'train_station'].includes(props.osm_value))
+      )) continue;
       if (!Array.isArray(coords) || coords.length < 2) continue;
       const lon = Number(coords[0]);
       const lat = Number(coords[1]);

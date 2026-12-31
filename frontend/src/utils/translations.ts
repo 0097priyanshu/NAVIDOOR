@@ -144,7 +144,7 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       unsupportedLanguage: 'Walking guidance is available in English or Hindi. Change the voice language to one of these to continue.',
       gpsWeak: 'GPS accuracy is weak. Turn guidance is paused until your location improves.',
       turnPrompt: (stage, instruction) => `In about ${stage} meters, ${instruction}`,
-      nearDestination: 'You are within 15 meters of your destination.',
+      nearDestination: 'You have arrived near your destination. Please verify the entrance.',
       repeatInstruction: (instruction) => `Current instruction: ${instruction}`,
       remainingRouteDistance: (distanceMeters) =>
         `The remaining walking route is approximately ${formatEnglishDistance(distanceMeters)}.`,
@@ -220,7 +220,7 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       unsupportedLanguage: 'पैदल मार्गदर्शन अंग्रेज़ी या हिंदी में उपलब्ध है। जारी रखने के लिए आवाज़ की भाषा बदलें।',
       gpsWeak: 'जीपीएस की सटीकता कम है। लोकेशन बेहतर होने तक मोड़ के निर्देश रोक दिए गए हैं।',
       turnPrompt: (stage, instruction) => `लगभग ${stage} मीटर में ${instruction}`,
-      nearDestination: 'आप अपने गंतव्य से 15 मीटर के भीतर हैं।',
+      nearDestination: 'आप गंतव्य के पास पहुँच गए हैं। प्रवेश द्वार की जाँच करें।',
       repeatInstruction: (instruction) => `वर्तमान निर्देश: ${instruction}`,
       remainingRouteDistance: (distanceMeters) =>
         `पैदल मार्ग में लगभग ${formatDevanagariDistance(distanceMeters)} बाकी है।`,
@@ -296,7 +296,7 @@ export const TRANSLATIONS: Record<SupportedLanguageCode, TranslationDictionary> 
       unsupportedLanguage: 'या भाषेत मार्गदर्शन उपलब्ध नाही.',
       gpsWeak: 'जीपीएस सिग्नल कमकुवत आहे. वळणांच्या सूचना थांबवल्या आहेत.',
       turnPrompt: (stage, instruction) => `${stage} मीटरनंतर ${marathiManeuver(instruction)}`,
-      nearDestination: 'तुम्ही गंतव्यस्थानापासून १५ मीटरच्या आत आहात.',
+      nearDestination: 'तुम्ही गंतव्याजवळ पोहोचलात. प्रवेशद्वार तपासा.',
       repeatInstruction: instruction => `सध्याची सूचना. ${marathiManeuver(instruction)}`,
       remainingRouteDistance: distance => `अजून अंदाजे ${formatDevanagariDistance(distance)} बाकी आहे.`,
       initialDirection: direction => `मार्ग तुमच्या ${direction} सुरू होतो.`,

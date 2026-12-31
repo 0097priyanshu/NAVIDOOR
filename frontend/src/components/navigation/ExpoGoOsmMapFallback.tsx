@@ -32,7 +32,8 @@ interface ExpoGoOsmMapFallbackProps {
 }
 
 const TILE_HEADERS = {
-  'User-Agent': 'NAVIDOOR/1.0 (https://github.com/rahulYUV/NAVIDOOR; pedestrian-navigation)',
+  'User-Agent': 'NAVIDOOR/1.0 (https://github.com/rahulYUV/NAVIDOOR)',
+  'X-Requested-With': 'com.anonymous.navidoor',
 };
 
 function StreetTile({ x, y, zoom }: { x: number; y: number; zoom: number }) {
@@ -44,7 +45,7 @@ function StreetTile({ x, y, zoom }: { x: number; y: number; zoom: number }) {
   return (
     <Image
       key={tile.uri}
-      source={{ uri: tile.uri, headers: TILE_HEADERS }}
+      source={{ uri: tile.uri, headers: TILE_HEADERS, cache: 'force-cache' }}
       onError={() => setRetry(retry + 1)}
       fadeDuration={0}
       style={{ position: 'absolute', left: tile.left, top: tile.top, width: tile.size, height: tile.size }}

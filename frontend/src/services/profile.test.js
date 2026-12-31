@@ -52,6 +52,9 @@ mocks.useContinuousVoiceLoop = { useContinuousVoiceLoop: noop };
 mocks.useNavigationTracking = { useNavigationTracking: noop };
 mocks.useMedicineReminders = { useMedicineReminders: noop };
 mocks.useSafetySharing = { useSafetySharing: () => 'off' };
+mocks.voiceAssistantBackend.SUPPORTED_LANGUAGES_META = [{ code: 'en', name: 'English', flag: '🇬🇧' }];
+const { HomeDashboard } = require('../components/home/HomeDashboard');
+const { SettingsPanel } = require('../components/overlays/panels/SettingsPanel');
 for (const component of [
   'CameraViewCanvas', 'CameraHeader', 'HomeDashboard', 'CameraControlsOverlay',
   'SettingsPanel', 'EmergencyPanel', 'LanguagesPanel', 'HistoryPanel', 'FamilyPanel', 'LocationPanel', 'MedicalInfoPanel',
@@ -69,6 +72,31 @@ test.beforeEach(() => {
   saved = null;
   writes.length = 0;
   reset();
+});
+
+test('Home, Settings and Profile end with one non-interactive, labelled journey illustration', t => {
+  t.mock.method(Module, '_load', (id, ...args) =>
+    id.endsWith('/navidoor-logo.png') ? { uri: 'navidoor-logo.png' } : original.call(Module, id, ...args));
+  const label = 'Illustration of two children with walking canes and a guide dog crossing a pedestrian crosswalk ' +
+    'while actively navigating with the Navidoor phone app, with the text: Safe crossings, confident journeys. ' +
+    'Guided by Navidoor across every street, one step at a time.';
+  for (const [screen, mode, previous, fontScale] of [
+    [HomeDashboard, 'home', 'Emergency SOS', 'normal'],
+    [SettingsPanel, 'settings', 'Select language English', 'large'],
+    [ProfileScreen, 'home', 'Triple-tap anywhere', 'extraLarge'],
+  ]) {
+    store.setState({ userRole: 'navidoor_user', isFirstTimeUser: false, activeMode: mode, fontScale });
+    const html = renderToStaticMarkup(React.createElement(screen, { sharingStatus: 'off' }));
+    const marker = 'aria-label="' + label + '"';
+    assert.equal(html.split(marker).length - 1, 1);
+    assert.ok(html.includes(previous) && html.indexOf(previous) < html.indexOf(marker));
+    const footer = html.slice(html.lastIndexOf('<div', html.indexOf(marker)));
+    assert.match(footer, /role="img"/);
+    assert.match(footer, /aria-hidden="true"/);
+    assert.match(footer, />Safe crossings, confident journeys\.</);
+    assert.match(footer, />Guided by Navidoor across every street, one step at a time\.</);
+    assert.doesNotMatch(footer, /role="button"|tabindex="0"/);
+  }
 });
 
 test('profile uses real identity, approved controls and a dedicated back action', () => {
@@ -94,6 +122,18 @@ test('the app replaces the home and camera screen with Profile until Back', () =
   assert.ok(!page.includes('HomeDashboard') && !page.includes('CameraViewCanvas') && !page.includes('CameraHeader'));
   state().setProfileOpen(false);
   assert.ok(render().includes('HomeDashboard'));
+});
+
+test('Settings hides the floating Talk control and keeps all four tab routes', () => {
+  store.setState({ userRole: 'navidoor_user', activeMode: 'settings', isFirstTimeUser: false });
+  const render = () => renderToStaticMarkup(React.createElement(App));
+  const settings = render();
+  assert.doesNotMatch(settings, /hands-free voice conversation|>TALK</);
+  for (const tab of ['Home', 'Vision', 'Navigate', 'Settings']) {
+    assert.ok(settings.includes('aria-label="' + tab + ' tab"'));
+  }
+  store.setState({ activeMode: 'assist' });
+  assert.match(render(), /Start hands-free voice conversation/);
 });
 
 test('Medicine keeps one header, scanner, microphone and footer when returning from Profile', () => {
@@ -246,4 +286,23 @@ test('medical and sign-out detail screens render with large high-contrast text',
   assert.match(render('medical'), /Chronic conditions/);
   assert.match(render('signout'), /Yes, sign out/);
   assert.match(render('add'), /Relationship/);
+});
+
+test('conversation panel renders listening, processing, reply, close and recoverable error states', () => {
+  store.setState({ userRole: 'navidoor_user', isVoiceLoopActive: true, activeLanguageCode: 'en',
+    voiceState: 'listening', microphoneReady: true, themeMode: 'highContrastDark', fontScale: 'extraLarge' });
+  const render = () => renderToStaticMarkup(React.createElement(App));
+  assert.match(render(), /Listening…/);
+  assert.match(render(), /Send now/);
+  assert.match(render(), /Close voice assistant/);
+  store.setState({ voiceState: 'thinking', voiceTranscript: 'A question' });
+  assert.match(render(), /Thinking…/);
+  assert.match(render(), /A question/);
+  store.setState({ voiceState: 'speaking', voiceReply: 'Paris is the capital.' });
+  assert.match(render(), /Speaking…/);
+  assert.match(render(), /Paris is the capital/);
+  store.setState({ isVoiceLoopActive: false, voiceError: 'Check microphone permission.' });
+  assert.match(render(), /Try again/);
+  store.setState({ voiceError: '' });
+  assert.doesNotMatch(render(), /Close voice assistant/);
 });

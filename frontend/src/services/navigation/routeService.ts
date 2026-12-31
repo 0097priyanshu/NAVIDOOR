@@ -28,6 +28,7 @@ export interface RouteManeuver {
   endShapeIndex: number;
   bearingAfter: number | null;
   type: number | null;
+  checkpoint?: boolean;
   landmarkName?: string;
   landmarkCategory?: string;
 }
@@ -37,6 +38,7 @@ export interface WalkingRoute {
   durationSeconds: number;
   shape: LocationCoordinates[];
   maneuvers: RouteManeuver[];
+  checkpoints?: { lat: number; lon: number; name: string; progress: number }[];
   landmarks?: RouteLandmark[];
   safetyInfo?: RouteSafetyInfo;
 }
@@ -184,6 +186,7 @@ async function fetchDirectOpenSourceRoutes(
             ? {
                 costing_options: {
                   pedestrian: {
+                    type: 'blind',
                     walkway_factor: 0.7,
                     sidewalk_factor: 0.7,
                     alley_factor: 2.0,
@@ -257,9 +260,11 @@ async function fetchDirectOpenSourceRoutes(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const osrmUrl = `https://router.project-osrm.org/route/v1/${profile}/${origin.lon},${origin.lat};${destination.lon},${destination.lat}` +
+    // OSRM selects its routing graph on the server, not from the profile URL segment.
+    const host = mode === 'pedestrian' ? 'https://routing.openstreetmap.de/routed-foot' : 'https://router.project-osrm.org';
+    const osrmUrl = `${host}/route/v1/${profile}/${origin.lon},${origin.lat};${destination.lon},${destination.lat}` +
       `?overview=full&geometries=polyline6&steps=true&alternatives=${wantAlternates ? 'true' : 'false'}`;
-    const res = await fetch(osrmUrl, { method: 'GET', signal: controller.signal });
+    const res = await fetch(osrmUrl, { method: 'GET', headers: { 'User-Agent': 'NaviDoor/1.0' }, signal: controller.signal });
     if (!res.ok) throw new RouteRequestError('ROUTE_PROVIDER_ERROR', 'Route provider returned an error.', res.status);
     const json = await res.json();
     if (json?.code !== 'Ok' || !Array.isArray(json.routes) || json.routes.length === 0) {

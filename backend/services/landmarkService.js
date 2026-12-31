@@ -48,17 +48,10 @@ function appendLandmarkToInstruction(instruction, landmarkName, category, langua
 
   const clean = instruction.replace(/[.।]+$/u, '').trim();
   if (language === 'hi') {
-    const prep = category === 'parking' || category === 'building' || category === 'entrance'
-      ? `${landmarkName} के पास`
-      : `${landmarkName} के पास से`;
-    return `${clean} (${prep})।`;
+    return `${clean} (${landmarkName} के पास)।`;
   }
-  const prep = category === 'crossing'
-    ? `at ${landmarkName}`
-    : category === 'entrance' || category === 'gate'
-      ? `past ${landmarkName}`
-      : `near ${landmarkName}`;
-  return `${clean} (${prep}).`;
+  // A nearby POI does not establish the order of the crossing and the turn.
+  return `${clean} (near ${landmarkName}).`;
 }
 
 function createLandmarkService(options = {}) {
@@ -73,6 +66,27 @@ function createLandmarkService(options = {}) {
     }
     while (cache.size >= MAX_CACHE_ENTRIES) {
       cache.delete(cache.keys().next().value);
+    }
+  }
+
+  // One bounded reverse lookup at a real turn if Overpass is unavailable.
+  async function reverseTurn(point) {
+    if (!point) return [];
+    const base = (options.photonUrl || process.env.PHOTON_URL || 'https://photon.komoot.io').replace(/\/+$/, '');
+    try {
+      const res = await fetchImpl(`${base}/reverse?lat=${point.lat}&lon=${point.lon}&radius=0.05&limit=12`, {
+        headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(Math.min(2500, timeoutMs)),
+      });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return (data.features || []).flatMap(feature => {
+        const p = feature.properties;
+        const [lon, lat] = feature.geometry?.coordinates || [];
+        if (!p?.name || !['amenity', 'public_transport', 'railway', 'shop', 'tourism'].includes(p.osm_key)) return [];
+        return [{ id: p.osm_id, type: p.osm_type, lat, lon, tags: { name: p.name, [p.osm_key]: p.osm_value } }];
+      });
+    } catch {
+      return [];
     }
   }
 
@@ -97,7 +111,8 @@ function createLandmarkService(options = {}) {
     if (samplePoints.length === 0) {
       samplePoints.push({ maneuverIndex: 0, lat: route.shape[0].lat, lon: route.shape[0].lon });
     }
-    const sampled = samplePoints.slice(0, 6);
+    const sampled = samplePoints.length <= 6 ? samplePoints :
+      Array.from({ length: 6 }, (_, i) => samplePoints[Math.round(i * (samplePoints.length - 1) / 5)]);
 
     const cacheKey = sampled.map((s) => `${s.lat.toFixed(4)},${s.lon.toFixed(4)}`).join('|');
     const now = Date.now();
@@ -108,7 +123,8 @@ function createLandmarkService(options = {}) {
       const aroundClauses = sampled
         .map(
           (p) =>
-            `nwr(around:45,${p.lat.toFixed(6)},${p.lon.toFixed(6)})["name"];` +
+            `nwr(around:45,${p.lat.toFixed(6)},${p.lon.toFixed(6)})[~"^(amenity|shop|tourism|railway|public_transport)$"~"."]["name"];` +
+            `node(around:35,${p.lat.toFixed(6)},${p.lon.toFixed(6)})["highway"~"^(bus_stop|crossing)$"];` +
             `node(around:35,${p.lat.toFixed(6)},${p.lon.toFixed(6)})["entrance"="main"];` +
             `node(around:35,${p.lat.toFixed(6)},${p.lon.toFixed(6)})["barrier"="gate"];`,
         )
@@ -131,15 +147,18 @@ function createLandmarkService(options = {}) {
         if (res.ok) {
           const json = await res.json();
           rawElements = Array.isArray(json?.elements) ? json.elements : [];
-          pruneCache(Date.now());
-          cache.set(cacheKey, { elements: rawElements, expiresAt: Date.now() + CACHE_TTL_MS });
+
         }
       } catch {
-        // Non-fatal: route navigation works cleanly without landmark enrichment when offline
-        return { ...route, landmarks: [] };
+        rawElements = [];
       } finally {
         clearTimeout(timer);
       }
+      if (!rawElements?.length) {
+        rawElements = await reverseTurn(samplePoints.find(p => p.maneuverIndex > 0 && p.maneuverIndex < route.maneuvers.length - 1));
+      }
+      pruneCache(Date.now());
+      cache.set(cacheKey, { elements: rawElements, expiresAt: Date.now() + CACHE_TTL_MS });
     }
 
     if (!Array.isArray(rawElements) || rawElements.length === 0) {
@@ -178,7 +197,7 @@ function createLandmarkService(options = {}) {
       let bestDist = Infinity;
       for (const c of candidates) {
         const d = distanceMeters(pt.lat, pt.lon, c.lat, c.lon);
-        if (d <= 55 && d < bestDist) {
+        if (!usedIds.has(c.id) && d <= 45 && d < bestDist) {
           best = c;
           bestDist = d;
         }

@@ -10,7 +10,7 @@ const { Server } = require('socket.io');
 
 const { SUPPORTED_LANGUAGES } = require('./config/languages');
 const whisperService = require('./services/whisperService');
-const { transcribe, synthesize } = require('./services/voiceHandlers');
+const { transcribe, synthesize, synthesizeSpeech } = require('./services/voiceHandlers');
 const indicf5Service = require('./services/indicf5Service');
 const translationService = require('./services/translationService');
 const aiAssistantService = require('./services/aiAssistantService');
@@ -265,12 +265,12 @@ app.post('/api/ocr/analyze', async (req, res) => {
       skipLlm: Boolean(fastGlance),
     });
 
-    // Step 3: Optional Neural Speech Synthesis via IndicF5
+    // Optional read-aloud audio uses the same voice as the assistant.
     let audioUrl = null;
     let audioBase64 = null;
     if (generateAudio && semanticResult.spokenSummary) {
       try {
-        const ttsResult = await indicf5Service.synthesizeSpeech(semanticResult.spokenSummary, language);
+        const ttsResult = await synthesizeSpeech(semanticResult.spokenSummary, language);
         if (ttsResult?.audioBuffer) {
           audioBase64 = ttsResult.audioBuffer.toString('base64');
         }
@@ -354,7 +354,7 @@ app.post('/api/ocr/read-aloud', async (req, res) => {
     if (!text) {
       return res.status(400).json({ success: false, error: 'Text is required for read-aloud.' });
     }
-    const ttsResult = await indicf5Service.synthesizeSpeech(text, language);
+    const ttsResult = await synthesizeSpeech(text, language);
     if (!ttsResult) return res.status(503).json({ success: false, code: 'TTS_UNAVAILABLE', fallback: 'device' });
     res.json({ success: true, text, language, audioBase64: ttsResult.audioBuffer.toString('base64') });
   } catch (err) {
@@ -383,6 +383,30 @@ app.post('/api/translate', async (req, res) => {
 });
 
 // 4. Voice assistant chat
+app.post('/api/navigation/plan', async (req, res) => {
+  const { query, language } = req.body || {};
+  if (typeof query !== 'string' || !query.trim() || query.length > 500) {
+    return res.status(400).json({ error: 'INVALID_QUERY' });
+  }
+  const plan = await aiAssistantService.planNavigation(query, ['hi', 'mr'].includes(language) ? language : 'en');
+  if (!plan) return res.status(503).json({ error: 'PLAN_UNAVAILABLE' });
+  res.json(plan);
+});
+
+app.post('/api/navigation/itinerary', async (req, res) => {
+  const steps = req.body?.steps;
+  if (!Array.isArray(steps) || !steps.length || steps.length > 100 ||
+      !steps.every(s => Number.isFinite(s?.meters) && s.meters >= 0)) {
+    return res.status(400).json({ error: 'INVALID_STEPS' });
+  }
+  const indices = await aiAssistantService.itinerarySteps(steps.map((step, index) => ({
+    index, meters: Math.round(step.meters), stop: step.stop === true,
+    landmark: step.landmark === true, turn: step.turn === true,
+  })));
+  if (!indices) return res.status(503).json({ error: 'ITINERARY_UNAVAILABLE' });
+  res.json({ indices });
+});
+
 app.post('/api/chat', async (req, res) => {
   try {
     const { query, language = 'en', context: requestContext = {}, sessionId: requestedSessionId } = req.body;
@@ -402,7 +426,10 @@ app.post('/api/chat', async (req, res) => {
     if (sessionId && visionSnapshot) latestVisionBySession.set(sessionId, visionSnapshot);
     const context = { ...requestContext, visionSnapshot };
 
-    const result = await aiAssistantService.processQuery(query, language, context, sessionId);
+    // Keep camera lookup tied to the device while isolating each new conversation.
+    const historyId = sessionId && context.voiceConversation && Number.isSafeInteger(context.conversationNumber)
+      ? sessionId + ':' + context.conversationNumber : sessionId;
+    const result = await aiAssistantService.processQuery(query, language, context, historyId);
     const answer = typeof result === 'string' ? result : (result.answer || '');
     const intent = typeof result === 'object' ? result.intent : null;
 

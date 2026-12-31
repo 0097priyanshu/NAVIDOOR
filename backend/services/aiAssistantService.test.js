@@ -108,3 +108,62 @@ test('stale camera questions in all three languages never infer that the path is
   }
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+test('Gemini itinerary uses JSON and rejects invented places and coordinates', async t => {
+  const original = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = 'test-only';
+  t.after(() => {
+    if (original === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = original;
+  });
+  const query = 'Walk from Pune Station via Mandai to Swargate';
+  const plan = { source: 'Pune Station', stops: ['Mandai'], destination: 'Swargate' };
+  let payload = plan;
+  let config;
+  t.mock.method(global, 'fetch', async (_url, opts) => {
+    config = JSON.parse(opts.body).generationConfig;
+    return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }] }) };
+  });
+  assert.deepEqual(await aiAssistantService.planNavigation(query, 'en'), plan);
+  assert.equal(config.responseMimeType, 'application/json');
+  payload = { ...plan, stops: ['Shivajinagar'] };
+  assert.equal(await aiAssistantService.planNavigation(query, 'en'), null);
+  payload = { ...plan, destination: { lat: 1, lon: 1 } };
+  assert.equal(await aiAssistantService.planNavigation(query, 'en'), null);
+});
+
+test('Gemini overview cannot invent, reorder or omit requested route checkpoints', async t => {
+  const steps = [{}, { stop: true }, {}];
+  let indices = [0, 1];
+  t.mock.method(aiAssistantService, 'generateReply', async () => ({ answer: JSON.stringify({ indices }) }));
+  assert.deepEqual(await aiAssistantService.itinerarySteps(steps), [0, 1]);
+  for (const invalid of [[1, 3], [1, 0], [0, 2], [1, 'Turn left'], [1, 1]]) {
+    indices = invalid;
+    assert.equal(await aiAssistantService.itinerarySteps(steps), null);
+  }
+});
+
+test('voice conversations prefer Sarvam, retain follow-ups and keep camera instructions scoped', async t => {
+  const prior = process.env.SARVAM_API_KEY;
+  t.after(() => {
+    if (prior === undefined) delete process.env.SARVAM_API_KEY;
+    else process.env.SARVAM_API_KEY = prior;
+  });
+  process.env.SARVAM_API_KEY = 'test-only';
+  const calls = [];
+  t.mock.method(global, 'fetch', async (url, options) => {
+    calls.push({ url, headers: options.headers, ...JSON.parse(options.body) });
+    return Response.json({ choices: [{ message: { content: 'Paris.' } }] });
+  });
+  for (const question of ['What is the capital of France?', 'Which river flows through that city?']) {
+    const result = await aiAssistantService.processQuery(question, 'en', { voiceConversation: true }, 'voice-test');
+    assert.equal(result.source, 'sarvam');
+    assert.equal(result.model, 'sarvam-105b-conversations');
+    assert.equal(result.answer, 'Paris.');
+    assert.equal(result.intent, null);
+  }
+  assert.equal(calls[0].url, 'https://api.sarvam.ai/v1/chat/completions');
+  assert.equal(calls[0].headers['api-subscription-key'], 'test-only');
+  assert.doesNotMatch(calls[0].messages[0].content, /camera|poor visibility/i);
+  assert.deepEqual(calls[1].messages.map(m => m.role), ['system', 'user', 'assistant', 'user']);
+});

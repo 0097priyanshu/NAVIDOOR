@@ -295,3 +295,176 @@ test('cancel during browser permission releases the late microphone stream', asy
     else delete globalThis.navigator;
   }
 });
+
+test('Talk answers location, ETA and steps without cancelling the active route', async () => {
+  const route = {
+    shape: [{ lat: 18.52, lon: 73.85 }, place],
+    maneuvers: [{ type: 1, beginShapeIndex: 0, endShapeIndex: 1, instruction: 'Walk past the station.' }],
+    durationSeconds: 600, distanceMeters: 500,
+  };
+  store.setState({ activeMode: 'navigate', liveUserAddress: 'Pune Station',
+    navigationState: { ...store.getState().navigationState, status: 'NAVIGATING', route, remainingRouteDistanceMeters: 250 } });
+  for (const [question, expected] of [['Where am I?', /Pune Station/], ['How much time is left?', /5 minutes/], ['Read the steps', /Walk past/]]) {
+    await store.getState().processVoiceInput(question);
+    assert.match(store.getState().lastAnnouncement, expected);
+    assert.equal(store.getState().navigationState.route, route);
+  }
+  assert.equal(routes, 0);
+});
+
+test('voice nearby choice selects walking and still waits for explicit yes', async () => {
+  store.setState({ activeMode: 'navigate', navigationState: store.getInitialState().navigationState,
+    navigationTravelMode: 'auto', nearbyFacilities: [place], showFacilitiesSheet: true });
+  await store.getState().processVoiceInput('Walk to the first one');
+  assert.equal(store.getState().navigationState.status, 'CONFIRMING');
+  assert.equal(store.getState().navigationTravelMode, 'pedestrian');
+  assert.equal(routes, 0);
+  await store.getState().processVoiceInput('yes');
+  assert.equal(routes, 1);
+});
+
+test('a cancelled Gemini request cannot replace a newer destination', async t => {
+  const { discoverBackendUrl } = mocks.voiceAssistantBackend;
+  const received = Promise.withResolvers();
+  const response = Promise.withResolvers();
+  mocks.voiceAssistantBackend.discoverBackendUrl = async () => 'https://test.invalid';
+  t.after(() => { mocks.voiceAssistantBackend.discoverBackendUrl = discoverBackendUrl; });
+  t.mock.method(global, 'fetch', async () => {
+    received.resolve();
+    return response.promise;
+  });
+  store.setState({ activeMode: 'navigate', navigationState: store.getInitialState().navigationState });
+  const pending = store.getState().processVoiceInput('Take me from Pune Station to Swargate');
+  await received.promise;
+  store.getState().navigateToFacility(place);
+  response.resolve({ ok: true, json: async () => ({ source: 'Pune Station', stops: [], destination: 'Swargate' }) });
+  await pending;
+  assert.equal(store.getState().navigationState.selectedPlace.id, place.id);
+  assert.equal(routes, 0);
+});
+
+test('silent GPS loss announces only once, ignores weak fixes and resumes on good GPS', () => {
+  const start = { lat: 18.52, lon: 73.85 };
+  const route = { shape: [start, place], maneuvers: [], distanceMeters: 150, durationSeconds: 120 };
+  store.setState({ activeMode: 'navigate',
+    navigationState: { ...store.getState().navigationState, status: 'ROUTING' } });
+  store.getState().dispatchNavigation({ type: 'ROUTE_COMPLETE', route, language: 'en', routeRequestId: 0, currentPosition: start });
+  store.getState().announceNavigationGpsWeak();
+  assert.equal(store.getState().navigationState.gpsWeak, true);
+  store.setState({ lastAnnouncement: 'No repeat' });
+  store.getState().announceNavigationGpsWeak();
+  store.getState().updateNavigationFix({ ...place, accuracy: 100, timestamp: Date.now() });
+  assert.equal(store.getState().lastAnnouncement, 'No repeat');
+  assert.equal(store.getState().navigationState.currentPosition.lat, start.lat);
+  store.getState().updateNavigationFix({ ...start, accuracy: 5, timestamp: Date.now() });
+  assert.equal(store.getState().navigationState.gpsWeak, false);
+});
+
+function attachConversation(t) {
+  const native = mocks['react-native'];
+  let press, change;
+  native.DeviceEventEmitter = { addListener(name, listener) {
+    assert.equal(name, 'NavidoorVolumePress');
+    press = listener;
+    return { remove: () => { press = null; } };
+  } };
+  t.mock.method(native.AppState, 'addEventListener', (_, listener) => {
+    change = listener;
+    return { remove: noOp };
+  });
+  store.setState({ userRole: 'navidoor_user', activeMode: 'home', isVoiceMuted: false,
+    activeLanguageCode: 'en', navigationState: store.getInitialState().navigationState });
+  const disconnect = require('../../hooks/useContinuousVoiceLoop').connectVoiceLoop();
+  t.after(disconnect);
+  return { press: () => press(), background: () => change('background') };
+}
+
+async function until(predicate) {
+  for (let i = 0; i < 150 && !predicate(); i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(predicate());
+}
+
+test('foreground volume shortcut starts one loop, waits for speech, resumes and exits by voice', async t => {
+  const { press } = attachConversation(t);
+  const requests = [];
+  mocks.voiceConversationService.voiceConversationService = {
+    processUserSpeech: async (text, language, context) => {
+      requests.push({ text, language, context });
+      return { answer: 'Paris is the capital.' };
+    },
+  };
+  const ready = () => store.getState().voiceState === 'listening' && store.getState().microphoneReady;
+  press();
+  press();
+  await until(ready);
+  const pending = autoResult(audio);
+  assert.equal(store.getState().voiceState, 'thinking');
+  transcription.resolve('What is the capital of France?');
+  await pending;
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].context.voiceConversation, true);
+  assert.equal(store.getState().voiceTranscript, requests[0].text);
+  assert.equal(store.getState().voiceReply, 'Paris is the capital.');
+  press();
+  assert.equal(store.getState().voiceState, 'speaking');
+  spoken.at(-1).onDone();
+  await until(ready);
+  await autoResult({ ...audio, liveTranscript: 'stop listening.' });
+  assert.equal(store.getState().isVoiceLoopActive, false);
+  assert.equal(store.getState().voiceState, 'idle');
+  assert.equal(requests.length, 1);
+});
+
+test('permission failure pauses hands-free capture and background cancels a late result', async t => {
+  const { press, background } = attachConversation(t);
+  const recorder = mocks.voiceRecordingService.voiceRecordingService;
+  const denied = t.mock.method(recorder, 'startRecording', async () => false);
+  press();
+  await until(() => !!store.getState().voiceError);
+  assert.match(store.getState().voiceError, /microphone/i);
+  assert.equal(store.getState().isVoiceLoopActive, false);
+  denied.mock.restore();
+  store.getState().setVoiceLoopActive(true);
+  if (spoken.length) spoken.at(-1).onDone();
+  await until(() => store.getState().microphoneReady);
+  const pending = autoResult(audio);
+  background();
+  transcription.resolve('Turn on torch');
+  await pending;
+  assert.equal(store.getState().voiceTranscript, '');
+  assert.equal(store.getState().isVoiceLoopActive, false);
+  assert.equal(store.getState().voiceState, 'idle');
+  store.setState({ isSosModalOpen: true });
+  press();
+  assert.equal(store.getState().isVoiceLoopActive, false);
+});
+
+test('a native audio interruption releases the recorder and discards partial commands', async t => {
+  const { VoiceRecordingService } = require('../voiceRecordingService.ts');
+  const service = new VoiceRecordingService();
+  const prior = mocks['expo-audio'];
+  const done = Promise.withResolvers();
+  let released = false;
+  mocks['expo-audio/build/AudioModule'] = {};
+  mocks['expo-audio'] = {
+    getRecordingPermissionsAsync: async () => ({ granted: true }),
+    AudioRecorder: class {
+      uri = 'partial-command.m4a';
+      async prepareToRecordAsync() {}
+      record() {}
+      getStatus() { return { mediaServicesDidReset: true }; }
+      async stop() {}
+      release() { released = true; }
+    },
+  };
+  t.after(() => {
+    mocks['expo-audio'] = prior;
+    delete mocks['expo-audio/build/AudioModule'];
+  });
+  assert.equal(await service.startRecording('en', done.resolve, true), true);
+  const result = await done.promise;
+  assert.equal(result.uri, null);
+  assert.equal(result.speechDetected, false);
+  assert.equal(released, true);
+  assert.equal(service.getRecordingStatus(), false);
+});

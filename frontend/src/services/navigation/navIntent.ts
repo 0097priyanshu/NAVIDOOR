@@ -1,7 +1,7 @@
 import type { NavigationState } from './navMachine';
 
 export type NavIntent =
-  | { type: 'SET_DESTINATION'; query: string }
+  | { type: 'SET_DESTINATION'; query: string; remaining?: string[] }
   | { type: 'SELECT'; index: number }
   | { type: 'CONFIRM' }
   | { type: 'REJECT' }
@@ -128,4 +128,8 @@ export function parseNavIntent(transcript: string, navState: Pick<NavigationStat
     if (negative.has(text)) return { type: 'REJECT' };
   }
   return null;
+}
+
+export function nearbyChoice(input: string) {
+  return choiceWords.get(normalize(input).replace(/^(?:(?:walk|go) to |take me to )?(?:the )?/i, '').replace(/^(first|second|third) one$/, '$1'));
 }

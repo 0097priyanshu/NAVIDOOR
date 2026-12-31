@@ -385,16 +385,19 @@ function createRouteService(options = {}) {
   let nextRequestAt = 0;
 
   async function waitForRateLimit() {
-    const now = Date.now();
-    const requestAt = Math.max(now, nextRequestAt);
-    nextRequestAt = requestAt + minIntervalMs;
-    const delay = requestAt - now;
-    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    // Recheck after a timer wakes. A late callback must not shorten the next interval.
+    while (Date.now() < nextRequestAt) {
+      await new Promise(resolve => setTimeout(resolve, nextRequestAt - Date.now()));
+    }
+    nextRequestAt = Date.now() + minIntervalMs;
   }
 
   async function fetchOsrmRoutes(request, wantAlternates) {
     const profile = request.mode === 'bicycle' ? 'bicycle' : request.mode === 'auto' ? 'driving' : 'foot';
-    const url = `${osrmBaseUrl}/route/v1/${profile}/${request.origin.lon},${request.origin.lat};${request.destination.lon},${request.destination.lat}` +
+    const base = profile === 'foot' && !options.osrmUrl
+      ? 'https://routing.openstreetmap.de/routed-foot' : osrmBaseUrl;
+    await waitForRateLimit();
+    const url = `${base}/route/v1/${profile}/${request.origin.lon},${request.origin.lat};${request.destination.lon},${request.destination.lat}` +
       `?overview=full&geometries=polyline6&steps=true&alternatives=${wantAlternates ? 'true' : 'false'}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);

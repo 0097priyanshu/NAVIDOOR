@@ -177,3 +177,18 @@ test('local fallback never expands a small radius for all or specific facilities
     assert.ok(result.places.every((item) => item.distanceMeters <= 200));
   }
 });
+
+test('metro fallback excludes shops, footways and stations under construction', async () => {
+  const service = createNearbyFacilitiesService({
+    fetchImpl: async url => {
+      if (!url.includes('/api?q=')) throw Error('Overpass unavailable');
+      const features = [['shop', 'shoes'], ['highway', 'footway'], ['railway', 'construction'], ['building', 'transportation']]
+        .map(([osm_key, osm_value], i) => ({
+          properties: { name: 'Metro ' + i, osm_key, osm_value }, geometry: { coordinates: [73.85, 18.52] },
+        }));
+      return { ok: true, json: async () => ({ features }) };
+    },
+  });
+  const result = await service.findNearby({ lat: 18.52, lon: 73.85, category: 'metro' });
+  assert.deepEqual(result.places.map(place => place.name), ['Metro 3']);
+});

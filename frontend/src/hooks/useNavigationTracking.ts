@@ -2,9 +2,8 @@ import { useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 import * as Location from 'expo-location';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
-import { confirmationRepeatMs } from '../services/navigation/puneServiceArea.json';
+import { confirmationRepeatMs, maxLocationAgeMs } from '../services/navigation/puneServiceArea.json';
 import { scheduleConfirmationRepeat } from '../services/navigation/navMachine';
-import { continuousVisionManager } from '../services/continuousVisionManager';
 import { distanceBetween, getInitialRelativeDirection } from '../services/navigation/routeTracker';
 import { useNavidoorStore } from '../store/useNavidoorStore';
 
@@ -47,11 +46,13 @@ export function useNavigationTracking(): void {
     const updateAddressIfNeeded = async (lat: number, lon: number) => {
       const prev = lastGeocodedCoords.current;
       if (prev && distanceBetween(prev, { lat, lon }) < 100) return;
-      lastGeocodedCoords.current = { lat, lon };
+      const point = { lat, lon };
+      lastGeocodedCoords.current = point;
+      setLiveUserAddress(null);
       try {
         if (Platform.OS !== 'web') {
           const geocode = await Location.reverseGeocodeAsync({ latitude: lat, longitude: lon });
-          if (!disposed && geocode && geocode.length > 0) {
+          if (!disposed && lastGeocodedCoords.current === point && geocode && geocode.length > 0) {
             const g = geocode[0];
             const primary = g.name || (g.streetNumber ? `${g.streetNumber} ${g.street}` : g.street) || g.district;
             const secondary = g.city || g.subregion || g.region || '';
@@ -67,7 +68,7 @@ export function useNavigationTracking(): void {
         if (res.ok) {
           const json = await res.json();
           const props = json?.features?.[0]?.properties;
-          if (!disposed && props) {
+          if (!disposed && lastGeocodedCoords.current === point && props) {
             const primary = props.name || props.street || props.district || props.suburb;
             const secondary = props.city || props.county || props.state || '';
             const formatted = [primary, secondary].filter(Boolean).join(', ');
@@ -256,12 +257,25 @@ export function useNavigationTracking(): void {
       }
     }
 
+    // A stalled watch can stop delivering both fixes and errors.
+    let watchdog: ReturnType<typeof setTimeout>;
+    let latestTimestamp = 0;
+    const armWatchdog = (timestamp?: number) => {
+      if (timestamp !== undefined) {
+        if (!Number.isFinite(timestamp) || timestamp <= latestTimestamp || timestamp > Date.now() + 5000) return;
+        latestTimestamp = timestamp;
+      }
+      clearTimeout(watchdog);
+      watchdog = setTimeout(() => { if (!disposed) announceNavigationGpsWeak(); }, maxLocationAgeMs);
+    };
+    armWatchdog();
     let activeWebWatchId: number | null = null;
     if (Platform.OS === 'web') {
       if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
         activeWebWatchId = navigator.geolocation.watchPosition(
           (position) => {
             if (disposed) return;
+            armWatchdog(position.timestamp);
             updateNavigationFix({
               lat: position.coords.latitude,
               lon: position.coords.longitude,
@@ -291,11 +305,12 @@ export function useNavigationTracking(): void {
           const subscription = await Location.watchPositionAsync(
             {
               accuracy: Location.Accuracy.High,
-              distanceInterval: 3,
+              distanceInterval: 0,
               timeInterval: 1000,
             },
             (position) => {
               if (disposed) return;
+              armWatchdog(position.timestamp);
               updateNavigationFix({
                 lat: position.coords.latitude,
                 lon: position.coords.longitude,
@@ -328,7 +343,7 @@ export function useNavigationTracking(): void {
           console.warn('[NavigationTracking] Could not release the screen-awake lock:', error);
         });
       }
-      continuousVisionManager.clearNavigationPrompts();
+      clearTimeout(watchdog);
     };
   }, [
     navigation.status,

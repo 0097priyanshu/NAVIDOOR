@@ -273,7 +273,7 @@ export default function App() {
 
     // Keep the GPS and speech controllers mounted while changing the visible page.
     return (
-      <SafeAreaView style={[styles.rootContainer, dark && { backgroundColor: '#161615' }]} edges={isProfileOpen ? [] : (medicine || navigating) ? ['top', 'left', 'right'] : undefined}>
+      <SafeAreaView style={[styles.rootContainer, dark && { backgroundColor: '#161615' }]} edges={isProfileOpen || activeMode === 'home' ? [] : (medicine || navigating) ? ['top', 'left', 'right'] : undefined}>
         {isProfileOpen ? <ProfileScreen sharingStatus={sharingStatus} /> : (
           <>
             <StatusBar style={(activeMode === 'home' || medicine || navigating) && !dark ? 'dark' : 'light'} />

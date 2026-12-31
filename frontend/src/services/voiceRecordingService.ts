@@ -101,7 +101,8 @@ export class VoiceRecordingService {
       this.vadSamples.push(value);
       const sorted = [...this.vadSamples].sort((a, b) => a - b);
       this.noiseFloorDb = sorted[Math.floor((sorted.length - 1) * 0.5)] ?? -55;
-      this.speechThresholdDb = this.noiseFloorDb + 10;
+      // Avoid calibrating above the user's voice if they begin speaking immediately.
+      this.speechThresholdDb = Math.min(-30, this.noiseFloorDb + 10);
       if (elapsed >= 480) console.log(`[VOICE] VAD calibrated: noiseFloor=${this.noiseFloorDb.toFixed(1)}dB threshold=${this.speechThresholdDb.toFixed(1)}dB`);
       return false;
     }
@@ -114,13 +115,18 @@ export class VoiceRecordingService {
     return false;
   }
 
-  private finalizeAutomatically(reason: 'silence' | 'max-length'): void {
+  private finalizeAutomatically(reason: 'silence' | 'max-length' | 'interrupted'): void {
     if (this.autoStopInProgress || !this.isRecording) return;
     this.autoStopInProgress = true;
     const callback = this.onAutoResultCallback;
     this.onAutoResultCallback = null;
     console.log(`[VOICE] Auto-stop reason=${reason} noiseFloor=${this.noiseFloorDb.toFixed(1)}dB threshold=${this.speechThresholdDb.toFixed(1)}dB speechDetected=${this.speechDetected} timeSinceLastSpeech=${this.lastSpeechAt ? Date.now() - this.lastSpeechAt : 'n/a'}ms`);
-    void this.stopRecording(reason).then((result) => callback?.(result)).catch((error) => {
+    void this.stopRecording(reason).then(result => {
+      // An interrupted recording may contain only part of a command. Never submit it.
+      callback?.(reason === 'interrupted'
+        ? { blob: null, uri: null, liveTranscript: '', speechDetected: false, durationMs: result.durationMs }
+        : result);
+    }).catch((error) => {
       console.error('[VOICE] Auto-stop finalization error:', error);
       callback?.({ blob: null, uri: null, liveTranscript: '', speechDetected: false, durationMs: Date.now() - this.recordingStartedAt });
     });
@@ -129,7 +135,7 @@ export class VoiceRecordingService {
   private armMaxRecordingTimer(): void {
     if (this.onAutoResultCallback) {
       if (this.autoStopTimer) clearTimeout(this.autoStopTimer);
-      this.autoStopTimer = setTimeout(() => this.finalizeAutomatically('max-length'), 9000);
+      this.autoStopTimer = setTimeout(() => this.finalizeAutomatically('max-length'), 20000);
     }
   }
 
@@ -187,7 +193,7 @@ export class VoiceRecordingService {
     return false;
   }
 
-  async startRecording(langCode: string = 'en', onAutoResult?: (result: VoiceRecordingResult) => void): Promise<boolean> {
+  async startRecording(langCode: string = 'en', onAutoResult?: (result: VoiceRecordingResult) => void, preferBackend = false): Promise<boolean> {
     const epoch = ++this.recordingEpoch;
     if (this.finishing) await this.finishing.catch(() => {});
     if (epoch !== this.recordingEpoch || isCriticalSpeechActive()) return false;
@@ -228,7 +234,7 @@ export class VoiceRecordingService {
                   allowsRecording: true,
                   playsInSilentMode: true,
                   shouldPlayInBackground: false,
-                  shouldRouteThroughEarpiece: true,
+                  shouldRouteThroughEarpiece: false,
                 });
                 console.log('[VoiceRecordingService] Configured expo-audio setAudioModeAsync (allowsRecording: true)');
               }
@@ -249,7 +255,7 @@ export class VoiceRecordingService {
               bitRate: 128000,
               android: { outputFormat: 'mpeg4', audioEncoder: 'aac' },
             };
-            const meteredOptions = { ...options, isMeteringEnabled: true };
+            const meteredOptions = { ...options, ...options[Platform.OS], isMeteringEnabled: true };
 
             if (this.recording) {
               try { await this.recording.stop(); } catch (e) {}
@@ -258,7 +264,7 @@ export class VoiceRecordingService {
 
             const recorder = new AudioRecorder(meteredOptions);
             if (typeof recorder.prepareToRecordAsync === 'function') {
-              await recorder.prepareToRecordAsync();
+              await recorder.prepareToRecordAsync(meteredOptions);
             }
             if (epoch !== this.recordingEpoch || isCriticalSpeechActive()) {
               try { await recorder.stop(); } catch {}
@@ -268,7 +274,7 @@ export class VoiceRecordingService {
             recorder.record();
             this.recording = recorder;
             this.armMaxRecordingTimer();
-            let lastMeteringLogAt = 0;
+            const startedAt = Date.now();
             this.mobileStatusInterval = setInterval(() => {
               if (!this.isRecording || !this.recording) return;
               try {
@@ -277,13 +283,14 @@ export class VoiceRecordingService {
                   : null;
                 const now = Date.now();
                 const metering = typeof status?.metering === 'number' ? status.metering : null;
-                if (now - lastMeteringLogAt >= 2000) {
-                  lastMeteringLogAt = now;
+                if (status?.mediaServicesDidReset || (status?.isRecording === false && now - startedAt > 500)) {
+                  this.finalizeAutomatically('interrupted');
+                  return;
                 }
                 if (this.observeMetering(metering, now)) return;
-                if (this.speechDetected && this.lastSpeechAt && now - this.lastSpeechAt >= 1700) this.finalizeAutomatically('silence');
+                if (this.speechDetected && this.lastSpeechAt && now - this.lastSpeechAt >= 1050) this.finalizeAutomatically('silence');
               } catch (error) {
-                console.error('[VoiceRecordingService] Metering sample error:', error);
+                this.finalizeAutomatically('interrupted');
               }
             }, 120);
             console.log('[VoiceRecordingService] Mobile expo-audio recording active');
@@ -321,7 +328,7 @@ export class VoiceRecordingService {
               if (!this.isRecording || !status) return;
               const now = Date.now();
               const metering = typeof status.metering === 'number' ? status.metering : null;
-              if (!this.observeMetering(metering, now) && this.speechDetected && this.lastSpeechAt && now - this.lastSpeechAt >= 1700) this.finalizeAutomatically('silence');
+              if (!this.observeMetering(metering, now) && this.speechDetected && this.lastSpeechAt && now - this.lastSpeechAt >= 1050) this.finalizeAutomatically('silence');
             };
 
             const { recording } = await Audio.Recording.createAsync(
@@ -365,6 +372,11 @@ export class VoiceRecordingService {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       try {
         if (!this.activeStream?.active) return false;
+        for (const track of this.activeStream.getAudioTracks()) {
+          track.onended = () => {
+            if (epoch === this.recordingEpoch) this.finalizeAutomatically('interrupted');
+          };
+        }
         const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioContextClass) {
           this.audioCtx = new AudioContextClass();
@@ -390,7 +402,7 @@ export class VoiceRecordingService {
 
               const now = Date.now();
               const db = rms > 0 ? 20 * Math.log10(rms) : null;
-              if (!this.observeMetering(db, now) && this.speechDetected && this.lastSpeechAt && now - this.lastSpeechAt >= 1700) this.finalizeAutomatically('silence');
+              if (!this.observeMetering(db, now) && this.speechDetected && this.lastSpeechAt && now - this.lastSpeechAt >= 1050) this.finalizeAutomatically('silence');
             }
           };
 
@@ -413,7 +425,7 @@ export class VoiceRecordingService {
 
       // Web SpeechRecognition for instant live transcript
       const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-      if (SpeechRecognition) {
+      if (SpeechRecognition && !(preferBackend && this.scriptNode)) {
         try {
           if (this.speechRecognition) {
             try { this.speechRecognition.abort(); } catch (e) {}
@@ -520,7 +532,7 @@ export class VoiceRecordingService {
     }
   }
 
-  async stopRecording(stopReason: 'silence' | 'max-length' | 'manual' = 'manual'): Promise<VoiceRecordingResult> {
+  async stopRecording(stopReason: 'silence' | 'max-length' | 'interrupted' | 'manual' = 'manual'): Promise<VoiceRecordingResult> {
     this.recordingEpoch++;
     if (!this.finishing) {
       this.finishing = this.finalizeRecording(stopReason).finally(() => { this.finishing = null; });
@@ -571,7 +583,11 @@ export class VoiceRecordingService {
       } catch (err) {
         console.warn('[VoiceRecordingService] Mobile stop recording error:', err);
       } finally {
+        this.recording.release?.();
         this.recording = null;
+        await getExpoAudio()?.setAudioModeAsync?.({
+          allowsRecording: false, playsInSilentMode: true, shouldRouteThroughEarpiece: false,
+        }).catch(() => {});
       }
     }
 

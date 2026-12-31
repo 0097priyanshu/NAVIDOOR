@@ -124,3 +124,10 @@ test('computes turn-by-turn steps, next turn distance, and ETA formatting', () =
   assert.equal(formatNavDuration(240), '4 min');
   assert.equal(formatNavDuration(3900), '1 hr 5 min');
 });
+
+test('do not declare arrival from across the street or early on a loop', () => {
+  const across = updateRouteTracker(route, createRouteTrackerState(), fix(300, 1000, 24), 1000);
+  assert.equal(across.state.arrived, false);
+  const loop = { ...route, shape: [atMeters(0), atMeters(100), atMeters(100, 50), atMeters(0, 8)] };
+  assert.equal(updateRouteTracker(loop, createRouteTrackerState(), fix(0, 1000), 1000).state.arrived, false);
+});

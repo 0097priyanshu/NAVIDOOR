@@ -32,15 +32,15 @@ const BOTTOM_TABS: BottomTabItem[] = [
     label: 'Home',
     accessibilityHint: 'Opens the main Navidoor Home screen',
     renderIcon: (active, size, dark) => (
-      <Home size={size} color={active ? '#FFFFFF' : (dark ? '#A8B8B0' : '#495E55')} strokeWidth={active ? 2.4 : 2} />
+      <Home size={size} color={active ? (dark ? '#F4F4F5' : '#1B4332') : (dark ? '#A1A1AA' : '#73777F')} strokeWidth={active ? 2.3 : 2} />
     ),
   },
   {
     id: 'assist',
     label: 'Vision',
     accessibilityHint: 'Opens Vision assistance including indoor guide, OCR reading, and medicine scanner',
-    renderIcon: (active, size, dark) => (
-      <Eye size={size} color={active ? '#FFFFFF' : (dark ? '#A8B8B0' : '#495E55')} strokeWidth={active ? 2.4 : 2} />
+    renderIcon: (_active, size, dark) => (
+      <Eye size={size} color={dark ? '#A1A1AA' : '#73777F'} strokeWidth={2} />
     ),
   },
   {
@@ -48,15 +48,15 @@ const BOTTOM_TABS: BottomTabItem[] = [
     label: 'Navigate',
     accessibilityHint: 'Opens outdoor navigation map and transport assistance',
     renderIcon: (active, size, dark) => (
-      <Compass size={size} color={active ? '#FFFFFF' : (dark ? '#A8B8B0' : '#495E55')} strokeWidth={active ? 2.4 : 2} />
+      <Compass size={size} color={active ? (dark ? '#F4F4F5' : '#1B4332') : (dark ? '#A1A1AA' : '#73777F')} fill={active ? (dark ? '#1B4332' : '#DCE9DF') : 'transparent'} strokeWidth={active ? 2.2 : 2} />
     ),
   },
   {
     id: 'settings',
     label: 'Settings',
     accessibilityHint: 'Opens app, voice, accessibility, and language settings',
-    renderIcon: (active, size, dark) => (
-      <Settings size={size} color={active ? '#FFFFFF' : (dark ? '#A8B8B0' : '#495E55')} strokeWidth={active ? 2.4 : 2} />
+    renderIcon: (_active, size, dark) => (
+      <Settings size={size} color={dark ? '#A1A1AA' : '#73777F'} strokeWidth={2} />
     ),
   },
 ];
@@ -79,7 +79,7 @@ export const RotatingAIModeWheel: React.FC = () => {
   if (isFirstTimeUser) return null;
 
   const isCompactMobile = width < 375;
-  const isWideViewport = width > 540;
+  const inline = activeMode === 'home' || activeMode === 'medicine' || activeMode === 'navigate';
   const activeTab = getActiveBottomTab(activeMode);
   const bottomPadding = Math.max(insets.bottom, Platform.OS === 'web' ? 6 : 8);
   const iconSize = isCompactMobile ? 19 : 21;
@@ -96,13 +96,12 @@ export const RotatingAIModeWheel: React.FC = () => {
   };
 
   return (
-    <View style={activeMode === 'medicine' || activeMode === 'navigate' ? styles.inlineBar : styles.barRoot} pointerEvents="box-none">
+    <View style={[inline ? styles.inlineBar : styles.barRoot,
+      activeMode === 'home' && { backgroundColor: dark ? '#161615' : '#F8F7F4' }]} pointerEvents="box-none">
       <View
         style={[
           styles.barSurface,
           dark && styles.barSurfaceDark,
-          isWideViewport && styles.barSurfaceWide,
-          isWideViewport && dark && { borderColor: '#36423D' },
           {
             paddingBottom: bottomPadding,
             paddingHorizontal: isCompactMobile ? 4 : 10,
@@ -118,20 +117,12 @@ export const RotatingAIModeWheel: React.FC = () => {
                 key={tab.id}
                 style={styles.tabButton}
                 onPress={() => handleTabPress(tab.id)}
-                activeOpacity={0.8}
+                activeOpacity={0.7}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: isActive }}
                 accessibilityLabel={`${tab.label} tab`}
                 accessibilityHint={tab.accessibilityHint}
               >
-                <View
-                  style={[
-                    styles.topIndicator,
-                    isCompactMobile && styles.topIndicatorCompact,
-                    isActive && styles.topIndicatorActive,
-                    isActive && dark && { backgroundColor: '#34D399' },
-                  ]}
-                />
                 <View
                   style={[
                     styles.iconPill,
@@ -144,10 +135,10 @@ export const RotatingAIModeWheel: React.FC = () => {
                 <Text
                   style={[
                     styles.tabLabel,
-                    dark && { color: '#A8B8B0' },
+                    dark && { color: '#A1A1AA' },
                     isCompactMobile && styles.tabLabelCompact,
                     isActive && styles.tabLabelActive,
-                    isActive && dark && { color: '#A7F3D0' },
+                    isActive && dark && { color: '#F4F4F5' },
                   ]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
@@ -164,7 +155,7 @@ export const RotatingAIModeWheel: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  inlineBar: { alignItems: 'center' },
+  inlineBar: { alignItems: 'stretch', width: '100%', flexShrink: 0 },
   barRoot: {
     position: 'absolute',
     bottom: 0,
@@ -172,21 +163,21 @@ const styles = StyleSheet.create({
     right: 0,
     zIndex: 110,
     elevation: 110,
-    alignItems: 'center',
+    alignItems: 'stretch',
   },
   barSurface: {
     width: '100%',
-    maxWidth: 540,
-    alignSelf: 'center',
-    backgroundColor: '#FAF8F2',
-    borderTopWidth: 1,
-    borderTopColor: '#D4E0D2',
-    paddingTop: 2,
-    shadowColor: '#0F2E27',
-    shadowOffset: { width: 0, height: -4 },
-    shadowOpacity: 0.1,
-    shadowRadius: 10,
-    elevation: 14,
+    alignSelf: 'stretch',
+    backgroundColor: 'rgba(255,255,255,0.76)',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(0,0,0,0.08)',
+    paddingTop: 10,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: -2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 12,
+    elevation: 12,
+    ...(Platform.OS === 'web' ? { backdropFilter: 'blur(20px) saturate(180%)', WebkitBackdropFilter: 'blur(20px) saturate(180%)' } as any : {}),
   },
   barSurfaceWide: {
     borderLeftWidth: 1,
@@ -196,63 +187,48 @@ const styles = StyleSheet.create({
     borderColor: '#D4E0D2',
   },
   barSurfaceDark: {
-    backgroundColor: '#1E2421',
-    borderTopColor: '#36423D',
+    backgroundColor: 'rgba(28,28,30,0.78)',
+    borderTopColor: 'rgba(255,255,255,0.12)',
   },
   tabsRow: {
     width: '100%',
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    justifyContent: 'space-around',
   },
   tabButton: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    minHeight: ACCESSIBILITY.minTouchTargetSize,
-    paddingTop: 2,
-    paddingBottom: 2,
-  },
-  topIndicator: {
-    width: 28,
-    height: 3,
-    borderRadius: 2,
-    backgroundColor: 'transparent',
-    marginBottom: 4,
-  },
-  topIndicatorCompact: {
-    width: 22,
-    marginBottom: 3,
-  },
-  topIndicatorActive: {
-    backgroundColor: COLORS.forestGreen,
+    minHeight: ACCESSIBILITY.minTouchTargetSize + 10,
+    paddingTop: 1,
+    paddingBottom: 3,
   },
   iconPill: {
-    width: 44,
-    height: 30,
-    borderRadius: 15,
+    width: 60,
+    height: 32,
+    borderRadius: 999,
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
   },
   iconPillCompact: {
-    width: 38,
-    height: 28,
-    borderRadius: 14,
+    width: 56,
   },
   iconPillActive: {
-    backgroundColor: COLORS.forestGreen,
+    backgroundColor: 'rgba(27,67,50,0.12)',
   },
   tabLabel: {
-    color: '#495E55',
-    fontSize: 11.5,
+    color: '#73777F',
+    fontSize: 10.5,
     fontWeight: '600',
-    marginTop: 2,
+    marginTop: 4,
   },
   tabLabelCompact: {
     fontSize: 10.5,
   },
   tabLabelActive: {
-    color: COLORS.forestGreen,
-    fontWeight: '800',
+    color: '#1B4332',
+    fontWeight: '700',
   },
 });

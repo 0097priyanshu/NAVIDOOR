@@ -68,3 +68,21 @@ test('falls back gracefully without failing the route when Overpass is unreachab
   assert.deepEqual(enriched.landmarks, []);
   assert.equal(enriched.maneuvers[0].instruction, 'Walk north.');
 });
+
+test('a failed Overpass lookup uses only nearby named Photon landmarks at a real turn', async () => {
+  const service = createLandmarkService({
+    fetchImpl: async url => {
+      if (!url.includes('/reverse?')) throw Error('unreachable');
+      return { ok: true, json: async () => ({ features: [{
+        geometry: { coordinates: [73.851, 18.52] },
+        properties: { name: 'Local pharmacy', osm_id: 123, osm_key: 'amenity', osm_value: 'pharmacy' },
+      }] }) };
+    },
+  });
+  const route = await service.enrichRouteWithLandmarks({
+    shape: [73.85, 73.851, 73.852].map(lon => ({ lat: 18.52, lon })),
+    maneuvers: [1, 10, 4].map((type, beginShapeIndex) => ({ type, beginShapeIndex, instruction: 'Turn right.' })),
+  });
+  assert.equal(route.maneuvers[1].instruction, 'Turn right (near Local pharmacy).');
+  assert.equal(route.landmarks.length, 1);
+});

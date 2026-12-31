@@ -51,6 +51,11 @@ const FACILITY_FILTERS = {
     photonQuery: 'bus stop',
     ql: (r, lat, lon) => `nwr(around:${r},${lat},${lon})["highway"="bus_stop"];nwr(around:${r},${lat},${lon})["amenity"="bus_station"];nwr(around:${r},${lat},${lon})["public_transport"="platform"]["bus"="yes"];`,
   },
+  metro: {
+    label: 'Metro Station',
+    photonQuery: 'metro station',
+    ql: (r, lat, lon) => `nwr(around:${r},${lat},${lon})["station"="subway"];nwr(around:${r},${lat},${lon})["railway"="subway_entrance"];`,
+  },
   railway_station: {
     label: 'Railway Station',
     photonQuery: 'railway station',
@@ -118,6 +123,7 @@ function inferCategoryFromTags(tags = {}, requestedCategory = 'all') {
   if (amenity === 'cafe') return 'cafe';
   if (amenity === 'atm' || amenity === 'bank') return 'atm';
   if (tags.highway === 'bus_stop' || amenity === 'bus_station' || tags.public_transport === 'platform') return 'bus_stop';
+  if (tags.station === 'subway' || tags.railway === 'subway_entrance') return 'metro';
   if (tags.railway === 'station' || tags.railway === 'halt' || tags.railway === 'subway_entrance') return 'railway_station';
   return 'public_building';
 }
@@ -237,6 +243,10 @@ function createNearbyFacilitiesService(options = {}) {
         const f = features[i];
         const coords = f?.geometry?.coordinates;
         const props = f?.properties || {};
+        if (category === 'metro' && !(
+          (props.osm_key === 'railway' && ['station', 'subway_entrance'].includes(props.osm_value)) ||
+          (props.osm_key === 'building' && ['transportation', 'train_station'].includes(props.osm_value))
+        )) continue;
         if (!Array.isArray(coords) || coords.length < 2) continue;
         const fLon = Number(coords[0]);
         const fLat = Number(coords[1]);

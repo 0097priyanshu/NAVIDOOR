@@ -28,6 +28,7 @@ export interface NavigationState {
   query: string | null;
   places: PlaceResult[];
   selectedPlace: PlaceResult | null;
+  itinerary?: { remaining: string[]; via: PlaceResult[] };
   searchId: number;
   routeRequestId: number;
   route: WalkingRoute | null;
@@ -36,6 +37,7 @@ export interface NavigationState {
   navigationProgressMeters: number;
   remainingRouteDistanceMeters: number | null;
   currentInstruction: string | null;
+  gpsWeak?: boolean;
   lastSpeech: NavSpeechEffect | null;
 }
 
@@ -120,6 +122,22 @@ const routeFailureSpeech: Record<Exclude<RouteFailureReason, 'permissionDenied' 
   failed: 'routeError',
 };
 
+function choosePlace(state: NavigationState, selectedPlace: PlaceResult): ReturnType<typeof reduceNavigation> {
+  const plan = state.itinerary;
+  if (plan?.remaining.length) {
+    const [query, ...remaining] = plan.remaining;
+    const searchId = state.searchId + 1;
+    return {
+      state: { ...state, query, searchId, places: [], status: 'SEARCHING',
+        itinerary: { remaining, via: [...plan.via, selectedPlace] } },
+      effects: [{ type: 'search', query, searchId }],
+    };
+  }
+  return say({ ...state, status: 'CONFIRMING', selectedPlace }, 'confirmDestination', {
+    name: selectedPlace.name, area: selectedPlace.area, distanceMeters: String(selectedPlace.distanceMeters),
+  });
+}
+
 export function reduceNavigation(
   state: NavigationState,
   action: NavigationAction | null,
@@ -133,6 +151,7 @@ export function reduceNavigation(
         ...state,
         status: 'SEARCHING' as const,
         query: action.query,
+        itinerary: action.remaining ? { remaining: action.remaining, via: [] } : undefined,
         places: [],
         selectedPlace: null,
         searchId,
@@ -140,6 +159,7 @@ export function reduceNavigation(
         route: null,
         routeLanguage: null,
         currentPosition: null,
+        gpsWeak: false,
         navigationProgressMeters: 0,
         remainingRouteDistanceMeters: null,
         currentInstruction: null,
@@ -152,12 +172,7 @@ export function reduceNavigation(
         return say({ ...state, status: 'IDLE', query: null, places: [], selectedPlace: null }, 'noResults');
       }
       if (action.places.length === 1) {
-        const selectedPlace = action.places[0];
-        return say({ ...state, status: 'CONFIRMING', places: action.places, selectedPlace }, 'confirmDestination', {
-          name: selectedPlace.name,
-          area: selectedPlace.area,
-          distanceMeters: String(selectedPlace.distanceMeters),
-        });
+        return choosePlace({ ...state, places: action.places }, action.places[0]);
       }
       const next = { ...state, status: 'CHOOSING' as const, places: action.places, selectedPlace: null };
       return say(next, 'chooseDestination', undefined, action.places);
@@ -196,6 +211,7 @@ export function reduceNavigation(
         route: action.route,
         routeLanguage: action.language,
         currentPosition: action.currentPosition || state.currentPosition,
+        gpsWeak: false,
         navigationProgressMeters: 0,
         remainingRouteDistanceMeters: action.route.distanceMeters,
         currentInstruction: action.route.maneuvers[0]?.instruction || null,
@@ -242,6 +258,7 @@ export function reduceNavigation(
       const next = {
         ...state,
         status: action.nearDestination ? 'ARRIVED' as const : state.status,
+        gpsWeak: !!action.gpsWeak,
         navigationProgressMeters: action.progressMeters,
         remainingRouteDistanceMeters: action.remainingMeters,
         currentInstruction: action.nearDestination ? null : action.currentInstruction,
@@ -258,16 +275,13 @@ export function reduceNavigation(
       return { state: next, effects: [] };
     }
     case 'GUIDANCE_PROMPT':
-      return state.status === 'NAVIGATING' ? say(state, action.key, action.values) : { state, effects: [] };
+      if (state.status !== 'NAVIGATING' || state.gpsWeak) return { state, effects: [] };
+      return say(action.key === 'gpsWeak' ? { ...state, gpsWeak: true } : state, action.key, action.values);
     case 'SELECT': {
       if (state.status !== 'CHOOSING') return { state, effects: [] };
       const selectedPlace = state.places[action.index - 1];
       if (!selectedPlace) return say(state, 'selectPrompt');
-      return say({ ...state, status: 'CONFIRMING', selectedPlace }, 'confirmDestination', {
-        name: selectedPlace.name,
-        area: selectedPlace.area,
-        distanceMeters: String(selectedPlace.distanceMeters),
-      });
+      return choosePlace(state, selectedPlace);
     }
     case 'REJECT':
       if (state.status === 'CONFIRMING' && state.places.length > 1) {
@@ -283,6 +297,7 @@ export function reduceNavigation(
       }
       return { state, effects: [] };
     case 'REPEAT':
+      if (state.status === 'NAVIGATING' && state.gpsWeak) return say(state, 'gpsWeak');
       if (state.status === 'NAVIGATING' && state.currentInstruction) {
         return say(state, 'repeatInstruction', { instruction: state.currentInstruction });
       }

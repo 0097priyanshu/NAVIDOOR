@@ -158,3 +158,15 @@ test('overzoom and failed street tiles crop the correct quadrant without moving 
   assert.equal(retry.top, -TILE_SIZE);
   assert.equal(rasterTile(184853, 117345, 18, 2).size, 4 * TILE_SIZE);
 });
+
+test('Expo Android shortcut installs once and forwards volume key events', () => {
+  const { addShortcut } = require('../../../plugins/withNavigationVolume');
+  const source = addShortcut('class MainActivity : ReactActivity() {}');
+  assert.equal(addShortcut(source), source);
+  assert.match(source, /KEYCODE_VOLUME_DOWN/);
+  assert.match(source, /KEYCODE_VOLUME_UP/);
+  assert.doesNotMatch(source, /lastVolumeDownAt/);
+  assert.match(source, /event.repeatCount == 0/);
+  assert.match(source, /emitDeviceEvent\("NavidoorVolumePress"/);
+  assert.match(source, /return super.dispatchKeyEvent\(event\)/);
+});

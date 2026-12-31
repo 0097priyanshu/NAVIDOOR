@@ -36,7 +36,7 @@ import { COLORS, getFontSizes } from '../../theme/designSystem';
 import { announceForScreenReader } from '../../utils/accessibilityUtils';
 import { buildPersonalizedGreeting, getTimeGreeting } from '../../utils/greetingUtils';
 import { triggerActionHaptic, triggerSelectionHaptic } from '../../utils/hapticUtils';
-import { FOOTER_NAV_BASE_HEIGHT } from '../navigation/RotatingAIModeWheel';
+import { JourneyFooter } from '../common/JourneyFooter';
 
 let hasGreetedOnLaunch = false;
 
@@ -109,10 +109,8 @@ export const HomeDashboard: React.FC = () => {
   const scheme = useColorScheme();
   const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
   const ink = dark ? { color: '#F1F1ED' } : themeMode !== 'standard' ? { color: '#000000' } : null;
-  const surface = {
-    ...(dark ? { backgroundColor: '#282E2B' } : {}),
-    ...(themeMode !== 'standard' ? { borderWidth: 2, borderColor: dark ? '#FFFFFF' : '#111111' } : {}),
-  };
+  const surface = dark ? styles.surfaceDark : styles.surface;
+  const cardLabel = dark ? { color: '#F1F5F2' } : { color: '#1B4332' };
   const [showAllModules, setShowAllModules] = useState(false);
   const [backendOnline, setBackendOnline] = useState(false);
   const insets = useSafeAreaInsets();
@@ -122,7 +120,6 @@ export const HomeDashboard: React.FC = () => {
     familyConnectedUserData?.userName ||
     familyConnectedUserData?.name ||
     'Family Member';
-  const bottomScrollPad = FOOTER_NAV_BASE_HEIGHT + Math.max(insets.bottom, Platform.OS === 'web' ? 6 : 8) + 22;
 
   useEffect(() => {
     let mounted = true;
@@ -219,10 +216,12 @@ export const HomeDashboard: React.FC = () => {
   ];
 
   return (
-    <View style={[styles.root, dark && { backgroundColor: '#161615' }]}>
+    <View style={[styles.root, dark && { backgroundColor: '#161615' },
+      { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
       <ScrollView
         style={styles.scroll}
-        contentContainerStyle={[styles.scrollContent, { paddingBottom: bottomScrollPad }]}
+        contentContainerStyle={styles.scrollContent}
+        contentInsetAdjustmentBehavior="never"
         showsVerticalScrollIndicator={false}
       >
         {/* 1. HEADER: BRAND LOGO + PROFILE/ACCESSIBILITY */}
@@ -328,8 +327,8 @@ export const HomeDashboard: React.FC = () => {
               accessibilityHint={item.accessibilityHint}
               accessibilityRole="button"
             >
-              <View style={styles.quickIconWrap}>{item.icon}</View>
-              <Text style={[styles.quickCardLabel, ink]} numberOfLines={2}>
+              {item.icon}
+              <Text style={[styles.quickCardLabel, cardLabel]} numberOfLines={2}>
                 {item.label}
               </Text>
             </TouchableOpacity>
@@ -366,7 +365,7 @@ export const HomeDashboard: React.FC = () => {
 
         {/* 5.5 EMERGENCY CALL BAR */}
         <TouchableOpacity
-          style={[styles.callBar, dark && styles.callBarDark]}
+          style={[styles.emergencyBar, styles.callBar, dark && styles.callBarDark]}
           onPress={() => {
             suppressGlobalSosTaps(1500);
             triggerEmergencyCallConfirm();
@@ -377,15 +376,15 @@ export const HomeDashboard: React.FC = () => {
           accessibilityRole="button"
         >
           <View style={styles.sosLeftGroup}>
-            <Phone size={20} color="#FFFFFF" />
-            <Text style={styles.sosBarText}>Emergency Call</Text>
+            <Phone size={20} color={dark ? "#D9F0E3" : "#1B4332"} />
+            <Text style={[styles.sosBarText, styles.callBarText, dark && { color: '#D9F0E3' }]}>Emergency Call</Text>
           </View>
-          <ChevronRight size={20} color="#FFFFFF" />
+          <ChevronRight size={20} color={dark ? "#D9F0E3" : "#1B4332"} />
         </TouchableOpacity>
 
         {/* 6. EMERGENCY SOS ACTION BAR */}
         <TouchableOpacity
-          style={styles.sosBar}
+          style={[styles.emergencyBar, styles.sosBar]}
           onPress={triggerSosAlert}
           activeOpacity={0.88}
           accessibilityLabel="Emergency SOS"
@@ -398,6 +397,7 @@ export const HomeDashboard: React.FC = () => {
           </View>
           <ChevronRight size={20} color="#FFFFFF" />
         </TouchableOpacity>
+        <JourneyFooter dark={dark} contrast={themeMode !== 'standard'} fontScale={fontScale} />
       </ScrollView>
     </View>
   );
@@ -405,18 +405,20 @@ export const HomeDashboard: React.FC = () => {
 
 const styles = StyleSheet.create({
   root: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: COLORS.warmCreamBg,
-    zIndex: 28,
-    elevation: 28,
+    flex: 1,
+    minHeight: 0,
+    backgroundColor: '#F8F7F4',
   },
   scroll: {
     flex: 1,
+    minHeight: 0,
+    ...(Platform.OS !== 'web' && { overflow: 'hidden' as const }),
   },
   scrollContent: {
-    paddingTop: Platform.OS === 'ios' ? 54 : (Platform.OS === 'android' ? 38 : 18),
+    paddingTop: 14,
+    // The fixed tab bar occupies its own row including the bottom safe area.
+    paddingBottom: 24,
     paddingHorizontal: 18,
-    paddingBottom: 108,
     maxWidth: 540,
     width: '100%',
     alignSelf: 'center',
@@ -562,33 +564,36 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     justifyContent: 'space-between',
-    gap: 10,
-    marginBottom: 12,
+    gap: 12,
+    marginBottom: 14,
+  },
+  surface: {
+    backgroundColor: 'rgba(255,255,255,0.72)',
+    borderColor: 'rgba(27,67,50,0.10)',
+  },
+  surfaceDark: {
+    backgroundColor: 'rgba(36,43,40,0.82)',
+    borderColor: 'rgba(255,255,255,0.12)',
   },
   quickCard: {
-    width: '48.2%',
-    backgroundColor: COLORS.sageCard,
+    flexBasis: '46%',
+    flexGrow: 1,
+    minWidth: 0,
     borderRadius: 18,
     borderWidth: 1,
-    borderColor: '#D4E0D2',
-    paddingVertical: 16,
-    paddingHorizontal: 12,
+    paddingVertical: 19,
+    paddingHorizontal: 18,
     alignItems: 'center',
     justifyContent: 'center',
     minHeight: 96,
-    gap: 8,
-  },
-  quickIconWrap: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
+    gap: 9,
+    boxShadow: '0px 4px 16px rgba(0,0,0,0.04)',
+    ...(Platform.OS === 'web' ? { backdropFilter: 'blur(16px) saturate(150%)', WebkitBackdropFilter: 'blur(16px) saturate(150%)' } as any : {}),
   },
   quickCardLabel: {
-    color: '#112A24',
+    color: '#1B4332',
     fontSize: 13.5,
-    fontWeight: '800',
+    fontWeight: '600',
     textAlign: 'center',
   },
   extraModulesWrap: {
@@ -658,15 +663,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  sosBar: {
+  emergencyBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: COLORS.coralSos,
     borderRadius: 18,
+    borderWidth: 1,
+    borderColor: 'transparent',
     paddingVertical: 14,
     paddingHorizontal: 18,
     minHeight: 54,
+  },
+  sosBar: {
+    marginBottom: 16,
+    backgroundColor: COLORS.coralSos,
     shadowColor: '#D9533F',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.25,
@@ -675,32 +685,27 @@ const styles = StyleSheet.create({
   },
   sosLeftGroup: {
     flexDirection: 'row',
+    flex: 1,
     alignItems: 'center',
     gap: 10,
   },
   sosBarText: {
+    flexShrink: 1,
     color: '#FFFFFF',
     fontSize: 16,
     fontWeight: '900',
     letterSpacing: 0.3,
   },
   callBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: COLORS.forestGreen,
-    borderRadius: 18,
-    paddingVertical: 14,
-    paddingHorizontal: 18,
-    minHeight: 54,
+    backgroundColor: 'rgba(27,67,50,0.14)',
+    borderColor: 'rgba(27,67,50,0.18)',
     marginBottom: 10,
-    shadowColor: '#0F2E27',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-    elevation: 4,
+    boxShadow: '0px 3px 12px rgba(15,46,39,0.05)',
+    ...(Platform.OS === 'web' ? { backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)' } as any : {}),
   },
   callBarDark: {
-    backgroundColor: '#1F5649',
+    backgroundColor: 'rgba(28,45,38,0.74)',
+    borderColor: 'rgba(255,255,255,0.14)',
   },
+  callBarText: { color: '#1B4332', fontWeight: '700' },
 });

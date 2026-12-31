@@ -49,7 +49,6 @@ import { getDevelopmentOrigin, searchPlaces, type PlaceResult } from '../../serv
 import { defaultSearchRadiusMeters, maxLocationAgeMs } from '../../services/navigation/puneServiceArea.json';
 import { getTranslation } from '../../utils/translations';
 import { ACCESSIBILITY, getThemeColors, getFontSizes } from '../../theme/designSystem';
-import { announceForScreenReader } from '../../utils/accessibilityUtils';
 import type { TravelMode } from '../../services/navigation/routeService';
 import {
   estimateRemainingSeconds,
@@ -64,7 +63,7 @@ import { useNavidoorStore } from '../../store/useNavidoorStore';
 import { triggerActionHaptic, triggerSelectionHaptic } from '../../utils/hapticUtils';
 import { unlockWebSpeech } from '../../utils/speechUtils';
 import NavigationMapView from './NavigationMapView';
-import { VoiceMicButton } from '../common/VoiceMicOverlay';
+import { NavigationTalkButton } from './NavigationTalkButton';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -222,13 +221,6 @@ export function NavigationMap() {
     return getNextTurnInfo(navigation.route, navigation.navigationProgressMeters);
   }, [navigation.route, navigation.navigationProgressMeters]);
 
-  useEffect(() => {
-    if (navigation.status !== 'CONFIRMING' || !navigation.selectedPlace) return;
-    const phrases = getTranslation(activeLanguageCode).navigation || getTranslation('en').navigation!;
-    const place = navigation.selectedPlace;
-    announceForScreenReader(phrases.confirmDestination(place.name, place.area, place.distanceMeters));
-  }, [navigation.status, navigation.searchId, navigation.selectedPlace?.id, activeLanguageCode, dispatchNavigation]);
-
   const isNavigating = navigation.status === 'NAVIGATING';
 
   const followingStep = useMemo(() => {
@@ -350,7 +342,7 @@ export function NavigationMap() {
   const accuracyMeters = liveUserPosition?.accuracy != null && Number.isFinite(liveUserPosition.accuracy)
     ? Math.round(liveUserPosition.accuracy)
     : null;
-  const isWeakGps = accuracyMeters !== null && accuracyMeters > 20;
+  const isWeakGps = navigation.gpsWeak || (accuracyMeters !== null && accuracyMeters > 20);
   const hasRouteSheet = isChoosing || isConfirming || isRouting || isNavigating || isArrived;
   const hasBottomSheet = hasRouteSheet || showFacilitiesSheet;
   const optionsVisible = !hasBottomSheet || showOptions;
@@ -383,18 +375,14 @@ export function NavigationMap() {
           </View>
         )}
 
-        {isNavigating && nextTurn ? (
+        {isNavigating && nextTurn && !navigation.gpsWeak ? (
           <View style={styles.turnBannerStack}>
-            <View
-              style={styles.turnBanner}
-              accessible
-              accessibilityLiveRegion="polite"
-              accessibilityLabel={`${nextTurn.distanceToTurnMeters <= 5 ? 'Now' : `In ${formatNavDistance(nextTurn.distanceToTurnMeters)}`}, ${nextTurn.instruction}`}
-            >
+            <View style={styles.turnBanner}>
               <View style={styles.turnIconCircle}>
                 <ManeuverIcon type={nextTurn.maneuverType} instruction={nextTurn.instruction} color="#FFFFFF" size={24} />
               </View>
-              <View style={styles.turnTextGroup}>
+              <View style={styles.turnTextGroup} accessible
+                accessibilityLabel={`${nextTurn.distanceToTurnMeters <= 5 ? 'Now' : `In ${formatNavDistance(nextTurn.distanceToTurnMeters)}`}, ${nextTurn.instruction}`}>
                 <Text style={styles.turnDistanceText}>
                   {nextTurn.distanceToTurnMeters <= 5 ? 'Now' : `In ${formatNavDistance(nextTurn.distanceToTurnMeters)}`}
                 </Text>
@@ -586,6 +574,7 @@ export function NavigationMap() {
                   />
                   <TouchableOpacity
                     style={styles.originSearchBtn}
+                    accessibilityLabel="Search for starting point"
                     accessibilityRole="button"
                     onPress={() => void handleSearchOrigin()}
                     disabled={isSearchingOrigin}
@@ -598,6 +587,7 @@ export function NavigationMap() {
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.useGpsBtn}
+                    accessibilityLabel="Use current GPS location as start"
                     accessibilityRole="button"
                     onPress={() => {
                       useCurrentLocationAsOrigin();
@@ -614,6 +604,7 @@ export function NavigationMap() {
                   <TouchableOpacity
                     key={`orig-${cand.id}`}
                     style={styles.originCandidateRow}
+                    accessibilityLabel={`Start at ${cand.name}, ${cand.area}`}
                     accessibilityRole="button"
                     onPress={() => {
                       setCustomOriginPlace(cand);
@@ -690,7 +681,7 @@ export function NavigationMap() {
 
         {isNavigating && isWeakGps && (
           <View style={styles.weakGpsPill} pointerEvents="none" accessibilityLiveRegion="assertive" accessible>
-            <Text style={styles.weakGpsText}>Weak GPS signal (±{accuracyMeters}m)</Text>
+            <Text style={styles.weakGpsText}>{navigation.gpsWeak ? 'GPS unreliable. Guidance paused.' : `Weak GPS signal (±${accuracyMeters}m)`}</Text>
           </View>
         )}
       </ScrollView>
@@ -752,7 +743,7 @@ export function NavigationMap() {
               )}
             </View>
             <View style={[styles.talk, compactMap && styles.compactTalk]}>
-              <VoiceMicButton iconOnly={compactMap} />
+              <NavigationTalkButton iconOnly={compactMap} />
             </View>
           </View>
         </View>
@@ -840,6 +831,7 @@ export function NavigationMap() {
                         return (
                           <TouchableOpacity
                             key={`closest-${catKey}`}
+                            accessibilityRole="button"
                             style={[styles.closestPickChip, match.id === selectedFacilityId && styles.closestPickChipActive]}
                             onPress={() => selectFacilityById(match.id)}
                             accessibilityLabel={`Nearest ${labelMap[catKey]}: ${match.name}, ${formatNavDistance(match.distanceMeters)}`}
@@ -923,6 +915,7 @@ export function NavigationMap() {
                 <TouchableOpacity
                   key={place.id}
                   style={styles.placeRow}
+                  accessibilityRole="button"
                   onPress={() => {
                     triggerActionHaptic();
                     unlockWebSpeech();
@@ -957,6 +950,7 @@ export function NavigationMap() {
                   <View style={styles.placeTextCol}>
                     <Text style={[styles.placeName, { color: confirmColors.textPrimary, fontSize: confirmFonts.base }]}>{navigation.selectedPlace.name}</Text>
                     <Text style={[styles.placeMeta, { color: confirmColors.textPrimary, fontSize: confirmFonts.sm }]}>
+                      {navigation.itinerary?.via.length ? `GPS → ${navigation.itinerary.via.map(p => p.name).join(' → ')} → ${navigation.selectedPlace.name}\n` : ''}
                       {navigation.selectedPlace.area ? `${navigation.selectedPlace.area} • ` : ''}
                       {formatNavDistance(navigation.selectedPlace.distanceMeters)} straight-line
                     </Text>
@@ -966,6 +960,7 @@ export function NavigationMap() {
                   onPress={cancelNavigation}
                   style={styles.closeCircleBtn}
                   accessibilityLabel={confirmPhrases.confirmNo}
+                  accessibilityRole="button"
                 >
                   <X size={16} color="#475569" />
                 </TouchableOpacity>
@@ -1074,7 +1069,7 @@ export function NavigationMap() {
                 <View style={styles.stepsContent}>
                   <View style={styles.sheetHeaderRow}>
                     <Text style={styles.sheetTitle}>TURN-BY-TURN & LANDMARKS</Text>
-                    <TouchableOpacity style={styles.iconBtn} accessibilityRole="button" onPress={() => setShowSteps(false)}>
+                    <TouchableOpacity style={styles.iconBtn} accessibilityRole="button" accessibilityLabel="Close route steps" onPress={() => setShowSteps(false)}>
                       <Text style={styles.hideStepsText}>Hide</Text>
                     </TouchableOpacity>
                   </View>
@@ -1127,11 +1122,11 @@ export function NavigationMap() {
 
           {/* D. ARRIVED BANNER */}
           {isArrived && navigation.selectedPlace && (
-            <View style={styles.arrivedCard} accessibilityLiveRegion="assertive" accessible>
+            <View style={styles.arrivedCard}>
               <CheckCircle2 size={24} color="#FFFFFF" />
-              <View style={styles.placeTextCol}>
-                <Text style={styles.arrivedTitle}>Arrived at {navigation.selectedPlace.name}</Text>
-                <Text style={styles.arrivedSub}>You have reached your destination.</Text>
+              <View style={styles.placeTextCol} accessible accessibilityLiveRegion="polite">
+                <Text style={styles.arrivedTitle}>{navigation.selectedPlace.name}</Text>
+                <Text style={styles.arrivedSub}>End of the mapped route. Please verify the entrance.</Text>
               </View>
               <TouchableOpacity
                 style={styles.arrivedDoneBtn}

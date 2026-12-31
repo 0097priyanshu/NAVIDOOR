@@ -1,8 +1,9 @@
 import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Switch, useColorScheme } from 'react-native';
+import { JourneyFooter } from '../../common/JourneyFooter';
 import { useNavidoorStore } from '../../../store/useNavidoorStore';
 import { SUPPORTED_LANGUAGES_META } from '../../../services/voiceAssistantBackend';
-import { Sliders, Eye, Globe, Check } from 'lucide-react-native';
+import { Sliders, Eye, Globe, Check, AudioLines, Vibrate } from 'lucide-react-native';
 import { triggerSelectionHaptic, triggerTestVibrationPulse } from '../../../utils/hapticUtils';
 
 export const SettingsPanel = () => {
@@ -26,11 +27,12 @@ export const SettingsPanel = () => {
   const dark = appearance === 'dark' || (appearance === 'auto' && scheme === 'dark');
 
   return (
-    <View style={[styles.card, dark && styles.cardDark]}>
+    <View style={[styles.settingsGroups, dark && styles.settingsGroupsDark]}>
+      <View style={[styles.card, dark && styles.cardDark]}>
       {/* 1. SYSTEM & VOICE AUDIO SETTINGS */}
       <View style={styles.subSectionBox}>
         <View style={styles.subSectionHeader}>
-          <Sliders size={18} color={dark ? '#34D399' : '#153E35'} />
+          <AudioLines size={18} color={dark ? '#34D399' : '#153E35'} />
           <Text style={[styles.subSectionTitle, dark && styles.subSectionTitleDark]}>SYSTEM & VOICE AUDIO</Text>
         </View>
 
@@ -41,6 +43,7 @@ export const SettingsPanel = () => {
               { label: '0.85x', val: 0.85 },
               { label: '1.0x', val: 1.0 },
               { label: '1.25x', val: 1.25 },
+              { label: '1.5x', val: 1.5 },
             ].map((item) => {
               const isActive = Math.abs(speechRate - item.val) < 0.05;
               return (
@@ -84,7 +87,9 @@ export const SettingsPanel = () => {
       </View>
 
       {/* 2. ACCESSIBILITY PREFERENCES */}
-      <View style={[styles.accessibilitySubBox, dark && styles.dividerDark]}>
+      </View>
+      <View style={[styles.card, dark && styles.cardDark]}>
+      <View style={styles.accessibilitySubBox}>
         <View style={styles.subSectionHeader}>
           <Eye size={18} color={dark ? '#34D399' : '#153E35'} />
           <Text style={[styles.subSectionTitle, dark && styles.subSectionTitleDark]} accessibilityRole="header">ACCESSIBILITY PREFERENCES</Text>
@@ -162,7 +167,9 @@ export const SettingsPanel = () => {
       </View>
 
       {/* 3. VOICE & APP LANGUAGE (moved from primary nav into Settings) */}
-      <View style={[styles.accessibilitySubBox, dark && styles.dividerDark]}>
+      </View>
+      <View style={[styles.card, dark && styles.cardDark]}>
+      <View style={styles.accessibilitySubBox}>
         <View style={styles.subSectionHeader}>
           <Globe size={18} color={dark ? '#34D399' : '#153E35'} />
           <Text style={[styles.subSectionTitle, dark && styles.subSectionTitleDark]}>VOICE & APP LANGUAGE</Text>
@@ -194,33 +201,30 @@ export const SettingsPanel = () => {
           })}
         </View>
       </View>
+      </View>
+      <JourneyFooter dark={dark} contrast={themeMode !== 'standard'} fontScale={fontScale} />
     </View>
   );
 };
 
 const styles = StyleSheet.create({
+  settingsGroups: { gap: 12, paddingBottom: 18 },
+  settingsGroupsDark: { backgroundColor: '#161615' },
   card: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 24,
+    borderRadius: 16,
     padding: 18,
-    borderWidth: 1.5,
-    borderColor: '#C7D6C4',
-    shadowColor: '#0F2E27',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.12,
-    shadowRadius: 16,
-    elevation: 6,
-    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(20,58,39,0.06)',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.035,
+    shadowRadius: 12,
+    elevation: 2,
+    marginBottom: 0,
   },
-  subSectionBox: {
-    marginBottom: 12,
-  },
-  accessibilitySubBox: {
-    marginTop: 6,
-    paddingTop: 12,
-    borderTopWidth: 1.5,
-    borderTopColor: '#C7D6C4',
-  },
+  subSectionBox: { marginBottom: 0 },
+  accessibilitySubBox: { marginTop: 0, paddingTop: 0, borderTopWidth: 0 },
   subSectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -229,9 +233,9 @@ const styles = StyleSheet.create({
   },
   subSectionTitle: {
     color: '#153E35',
-    fontSize: 12,
-    fontWeight: '900',
-    letterSpacing: 1.2,
+    fontSize: 11.5,
+    fontWeight: '800',
+    letterSpacing: 1.1,
   },
   settingItem: {
     flexDirection: 'row',
@@ -275,8 +279,8 @@ const styles = StyleSheet.create({
   },
   testVibrateBtn: {
     marginTop: 8,
-    backgroundColor: '#153E35',
-    paddingVertical: 10,
+    backgroundColor: '#143A27',
+    paddingVertical: 14,
     borderRadius: 12,
     alignItems: 'center',
   },
@@ -292,6 +296,8 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   langRow: {
+    minWidth: '30%',
+    flexGrow: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -315,10 +321,8 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontWeight: '800',
   },
-  cardDark: {
-    backgroundColor: '#282E2B',
-    borderColor: '#36423D',
-  },
+  cardDark: { backgroundColor: '#242925', borderColor: 'rgba(255,255,255,0.09)' },
+
   dividerDark: {
     borderTopColor: '#36423D',
   },

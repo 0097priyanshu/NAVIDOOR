@@ -54,7 +54,7 @@ export function distanceBetween(a: LocationCoordinates, b: LocationCoordinates):
   return EARTH_RADIUS_METERS * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
 
-function routeMetrics(route: WalkingRoute): RouteMetrics {
+export function routeMetrics(route: WalkingRoute): RouteMetrics {
   const cumulativeMeters = [0];
   for (let index = 1; index < route.shape.length; index += 1) {
     cumulativeMeters.push(
@@ -112,7 +112,8 @@ function nearestRouteProgress(
 }
 
 function isTurn(maneuver: RouteManeuver): boolean {
-  if (maneuver.type !== null) return maneuver.type >= 9 && maneuver.type <= 16;
+  if (maneuver.type !== null && maneuver.type >= 9 && maneuver.type <= 16) return true;
+  if (maneuver.checkpoint) return true;
   return /\b(?:turn|u-turn|bear|keep left|keep right)\b|(?:मुड़|बाएं|बायें|दाएं|दाहिने)/iu.test(maneuver.instruction);
 }
 
@@ -133,7 +134,7 @@ function currentInstruction(
   progressMeters: number,
 ): string | null {
   return nextTurnManeuver(route, cumulativeMeters, progressMeters)?.instruction ||
-    route.maneuvers[route.maneuvers.length - 1]?.instruction || null;
+    route.maneuvers.find(m => cumulativeMeters[m.endShapeIndex] > progressMeters && m.type !== 4)?.instruction || null;
 }
 
 export function createRouteTrackerState(lastRerouteAt = Number.NEGATIVE_INFINITY): RouteTrackerState {
@@ -198,7 +199,7 @@ export function updateRouteTracker(
   nextState = { ...nextState, offRouteFixes: 0, progressMeters: nearest.progressMeters };
   const updatedRemaining = Math.max(0, metrics.totalMeters - nextState.progressMeters);
   const distanceToEnd = distanceBetween(fix, route.shape[route.shape.length - 1]);
-  if (updatedRemaining <= 15 || distanceToEnd <= 15) {
+  if (updatedRemaining <= 15 && distanceToEnd <= 15) {
     events.push({ type: 'nearDestination' });
     return {
       state: { ...nextState, arrived: true },

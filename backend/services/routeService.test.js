@@ -376,7 +376,7 @@ test('Valhalla and OSRM reject a detour outside Pune with both endpoints inside'
       minIntervalMs: 0, enableOsrmFallback: true,
       fetchImpl: async (url) => {
         calls++;
-        if (String(url).includes('project-osrm')) {
+        if (String(url).includes('routed-foot')) {
           return Response.json({ code: 'Ok', routes: [{ geometry, distance: 300, duration: 220 }] });
         }
         if (osrm) return new Response('', { status: 503 });

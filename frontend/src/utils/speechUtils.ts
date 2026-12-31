@@ -1,9 +1,10 @@
 import * as Speech from 'expo-speech';
+import { createAudioPlayer } from 'expo-audio';
+import { requestVoiceAudio } from '../services/voiceAssistantBackend';
 import { Platform } from 'react-native';
 import { SupportedLanguageCode } from '../types';
 
 let currentUtterance: SpeechSynthesisUtterance | null = null;
-let currentAudioElement: HTMLAudioElement | null = null;
 export type SpeechCompletionEvent = 'done' | 'error' | 'stopped';
 type SpeechCompletionHandler = (event: SpeechCompletionEvent, speechId: number) => void;
 const speechCompletionHandlers = new Set<SpeechCompletionHandler>();
@@ -61,9 +62,58 @@ export function normalizeSpeechText(text: string): string {
   return String(text || '').replace(/\bNAVIDOOR\b/g, 'Navidoor');
 }
 
+let cancelPlayback: (() => void) | undefined;
+
+async function playVoice(audio: string, id: number, rate: number) {
+  let uri = 'data:audio/wav;base64,' + audio;
+  let cleanup = () => {};
+  if (Platform.OS !== 'web') {
+    const fs = await import('expo-file-system/legacy');
+    uri = fs.cacheDirectory + 'voice-' + id + '.wav';
+    cleanup = () => { void fs.deleteAsync(uri, { idempotent: true }).catch(() => {}); };
+    await fs.writeAsStringAsync(uri, audio, { encoding: fs.EncodingType.Base64 });
+  }
+  if (id !== activeSpeechId) { cleanup(); return false; }
+  return new Promise<boolean>((resolve) => {
+    let player: ReturnType<typeof createAudioPlayer> | undefined;
+    const release = () => {
+      clearTimeout(timer);
+      if (cancelPlayback === release) cancelPlayback = undefined;
+      player?.remove();
+      cleanup();
+      resolve(false);
+    };
+    // Audio focus loss can prevent didJustFinish. Never leave the voice loop stuck.
+    let playing = false;
+    let timer = setTimeout(release, 2000);
+    cancelPlayback = release;
+    try {
+      player = createAudioPlayer(uri);
+      player.addListener('playbackStatusUpdate', status => {
+        if (cancelPlayback !== release) return;
+        if (!playing && (status.playing || status.didJustFinish)) {
+          playing = true;
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            release();
+            notifySpeechCompletion(id, 'error');
+          }, (Math.max(5, status.duration || 45) / Math.max(rate, 0.25) + 5) * 1000);
+          resolve(true);
+        }
+        if (status.didJustFinish) {
+          release();
+          notifySpeechCompletion(id, 'done');
+        }
+      });
+      player.setPlaybackRate(rate);
+      player.play();
+    } catch { release(); }
+  });
+}
+
 export const speakAnnouncement = async (
   text: string, 
-  options: { rate?: number; pitch?: number; interrupt?: boolean; critical?: boolean; languageCode?: SupportedLanguageCode } = {}
+  options: { rate?: number; pitch?: number; interrupt?: boolean; critical?: boolean; languageCode?: SupportedLanguageCode; audioBase64?: string } = {}
 ) => {
   if (isCriticalSpeechActive() && !options.critical) return;
   const spokenText = normalizeSpeechText(text);
@@ -72,6 +122,21 @@ export const speakAnnouncement = async (
   if (options.critical) criticalSpeechId = speechId;
   const { rate = 1.0, pitch = 1.0, interrupt = true, languageCode = 'en' } = options;
   const targetLang = LANG_CODE_MAP[languageCode] || 'en-US';
+  cancelPlayback?.();
+  // SOS and critical hazards must never wait for a network round trip.
+  if (!options.critical && (options.audioBase64 || typeof requestVoiceAudio === "function")) {
+    if (interrupt) {
+      if (Platform.OS === 'web') window.speechSynthesis?.cancel();
+      else Speech.stop();
+    }
+    try {
+      const audio = options.audioBase64 || await requestVoiceAudio(spokenText, languageCode);
+      if (audio && await playVoice(audio, speechId, rate)) return speechId;
+    } catch {
+      // Device speech remains available offline or if the player cannot start.
+    }
+    if (speechId !== activeSpeechId) return speechId;
+  }
 
   // Normalize speech rate for iOS AVSpeechSynthesizer (0.5 is normal speed on iOS)
   const effectiveRate = Platform.OS === 'ios' ? rate * 0.5 : rate;
@@ -166,13 +231,7 @@ export const speakAnnouncement = async (
 export const stopSpeech = (force = false) => {
   if (!force && isCriticalSpeechActive()) return;
   activeSpeechId = 0;
-  if (currentAudioElement) {
-    try {
-      currentAudioElement.pause();
-      currentAudioElement.currentTime = 0;
-    } catch (e) {}
-    currentAudioElement = null;
-  }
+  cancelPlayback?.();
   if (Platform.OS === 'web') {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -182,52 +241,6 @@ export const stopSpeech = (force = false) => {
   }
 };
 
-/**
- * Plays synthesized IndicF5 base64 WAV audio when running on Web, falling back cleanly
- * to device TTS if audio playback is unavailable or blocked.
- */
-export const playBase64Audio = async (
-  audioBase64: string,
-  fallbackText?: string,
-  options: { rate?: number; interrupt?: boolean; languageCode?: SupportedLanguageCode } = {}
-): Promise<boolean> => {
-  if (isCriticalSpeechActive()) return false;
-  if (!audioBase64) {
-    if (fallbackText) {
-      await speakAnnouncement(fallbackText, options);
-    }
-    return false;
-  }
-
-  if (options.interrupt !== false) {
-    stopSpeech();
-  }
-
-  if (Platform.OS === 'web' && typeof Audio !== 'undefined') {
-    try {
-      const dataUri = audioBase64.startsWith('data:')
-        ? audioBase64
-        : `data:audio/wav;base64,${audioBase64}`;
-      const audio = new Audio(dataUri);
-      currentAudioElement = audio;
-      await audio.play();
-      audio.onended = () => {
-        if (currentAudioElement === audio) currentAudioElement = null;
-      };
-      return true;
-    } catch (err) {
-      console.warn('[VOICE] Neural audio playback failed, falling back to Web Speech:', err);
-      currentAudioElement = null;
-    }
-  }
-
-  if (fallbackText) {
-    await speakAnnouncement(fallbackText, options);
-  }
-  return false;
-};
-
-// Plays synthetic web audio spatial chimes for distance & hazard alerts
 export const playObstacleBeep = (frequency: number = 880, durationMs: number = 180) => {
   if (typeof window !== 'undefined' && (window.AudioContext || (window as any).webkitAudioContext)) {
     try {

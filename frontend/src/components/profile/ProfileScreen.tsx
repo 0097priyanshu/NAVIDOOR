@@ -20,6 +20,7 @@ import {
 } from '../../services/profile';
 import { profileTheme, type ProfileTheme } from './profileStyles';
 import { ProfileDetails, detailTitles, type Detail } from './ProfileDetails';
+import { JourneyFooter } from '../common/JourneyFooter';
 
 const languages = { en: 'English', hi: 'हिन्दी', mr: 'मराठी' } as const;
 const sharingText: Record<SharingStatus, string> = {
@@ -395,6 +396,7 @@ export function ProfileScreen({ sharingStatus }: { sharingStatus: SharingStatus 
               <LogOut size={18} color={c.red} /><Text style={[s.actionText, { color: c.red }]}>Sign out</Text>
             </TouchableOpacity>
             <Text style={[s.label, { textAlign: 'center' }]}>Triple-tap anywhere on the screen to trigger Emergency SOS.</Text>
+            <JourneyFooter dark={dark} contrast={contrast} fontScale={fontScale} />
           </>}
         </ScrollView>
       </KeyboardAvoidingView>
