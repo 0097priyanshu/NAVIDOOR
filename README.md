@@ -87,7 +87,17 @@ Follow a module link to its implementation. The last two rows cover services sha
 
 ## Voice commands and navigation
 
-Choose a language in **Settings**, grant microphone access and tap the mic. Hands-free capture ends after about 1.7 seconds of trailing silence or nine seconds total. In navigation, tap the mic again to submit a destination. Cancelling discards pending audio and late transcripts.
+Choose a language in **Settings**, grant microphone access and tap **Talk** to open a hands-free conversation. On Android native builds, either **volume key** can also open the conversation while the app is in the foreground and the main user screen is available. The hardware shortcut requires a rebuilt native app; it is not available in Expo Go. On iOS and web, use the on-screen Talk control.
+
+### Hands-free conversations
+
+- **Wait for “Listening…” before speaking.** The panel distinguishes microphone preparation, listening, thinking and speaking, and displays the latest transcript and reply.
+- **Keep talking across turns.** Listening resumes automatically after a reply while the conversation remains active. Use **Send now** to submit the current recording without waiting for automatic capture completion.
+- **End the conversation.** Tap the close button, press Android Back, or say **“stop,” “exit,” or “quiet”** as a standalone command. Supported Hindi/Marathi exit commands include **“रुको,” “चुप,” and “थांबा.”**
+- **Recover from an error.** The panel displays the error and offers **Try again**. If microphone access was denied, enable it in the device or browser settings before retrying.
+- **Foreground only.** Moving the app to the background ends the active conversation. Critical alerts and queued navigation guidance take priority over ordinary listening.
+
+Hands-free capture ends after about 1.7 seconds of trailing silence or nine seconds total. Cancelling discards pending audio and late transcripts. During destination confirmation, the voice panel becomes compact so the route confirmation controls remain accessible.
 
 | Action | English | Hindi | Marathi |
 | --- | --- | --- | --- |
@@ -208,7 +218,9 @@ npm test
 npm run lint
 ```
 
-The lint script runs `tsc --noEmit --skipLibCheck`. The suite covers navigation bounds and confirmation, GPS tracking, microphone cancellation, hazard priority, multilingual voice commands, speech service failures and medicine schedules.
+The lint script runs `tsc --noEmit --skipLibCheck`. The suite covers navigation bounds and confirmation, GPS tracking, microphone cancellation, hazard priority, multilingual voice commands, speech service failures and medicine schedules. Voice regression coverage also includes the conversation UI, automatic listening restart, permission denial and interruption.
+
+**Voice device checks:** Automated tests do not establish real-device microphone, speaker or hardware-key behavior. On a rebuilt Android app, check both volume keys and Talk, microphone permission denial and retry, multiple consecutive turns, Send now, spoken exit, Android Back, backgrounding, and interruption by a critical alert. Confirm that replies play through the intended speaker and that closing a conversation prevents delayed replies or microphone restarts.
 
 <details>
 <summary><strong>Service checks and benchmarks</strong></summary>
