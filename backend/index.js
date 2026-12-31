@@ -426,7 +426,10 @@ app.post('/api/chat', async (req, res) => {
     if (sessionId && visionSnapshot) latestVisionBySession.set(sessionId, visionSnapshot);
     const context = { ...requestContext, visionSnapshot };
 
-    const result = await aiAssistantService.processQuery(query, language, context, sessionId);
+    // Keep camera lookup tied to the device while isolating each new conversation.
+    const historyId = sessionId && context.voiceConversation && Number.isSafeInteger(context.conversationNumber)
+      ? sessionId + ':' + context.conversationNumber : sessionId;
+    const result = await aiAssistantService.processQuery(query, language, context, historyId);
     const answer = typeof result === 'string' ? result : (result.answer || '');
     const intent = typeof result === 'object' ? result.intent : null;
 

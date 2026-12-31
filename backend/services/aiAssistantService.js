@@ -61,10 +61,21 @@ Do not guess a place or supply coordinates. For questions or non-route requests 
     }
   }
 
-  async generateReply(systemPrompt, messages, itinerary = false) {
+  async generateReply(systemPrompt, messages, itinerary = false, conversation = false) {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     const geminiModel = process.env.GEMINI_MODEL?.trim() || 'gemini-3.1-flash-lite';
     const providers = [];
+    const sarvamKey = process.env.SARVAM_API_KEY?.trim().replace(/[,;.]+$/, '');
+    if (conversation && !itinerary && sarvamKey) {
+      const model = 'sarvam-105b-conversations';
+      providers.push({
+        source: 'sarvam', model,
+        url: 'https://api.sarvam.ai/v1/chat/completions',
+        headers: { 'api-subscription-key': sarvamKey },
+        body: { model, messages: [{ role: 'system', content: systemPrompt }, ...messages], max_tokens: 180 },
+        extract: data => data.choices?.[0]?.message?.content,
+      });
+    }
     if (apiKey && /^[a-zA-Z0-9._-]+$/.test(geminiModel)) {
       providers.push({
         source: 'gemini',
@@ -251,13 +262,15 @@ Do not guess a place or supply coordinates. For questions or non-route requests 
     const systemPrompt = [
       `Reply in ${target} in one or two short spoken sentences, with no formatting.`,
       'You are the NAVIDOOR assistant. Never claim to have performed an action or confirmed a route.',
-      'Use only current camera observations for surroundings. Never infer a clear path from missing detections.',
-      'Mention poor visibility and nearest central obstacles first.',
-      isSurroundingsQuery ? cameraContextBlock : 'No camera observations supplied.',
+      ...(isSurroundingsQuery ? [
+        'Use only current camera observations for surroundings. Never infer a clear path from missing detections.',
+        'Mention poor visibility and nearest central obstacles first.',
+        cameraContextBlock,
+      ] : ['Answer the latest question directly. Use earlier messages for follow-up questions. Never guess real-world hazards or whether it is safe to cross.']),
     ].join(' ');
     const history = sessionId ? this.sessionHistory.get(sessionId) || [] : [];
     const user = { role: 'user', content: rawQuery };
-    const reply = await this.generateReply(systemPrompt, [...history, user]);
+    const reply = await this.generateReply(systemPrompt, [...history, user], false, context?.voiceConversation === true);
     if (!reply) {
       const unavailable = {
         en: 'The assistant is unavailable. Please try again.',

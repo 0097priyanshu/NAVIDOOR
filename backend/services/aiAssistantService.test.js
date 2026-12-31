@@ -142,3 +142,28 @@ test('Gemini overview cannot invent, reorder or omit requested route checkpoints
     assert.equal(await aiAssistantService.itinerarySteps(steps), null);
   }
 });
+
+test('voice conversations prefer Sarvam, retain follow-ups and keep camera instructions scoped', async t => {
+  const prior = process.env.SARVAM_API_KEY;
+  t.after(() => {
+    if (prior === undefined) delete process.env.SARVAM_API_KEY;
+    else process.env.SARVAM_API_KEY = prior;
+  });
+  process.env.SARVAM_API_KEY = 'test-only';
+  const calls = [];
+  t.mock.method(global, 'fetch', async (url, options) => {
+    calls.push({ url, headers: options.headers, ...JSON.parse(options.body) });
+    return Response.json({ choices: [{ message: { content: 'Paris.' } }] });
+  });
+  for (const question of ['What is the capital of France?', 'Which river flows through that city?']) {
+    const result = await aiAssistantService.processQuery(question, 'en', { voiceConversation: true }, 'voice-test');
+    assert.equal(result.source, 'sarvam');
+    assert.equal(result.model, 'sarvam-105b-conversations');
+    assert.equal(result.answer, 'Paris.');
+    assert.equal(result.intent, null);
+  }
+  assert.equal(calls[0].url, 'https://api.sarvam.ai/v1/chat/completions');
+  assert.equal(calls[0].headers['api-subscription-key'], 'test-only');
+  assert.doesNotMatch(calls[0].messages[0].content, /camera|poor visibility/i);
+  assert.deepEqual(calls[1].messages.map(m => m.role), ['system', 'user', 'assistant', 'user']);
+});
