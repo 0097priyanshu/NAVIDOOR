@@ -10,7 +10,7 @@ const { Server } = require('socket.io');
 
 const { SUPPORTED_LANGUAGES } = require('./config/languages');
 const whisperService = require('./services/whisperService');
-const { transcribe, synthesize } = require('./services/voiceHandlers');
+const { transcribe, synthesize, synthesizeSpeech } = require('./services/voiceHandlers');
 const indicf5Service = require('./services/indicf5Service');
 const translationService = require('./services/translationService');
 const aiAssistantService = require('./services/aiAssistantService');
@@ -265,12 +265,12 @@ app.post('/api/ocr/analyze', async (req, res) => {
       skipLlm: Boolean(fastGlance),
     });
 
-    // Step 3: Optional Neural Speech Synthesis via IndicF5
+    // Optional read-aloud audio uses the same voice as the assistant.
     let audioUrl = null;
     let audioBase64 = null;
     if (generateAudio && semanticResult.spokenSummary) {
       try {
-        const ttsResult = await indicf5Service.synthesizeSpeech(semanticResult.spokenSummary, language);
+        const ttsResult = await synthesizeSpeech(semanticResult.spokenSummary, language);
         if (ttsResult?.audioBuffer) {
           audioBase64 = ttsResult.audioBuffer.toString('base64');
         }
@@ -354,7 +354,7 @@ app.post('/api/ocr/read-aloud', async (req, res) => {
     if (!text) {
       return res.status(400).json({ success: false, error: 'Text is required for read-aloud.' });
     }
-    const ttsResult = await indicf5Service.synthesizeSpeech(text, language);
+    const ttsResult = await synthesizeSpeech(text, language);
     if (!ttsResult) return res.status(503).json({ success: false, code: 'TTS_UNAVAILABLE', fallback: 'device' });
     res.json({ success: true, text, language, audioBase64: ttsResult.audioBuffer.toString('base64') });
   } catch (err) {
