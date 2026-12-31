@@ -905,30 +905,61 @@ class DatabaseService {
 
   // -------------------- TELEGRAM SECURE LINKING --------------------
 
-  async createTelegramLinkToken({ userPhone, userUid, userName, contactId, contactName, tokenHash, expiresAt }) {
-    if (!tokenHash || !contactId) throw new Error('tokenHash and contactId are required');
+  async createTelegramLinkToken({
+    userPhone,
+    userUid,
+    userName,
+    contactId,
+    contactName,
+    contactPhone,
+    contactRelation,
+    tokenHash,
+    expiresAt,
+  }) {
+    if (!tokenHash || (!contactId && !contactPhone)) throw new Error('tokenHash and contactId are required');
     const cleanPhone = normalizePhone(userPhone) || normalizePhone(DEFAULT_USER_PHONE);
+    const cleanContactPhone = normalizePhone(contactPhone);
     const expDate = expiresAt instanceof Date ? expiresAt : new Date(expiresAt || Date.now() + 10 * 60 * 1000);
     const db = this.db;
 
     if (db) {
       try {
         const user = await this.ensureUser({ phone: cleanPhone, uid: userUid, name: userName, role: 'NAVIDOOR_USER' });
-        const contact = await db.emergencyContact.findFirst({
-          where: { id: contactId, userId: user.id },
-        });
+        let contact = contactId
+          ? await db.emergencyContact.findFirst({ where: { id: contactId, userId: user.id } })
+          : null;
+        if (!contact && cleanContactPhone) {
+          const allContacts = await db.emergencyContact.findMany({ where: { userId: user.id } });
+          const targetDigits = cleanContactPhone.replace(/\D/g, '').slice(-10);
+          contact = allContacts.find((c) => {
+            const d = String(c.phone || '').replace(/\D/g, '').slice(-10);
+            return d && targetDigits && d === targetDigits;
+          }) || null;
+          if (!contact) {
+            contact = await db.emergencyContact.create({
+              data: {
+                userId: user.id,
+                name: contactName || 'Emergency Contact',
+                relation: contactRelation || 'Family',
+                phone: cleanContactPhone,
+                isPrimary: allContacts.length === 0,
+              },
+            });
+          }
+        }
         if (!contact) {
           return { found: false };
         }
+        const resolvedContactId = contact.id;
         await db.telegramLinkToken.updateMany({
-          where: { contactId, status: 'active' },
+          where: { contactId: resolvedContactId, status: 'active' },
           data: { status: 'revoked' },
         });
         const record = await db.telegramLinkToken.create({
           data: {
             tokenHash,
             userId: user.id,
-            contactId,
+            contactId: resolvedContactId,
             contactName: contactName || contact.name || 'Emergency Contact',
             status: 'active',
             expiresAt: expDate,
@@ -941,12 +972,30 @@ class DatabaseService {
     }
 
     const memContacts = getMemoryContacts(cleanPhone);
-    const memContact = memContacts.find((c) => c.id === contactId);
+    let memContact = contactId ? memContacts.find((c) => c.id === contactId) : null;
+    if (!memContact && cleanContactPhone) {
+      const targetDigits = cleanContactPhone.replace(/\D/g, '').slice(-10);
+      memContact = memContacts.find((c) => {
+        const d = String(c.phone || '').replace(/\D/g, '').slice(-10);
+        return d && targetDigits && d === targetDigits;
+      }) || null;
+      if (!memContact) {
+        memContact = {
+          id: contactId || `ec_${Date.now()}`,
+          name: contactName || 'Emergency Contact',
+          relation: contactRelation || 'Family',
+          phone: cleanContactPhone,
+          isPrimary: memContacts.length === 0,
+        };
+        memContacts.push(memContact);
+      }
+    }
     if (!memContact) {
       return { found: false };
     }
+    const resolvedMemId = memContact.id;
     for (const entry of memoryStore.telegramLinkTokens.values()) {
-      if (entry.contactId === contactId && entry.status === 'active') {
+      if (entry.contactId === resolvedMemId && entry.status === 'active') {
         entry.status = 'revoked';
       }
     }
@@ -957,7 +1006,7 @@ class DatabaseService {
       userPhone: cleanPhone,
       userId: memUser?.id || `mem_${cleanPhone}`,
       userName: userName || memUser?.name || 'NAVIDOOR User',
-      contactId,
+      contactId: resolvedMemId,
       contactName: contactName || memContact.name || 'Emergency Contact',
       status: 'active',
       expiresAt: expDate.toISOString(),

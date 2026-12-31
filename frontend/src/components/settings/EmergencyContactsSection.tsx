@@ -169,6 +169,8 @@ export const EmergencyContactsSection: React.FC<{ dark: boolean }> = ({ dark }) 
         userName,
         contactId: contact.id,
         contactName: contact.name,
+        contactPhone: contact.phone,
+        contactRelation: contact.relation,
       });
       if (!res.success || !res.deepLink || !res.botUsername) {
         notify(res.error || 'Could not generate a Telegram link right now.', true);

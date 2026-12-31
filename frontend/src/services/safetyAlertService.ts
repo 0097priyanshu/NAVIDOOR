@@ -87,6 +87,8 @@ export async function requestTelegramLinkToken(payload: {
   userName?: string;
   contactId: string;
   contactName?: string;
+  contactPhone?: string;
+  contactRelation?: string;
 }): Promise<TelegramLinkTokenResponse> {
   try {
     return await requestJson<TelegramLinkTokenResponse>('/api/telegram/link-token', {

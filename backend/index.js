@@ -704,8 +704,8 @@ app.get('/api/telegram/status', (_req, res) => {
 
 app.post('/api/telegram/link-token', async (req, res) => {
   try {
-    const { phone, uid, userName, contactId, contactName } = req.body || {};
-    if (!contactId) {
+    const { phone, uid, userName, contactId, contactName, contactPhone, contactRelation } = req.body || {};
+    if (!contactId && !contactPhone) {
       return res.status(400).json({ success: false, error: 'contactId is required.' });
     }
     if (!telegramService.isConfigured()) {
@@ -734,6 +734,8 @@ app.post('/api/telegram/link-token', async (req, res) => {
       userName,
       contactId,
       contactName,
+      contactPhone,
+      contactRelation,
       tokenHash,
       expiresAt,
     });
@@ -746,7 +748,7 @@ app.post('/api/telegram/link-token', async (req, res) => {
       success: true,
       configured: true,
       botUsername,
-      contactId,
+      contactId: created.contact?.id || contactId,
       deepLink,
       expiresAt: expiresAt.toISOString(),
     });
