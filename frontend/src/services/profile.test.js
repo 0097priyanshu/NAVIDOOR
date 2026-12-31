@@ -287,3 +287,22 @@ test('medical and sign-out detail screens render with large high-contrast text',
   assert.match(render('signout'), /Yes, sign out/);
   assert.match(render('add'), /Relationship/);
 });
+
+test('conversation panel renders listening, processing, reply, close and recoverable error states', () => {
+  store.setState({ userRole: 'navidoor_user', isVoiceLoopActive: true, activeLanguageCode: 'en',
+    voiceState: 'listening', microphoneReady: true, themeMode: 'highContrastDark', fontScale: 'extraLarge' });
+  const render = () => renderToStaticMarkup(React.createElement(App));
+  assert.match(render(), /Listening…/);
+  assert.match(render(), /Send now/);
+  assert.match(render(), /Close voice assistant/);
+  store.setState({ voiceState: 'thinking', voiceTranscript: 'A question' });
+  assert.match(render(), /Thinking…/);
+  assert.match(render(), /A question/);
+  store.setState({ voiceState: 'speaking', voiceReply: 'Paris is the capital.' });
+  assert.match(render(), /Speaking…/);
+  assert.match(render(), /Paris is the capital/);
+  store.setState({ isVoiceLoopActive: false, voiceError: 'Check microphone permission.' });
+  assert.match(render(), /Try again/);
+  store.setState({ voiceError: '' });
+  assert.doesNotMatch(render(), /Close voice assistant/);
+});

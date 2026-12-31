@@ -359,3 +359,112 @@ test('silent GPS loss announces only once, ignores weak fixes and resumes on goo
   store.getState().updateNavigationFix({ ...start, accuracy: 5, timestamp: Date.now() });
   assert.equal(store.getState().navigationState.gpsWeak, false);
 });
+
+function attachConversation(t) {
+  const native = mocks['react-native'];
+  let press, change;
+  native.DeviceEventEmitter = { addListener(name, listener) {
+    assert.equal(name, 'NavidoorVolumePress');
+    press = listener;
+    return { remove: () => { press = null; } };
+  } };
+  t.mock.method(native.AppState, 'addEventListener', (_, listener) => {
+    change = listener;
+    return { remove: noOp };
+  });
+  store.setState({ userRole: 'navidoor_user', activeMode: 'home', isVoiceMuted: false,
+    activeLanguageCode: 'en', navigationState: store.getInitialState().navigationState });
+  const disconnect = require('../../hooks/useContinuousVoiceLoop').connectVoiceLoop();
+  t.after(disconnect);
+  return { press: () => press(), background: () => change('background') };
+}
+
+async function until(predicate) {
+  for (let i = 0; i < 150 && !predicate(); i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(predicate());
+}
+
+test('foreground volume shortcut starts one loop, waits for speech, resumes and exits by voice', async t => {
+  const { press } = attachConversation(t);
+  const requests = [];
+  mocks.voiceConversationService.voiceConversationService = {
+    processUserSpeech: async (text, language, context) => {
+      requests.push({ text, language, context });
+      return { answer: 'Paris is the capital.' };
+    },
+  };
+  const ready = () => store.getState().voiceState === 'listening' && store.getState().microphoneReady;
+  press();
+  press();
+  await until(ready);
+  const pending = autoResult(audio);
+  assert.equal(store.getState().voiceState, 'thinking');
+  transcription.resolve('What is the capital of France?');
+  await pending;
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].context.voiceConversation, true);
+  assert.equal(store.getState().voiceTranscript, requests[0].text);
+  assert.equal(store.getState().voiceReply, 'Paris is the capital.');
+  press();
+  assert.equal(store.getState().voiceState, 'speaking');
+  spoken.at(-1).onDone();
+  await until(ready);
+  await autoResult({ ...audio, liveTranscript: 'stop listening.' });
+  assert.equal(store.getState().isVoiceLoopActive, false);
+  assert.equal(store.getState().voiceState, 'idle');
+  assert.equal(requests.length, 1);
+});
+
+test('permission failure pauses hands-free capture and background cancels a late result', async t => {
+  const { press, background } = attachConversation(t);
+  const recorder = mocks.voiceRecordingService.voiceRecordingService;
+  const denied = t.mock.method(recorder, 'startRecording', async () => false);
+  press();
+  await until(() => !!store.getState().voiceError);
+  assert.match(store.getState().voiceError, /microphone/i);
+  assert.equal(store.getState().isVoiceLoopActive, false);
+  denied.mock.restore();
+  store.getState().setVoiceLoopActive(true);
+  if (spoken.length) spoken.at(-1).onDone();
+  await until(() => store.getState().microphoneReady);
+  const pending = autoResult(audio);
+  background();
+  transcription.resolve('Turn on torch');
+  await pending;
+  assert.equal(store.getState().voiceTranscript, '');
+  assert.equal(store.getState().isVoiceLoopActive, false);
+  assert.equal(store.getState().voiceState, 'idle');
+  store.setState({ isSosModalOpen: true });
+  press();
+  assert.equal(store.getState().isVoiceLoopActive, false);
+});
+
+test('a native audio interruption releases the recorder and discards partial commands', async t => {
+  const { VoiceRecordingService } = require('../voiceRecordingService.ts');
+  const service = new VoiceRecordingService();
+  const prior = mocks['expo-audio'];
+  const done = Promise.withResolvers();
+  let released = false;
+  mocks['expo-audio/build/AudioModule'] = {};
+  mocks['expo-audio'] = {
+    getRecordingPermissionsAsync: async () => ({ granted: true }),
+    AudioRecorder: class {
+      uri = 'partial-command.m4a';
+      async prepareToRecordAsync() {}
+      record() {}
+      getStatus() { return { mediaServicesDidReset: true }; }
+      async stop() {}
+      release() { released = true; }
+    },
+  };
+  t.after(() => {
+    mocks['expo-audio'] = prior;
+    delete mocks['expo-audio/build/AudioModule'];
+  });
+  assert.equal(await service.startRecording('en', done.resolve, true), true);
+  const result = await done.promise;
+  assert.equal(result.uri, null);
+  assert.equal(result.speechDetected, false);
+  assert.equal(released, true);
+  assert.equal(service.getRecordingStatus(), false);
+});
